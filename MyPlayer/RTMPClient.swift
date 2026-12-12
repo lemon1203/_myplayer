@@ -98,6 +98,14 @@ final class RTMPClient {
         }
     }
 
+    deinit {
+        stopped = true
+        input?.close()
+        output?.close()
+        input = nil
+        output = nil
+    }
+
     func stop() {
         stopped = true
         input?.close()

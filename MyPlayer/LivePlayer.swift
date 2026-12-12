@@ -83,6 +83,12 @@ final class LivePlayer: NSObject {
     private var currentURL: String?
     private var coverPending = false
     private var presentedCount = 0
+    /// 显示通道：vt = 我自己的 VideoToolbox 解码 → 上屏；
+    ///          direct = 直接把样本丢给 AVSampleBufferDisplayLayer 由系统解码
+    private var useDirectDisplay = false
+    private var directCount = 0
+    private var directErrors = 0
+    private var playStartedAt: Date?
     /// 是否已试过"token 挂 app 上"这种连法
     private var triedQueryApp = false
     /// FLV 拉流客户端（优先）
@@ -127,6 +133,29 @@ final class LivePlayer: NSObject {
 
     // MARK: 生命周期
 
+    // MARK: 同址去重
+
+    private static let registryLock = NSLock()
+    private static var registry: [String: WeakPlayer] = [:]
+
+    private final class WeakPlayer {
+        weak var value: LivePlayer?
+        init(_ v: LivePlayer) { value = v }
+    }
+
+    private static func preemptOtherPlayer(urlString: String, keep: LivePlayer) {
+        registryLock.lock()
+        let other = registry[urlString]?.value
+        if let other = other, other !== keep {
+            registryLock.unlock()
+            AppLog.shared.log("同址已有连接，先停掉旧实例")
+            other.stop()
+            registryLock.lock()
+        }
+        registry[urlString] = WeakPlayer(keep)
+        registryLock.unlock()
+    }
+
     private static var startSeq = 0
     private static var stopSeq = 0
 
@@ -160,6 +189,10 @@ final class LivePlayer: NSObject {
             f.start()
             return
         }
+
+        // 同一个地址只保留一条连接：先让同址的旧实例退场，
+        // 否则两条连接抢同一 token，服务端会关掉其中一条
+        LivePlayer.preemptOtherPlayer(urlString: url.absoluteString, keep: self)
 
         let c = RTMPClient(url: url)
         c.appIncludesQuery = triedQueryApp
@@ -208,6 +241,16 @@ final class LivePlayer: NSObject {
         setState(.idle, nil)
     }
 
+    deinit {
+        client?.onEvent = nil
+        client?.stop()
+        flvClient?.onEvent = nil
+        flvClient?.stop()
+        watchdog?.cancel()
+        if let s = session { VTDecompressionSessionInvalidate(s) }
+        AppLog.shared.log("播放器已销毁，连接已释放")
+    }
+
     // MARK: 暂停 / 倍速
 
     /// 暂停 = 停止入队新帧；继续时清一次图层重新追帧
@@ -237,6 +280,7 @@ final class LivePlayer: NSObject {
         case .status(let s):
             let low = s.lowercased()
             if low.contains("started") || low.contains("play") {
+                if playStartedAt == nil { playStartedAt = Date() }
                 setState(.playing, nil)
             }
 
@@ -329,6 +373,14 @@ final class LivePlayer: NSObject {
             self.checkRecordSegment()
             self.checkSilentKeepAlive()
 
+            // 有画面数据但 VT 一直没出图 → 切系统解码通道
+            if !self.useDirectDisplay, let t0 = self.playStartedAt,
+               Date().timeIntervalSince(t0) > 1.5,
+               self.presentedCount == 0, self.lastVideoAt != nil {
+                self.useDirectDisplay = true
+                AppLog.shared.log("VT 未出图，切换为系统解码通道（直投图层）")
+            }
+
             guard let last = self.lastVideoAt else { return }
             let gap = Date().timeIntervalSince(last)
             if gap > 12 {
@@ -394,7 +446,15 @@ final class LivePlayer: NSObject {
         }
         guard packetType == 1, formatDescription != nil else { return }
         let payload = data.subdata(in: 5..<data.count)     // 跳过 3 字节合成时间
-        videoQueue.async { [weak self] in self?.decodeToPicture(payload) }
+
+        if useDirectDisplay {
+            // 系统解码通道：直投图层，不再等我那条 VT 链
+            enqueueDirect(payload)
+            // 同时仍跑 VT，只为封面/截图/录制拿到像素
+            videoQueue.async { [weak self] in self?.decodeToPicture(payload, presentIt: false) }
+        } else {
+            videoQueue.async { [weak self] in self?.decodeToPicture(payload, presentIt: true) }
+        }
     }
 
     private func configureVideo(_ avcC: Data) {
@@ -512,7 +572,7 @@ final class LivePlayer: NSObject {
         session = created
     }
 
-    private func decodeToPicture(_ avcc: Data) {
+    private func decodeToPicture(_ avcc: Data, presentIt: Bool = true) {
         guard let s = session, let fd = formatDescription else {
             if decodeErrors < 3 {
                 decodeErrors += 1
@@ -567,7 +627,7 @@ final class LivePlayer: NSObject {
                 return
             }
             self.decodeErrors = 0
-            if let pb = imageBuffer { self.present(pb) }
+            if let pb = imageBuffer, presentIt { self.present(pb) }
         }
 
         if st2 != noErr {
@@ -608,6 +668,37 @@ final class LivePlayer: NSObject {
             return nil
         }
         return buffer
+    }
+
+    /// 直接把 AVCC 样本丢给 AVSampleBufferDisplayLayer，由系统解码并显示
+    private func enqueueDirect(_ payload: Data) {
+        guard let fd = formatDescription,
+              let layer = displayView.layer as? AVSampleBufferDisplayLayer,
+              let bb = makeBlockBuffer(payload) else { return }
+        var size = payload.count
+        var timing = CMSampleTimingInfo(
+            duration: .invalid,
+            presentationTimeStamp: CMTime(value: Int64(CACurrentMediaTime() * 1000), timescale: 1000),
+            decodeTimeStamp: .invalid)
+        var sb: CMSampleBuffer?
+        let st = CMSampleBufferCreateReady(
+            allocator: kCFAllocatorDefault, dataBuffer: bb, formatDescription: fd,
+            sampleCount: 1, sampleTimingEntryCount: 1, sampleTimingArray: &timing,
+            sampleSizeEntryCount: 1, sampleSizeArray: &size, sampleBufferOut: &sb)
+        guard st == noErr, let s = sb else {
+            directErrors += 1
+            if directErrors <= 3 { AppLog.shared.log("直投样本创建失败 st=\(st)") }
+            return
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            if layer.status == .failed { layer.flush() }
+            layer.enqueue(s)
+            self.directCount += 1
+            if self.directCount <= 3 {
+                AppLog.shared.log("直投上屏 #\(self.directCount) \(payload.count) 字节 lsize=\(Int(self.displayView.bounds.width))x\(Int(self.displayView.bounds.height))")
+            }
+        }
     }
 
     private func present(_ imageBuffer: CVImageBuffer) {
