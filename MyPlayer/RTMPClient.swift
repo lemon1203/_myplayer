@@ -267,7 +267,8 @@ final class RTMPClient {
             "flashVer": "FMLE/3.0 (compatible; FMSc/1.0)",
             "tcUrl": tcUrl
         ]))
-        AppLog.shared.log("发送 connect：app=\(app) tcUrl=\(tcUrl) 长度=\(body.count)")
+        let head = body.prefix(32).map { String(format: "%02x", $0) }.joined(separator: " ")
+        AppLog.shared.log("发送 connect：app=\(app) 长度=\(body.count) 头=\(head)")
         send(type: 0x14, streamId: 0, payload: body)
         transactionId = 1
         connecting = true
@@ -293,6 +294,7 @@ final class RTMPClient {
         AppLog.shared.log("发送 play：name=\(streamName) streamId=\(streamId)")
         send(type: 0x14, streamId: streamId, payload: body)
         playing = true
+        sendSetBufferLength(1000)
     }
 
     // MARK: 发送 chunk

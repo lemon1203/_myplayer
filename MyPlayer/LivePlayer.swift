@@ -100,7 +100,7 @@ final class LivePlayer: NSObject {
     /// 只读 UserDefaults，键名 preferFLV；没有 UI，改一处默认值即可切换
     private var preferFLV: Bool {
         UserDefaults.standard.object(forKey: "preferFLV") == nil
-            ? false : UserDefaults.standard.bool(forKey: "preferFLV")
+            ? true : UserDefaults.standard.bool(forKey: "preferFLV")
     }
     /// 是否允许抓封面（由界面按"自动更新封面 / 是否已有自定义封面"设置）
     var allowCoverCapture = true
@@ -285,6 +285,12 @@ final class LivePlayer: NSObject {
         case .video(let bytes, _):
             bytesReceived += bytes.count
             lastVideoAt = Date()
+            // FLV 通道不发 onStatus，靠第一帧把状态推进到 playing，
+            // 否则界面一直转圈、切系统解码的计时也起不来
+            if state != .playing {
+                if playStartedAt == nil { playStartedAt = Date() }
+                setState(.playing, nil)
+            }
             ingestVideo(bytes)
 
         case .audio(let bytes, _):
@@ -305,13 +311,6 @@ final class LivePlayer: NSObject {
 
         case .closed:
             guard running else { return }
-            // 一次 A/B：标准化连法被关，换 "app 带查询串" 再试一次
-            if !triedQueryApp, framesDecoded == 0, let u = URL(string: currentURL ?? "") {
-                triedQueryApp = true
-                AppLog.shared.log("连接被关，改用「app 带 token」重连")
-                start(url: u)
-                return
-            }
             setState(.closed, "连接已断开")
         }
 
