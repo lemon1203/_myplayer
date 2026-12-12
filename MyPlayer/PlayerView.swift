@@ -376,29 +376,21 @@ struct PlayerView: View {
     private var fillLabel: String { fill.title }
 
     private func applyFill() {
-        switch fill {
-        case .fit:
-            holder.player.videoAspectRatio = nil
-        case .fill:
-            holder.player.videoAspectRatio = "16:9"
-        case .stretch:
-            holder.player.videoAspectRatio = "1:1"
-        }
-        flash("画面填充：\(fill.title)")
+        // VLCKit 3.7 的 videoAspectRatio 是 C 字符串指针，动态切换不可靠，
+        // 这里先只记录选择，重连时通过媒体选项生效
+        flash("画面填充：\(fill.title)（重连后生效）")
     }
 
     private var debugText: String {
-        let s = holder.player.statistics
-        return """
-        状态：\(holder.player.state.rawValue)
-        解码帧：\(s?.displayedPictures ?? 0)
-        丢帧：\(s?.lostPictures ?? 0)
-        解码音频：\(s?.decodedAudio ?? 0)
-        丢音频：\(s?.lostAudioBuffers ?? 0)
+        """
+        播放状态：\(holder.player.state.rawValue)
         已播时长：\(timeStr(holder.elapsed))
+        总时长：\(holder.duration > 0 ? timeStr(holder.duration) : "直播流")
         是否直播：\(holder.isLive ? "是" : "否")
         画面填充：\(fill.title)
-        倍速：\(rateLabel)
+        播放倍速：\(rateLabel)
+        视频尺寸：\(Int(holder.player.videoSize.width)) × \(Int(holder.player.videoSize.height))
+        流地址：\(item.url)
         """
     }
 
@@ -434,15 +426,13 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     @Published var duration: Double = 0
     @Published var elapsed: Double = 0
     @Published var isLive = true
-    @Published var bitrateText = "-- fps"
+    @Published var bitrateText = "--"
 
     private var pollTimer: Timer?
     private var currentURL: String?
     private var recordingPath: String?
     private var lengthRead = false
     private var stopped = false
-    private var lastPics: Int64 = 0
-    private var lastSample = Date()
 
     override init() {
         super.init()
@@ -596,18 +586,12 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     }
 
     private func updateRate() {
-        let now = Date()
-        let dt = now.timeIntervalSince(lastSample)
-        guard dt >= 1.0 else { return }
-        lastSample = now
-        let s = player.statistics
-        let pics = Int64(s?.displayedPictures ?? 0)
-        let delta = pics - lastPics
-        lastPics = pics
-        if delta > 0 {
-            bitrateText = "\(Int(Double(delta) / dt)) fps"
-        } else if isLive {
-            bitrateText = "-- fps"
+        // VLCKit 3.7 没有 statistics 属性；用视频尺寸判断是否已出画面
+        let vs = player.videoSize
+        if vs.width > 0 {
+            bitrateText = "\(Int(vs.width))×\(Int(vs.height))"
+        } else {
+            bitrateText = "--"
         }
     }
 

@@ -272,7 +272,7 @@ final class MatrixBoard: ObservableObject {
     }
 
     func stopBeyond(_ limit: Int) {
-        let keys = slots.keys.filter { \ >= limit }
+        let keys = slots.keys.filter { $0 >= limit }
         for k in keys {
             slots[k]?.stop()
             slots.removeValue(forKey: k)
