@@ -184,6 +184,13 @@ struct LiveStreamView: View {
         }
 
         .onAppear {
+            // 「自动更新封面」开启、且这条流没有自定义封面时，才允许抓首帧
+            let d = UserDefaults.standard
+            let auto = d.object(forKey: "autoUpdateCover") == nil
+                ? true : d.bool(forKey: "autoUpdateCover")
+            let hasCustom = (current.coverImage?.isEmpty == false)
+            ctl.player.allowCoverCapture = auto && !hasCustom
+
             if !adopted { ctl.start(current.url) }
             ctl.player.enableNowPlaying(title: current.displayName)
             AppLog.shared.log("原生内核开播 \(current.url.stableHash)")
@@ -192,14 +199,11 @@ struct LiveStreamView: View {
         .onDisappear {
             ctl.player.disableNowPlaying()
             if recording { ctl.player.stopRecording() }
-            let dockOnExit = UserDefaults.standard.object(forKey: "dockOnExit") == nil
-                ? true : UserDefaults.standard.bool(forKey: "dockOnExit")
-            if dockOnExit && !adopted && current.url.lowercased().hasPrefix("rtmp") {
-                // 交接给停靠窗继续播，别停连接
-                PlayDock.shared.attach(player: ctl.player, item: current)
-            } else {
-                ctl.stop()
-            }
+            let exitPiP = UserDefaults.standard.object(forKey: "exitAutoPiP") == nil
+                ? false : UserDefaults.standard.bool(forKey: "exitAutoPiP")
+            if exitPiP { ctl.player.startPictureInPicture() }
+
+            ctl.stop()
         }
         .gesture(
             DragGesture(minimumDistance: 24)

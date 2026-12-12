@@ -12,8 +12,14 @@ struct SettingsView: View {
     @AppStorage("recordBitrate")   private var recordBitrate: Int = 4_000_000
     @AppStorage("maxRecordSeconds") private var maxRecordSeconds: Int = 0
     @AppStorage("matrixColumns")   private var matrixColumns: Int = 2
-    @AppStorage("dockOnExit")      private var dockOnExit: Bool = true
     @AppStorage("matrixClosePolicy") private var matrixClosePolicy: Int = 0
+    @AppStorage("forceHWDecode")     private var forceHWDecode: Bool = true
+    @AppStorage("bgRecord")          private var bgRecord: Bool = false
+    @AppStorage("exitAutoPiP")       private var exitAutoPiP: Bool = false
+    @AppStorage("backgroundAutoPiP") private var backgroundAutoPiP: Bool = false
+    @AppStorage("onlineStatusCheckInterval") private var onlineInterval: Int = 60
+    @AppStorage("onlineStatusBadgeStyle")    private var badgeStyle: Int = 0
+    @State private var showOnlineStatus = false
     @AppStorage("matrixFillMode")    private var matrixFillMode: Int = 0
 
     @State private var showAppearance = false
@@ -80,10 +86,10 @@ struct SettingsView: View {
                         .buttonStyle(.plain)
                         RowDivider()
 
-                        Button { cycleOnline() } label: {
+                        Button { showOnlineStatus = true } label: {
                             SettingRow(symbol: "antenna.radiowaves.left.and.right", title: "在线状态检测") {
                                 HStack(spacing: 5) {
-                                    Text(intervalLabel(onlineCheck))
+                                    Text("\(onlineInterval)秒")
                                         .font(.subheadline)
                                         .foregroundStyle(Theme.textSecondary)
                                     chevron
@@ -95,15 +101,15 @@ struct SettingsView: View {
 
                     }
 
-                    // 播放设置
+                    // 播放设置（顺序与 iPlayer 截图一致）
                     group("播放设置") {
 
-                        SettingRow(symbol: "pip", title: "退出后停靠",
-                                   subtitle: dockOnExit ? "播放页退出后保留悬浮小窗" : "退出即停止播放") {
-                            Toggle("", isOn: $dockOnExit)
+                        SettingRow(symbol: "cpu", title: "强制硬件解码",
+                                   subtitle: forceHWDecode ? "固定使用硬件解码" : "由系统自动选择") {
+                            Toggle("", isOn: $forceHWDecode)
                                 .labelsHidden()
                                 .tint(tm.accent)
-                                .accessibilityLabel("退出后停靠")
+                                .accessibilityLabel("强制硬件解码")
                         }
                         RowDivider()
 
@@ -116,33 +122,27 @@ struct SettingsView: View {
                         }
                         RowDivider()
 
-                        SettingRow(symbol: "dial.max", title: "录制码率",
-                                   subtitle: bitrateLabel) {
-                            Picker("", selection: $recordBitrate) {
-                                Text("4 Mbps").tag(4_000_000)
-                                Text("6 Mbps").tag(6_000_000)
-                                Text("8 Mbps").tag(8_000_000)
-                            }
-                            .labelsHidden()
-                            .pickerStyle(.menu)
-                            .tint(tm.accent)
+                        SettingRow(symbol: "record.circle", title: "后台录播") {
+                            Toggle("", isOn: $bgRecord)
+                                .labelsHidden()
+                                .tint(tm.accent)
+                                .accessibilityLabel("后台录播")
                         }
                         RowDivider()
 
-                        SettingRow(symbol: "timer", title: "最大录像时间",
-                                   subtitle: maxRecordSeconds == 0
-                                        ? "不限制单次录像时间"
-                                        : "每隔 \(maxRecordSeconds / 60) 分钟开启新的录像段") {
-                            Picker("", selection: $maxRecordSeconds) {
-                                Text("不限").tag(0)
-                                Text("5 分钟").tag(300)
-                                Text("10 分钟").tag(600)
-                                Text("30 分钟").tag(1800)
-                                Text("60 分钟").tag(3600)
-                            }
-                            .labelsHidden()
-                            .pickerStyle(.menu)
-                            .tint(tm.accent)
+                        SettingRow(symbol: "pip.exit", title: "退出自动画中画") {
+                            Toggle("", isOn: $exitAutoPiP)
+                                .labelsHidden()
+                                .tint(tm.accent)
+                                .accessibilityLabel("退出自动画中画")
+                        }
+                        RowDivider()
+
+                        SettingRow(symbol: "pip.enter", title: "后台自动画中画") {
+                            Toggle("", isOn: $backgroundAutoPiP)
+                                .labelsHidden()
+                                .tint(tm.accent)
+                                .accessibilityLabel("后台自动画中画")
                         }
                         RowDivider()
 
@@ -198,116 +198,19 @@ struct SettingsView: View {
         .onChange(of: autoRotate) { v in
             AppDelegate.allowRotation = v
         }
-        .sheet(isPresented: $showAppearance) { appearanceSheet }
+        .sheet(isPresented: $showAppearance) { AppearanceSettingsView() }
         .sheet(isPresented: $showMatrix) { matrixSheet }
         .sheet(isPresented: $showCoverSettings) { CoverSettingsView().environmentObject(store) }
+        .sheet(isPresented: $showOnlineStatus) { OnlineStatusSettingsView().environmentObject(store) }
         .sheet(isPresented: $showURLScheme) { urlSchemeSheet }
         .sheet(isPresented: $showMessages) { messagesSheet }
-        .sheet(isPresented: $showStorage) { storageSheet }
+        .sheet(isPresented: $showStorage) { StorageView() }
         .sheet(isPresented: $showAbout) { infoSheet("关于", "MyPlayer\n\(appVersion)") }
     }
 
     // MARK: - 外观
 
-    private var appearanceSheet: some View {
-        ZStack {
-            Theme.bg.ignoresSafeArea()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    Capsule()
-                        .fill(Color.white.opacity(0.2))
-                        .frame(width: 36, height: 5)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 10)
-
-                    Text("主题外观")
-                        .font(.headline)
-                        .foregroundStyle(Theme.textPrimary)
-                        .padding(.horizontal, 24)
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("显示模式")
-                            .font(.footnote)
-                            .foregroundStyle(Theme.textTertiary)
-                            .padding(.horizontal, 24)
-                        GlassCard(radius: Theme.cardRadius) {
-                            VStack(spacing: 0) {
-                                ForEach(Array(ThemeManager.appearances.enumerated()), id: \.offset) { idx, m in
-                                    Button {
-                                        withAnimation(.easeInOut(duration: 0.2)) {
-                                            tm.appearance = m.0
-                                        }
-                                    } label: {
-                                        HStack {
-                                            Text(m.1)
-                                                .font(.body)
-                                                .foregroundStyle(Theme.textPrimary)
-                                            Spacer()
-                                            if tm.appearance == m.0 {
-                                                Image(systemName: "checkmark")
-                                                    .font(.system(size: Theme.iconTiny, weight: .semibold))
-                                                    .foregroundStyle(tm.accent)
-                                            }
-                                        }
-                                        .frame(minHeight: 48)
-                                        .padding(.horizontal, 15)
-                                        .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    if idx < ThemeManager.appearances.count - 1 { RowDivider(inset: 15) }
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 20)
-                    }
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("强调色")
-                            .font(.footnote)
-                            .foregroundStyle(Theme.textTertiary)
-                            .padding(.horizontal, 24)
-
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 5),
-                                  spacing: 18) {
-                            ForEach(ThemeManager.palette, id: \.hex) { c in
-                                Button {
-                                    withAnimation(.easeInOut(duration: 0.2)) { tm.accentHex = c.hex }
-                                } label: {
-                                    VStack(spacing: 5) {
-                                        ZStack {
-                                            Circle()
-                                                .fill(Color(hex: UInt32(c.hex, radix: 16) ?? 0xFFFFFF))
-                                                .frame(width: 44, height: 44)
-                                            if tm.accentHex == c.hex {
-                                                Circle()
-                                                    .strokeBorder(Color.white, lineWidth: 2)
-                                                    .frame(width: 52, height: 52)
-                                                Image(systemName: "checkmark")
-                                                    .font(.system(size: Theme.iconTiny, weight: .bold))
-                                                    .foregroundStyle(.white)
-                                            }
-                                        }
-                                        .frame(width: 52, height: 52)
-                                        Text(c.name)
-                                            .font(.caption2)
-                                            .foregroundStyle(Theme.textSecondary)
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel(c.name)
-                            }
-                        }
-                        .padding(.horizontal, 24)
-                    }
-
-                    Spacer(minLength: 30)
-                }
-            }
-        }
-        .presentationDetents([.large])
-        .presentationDragIndicator(.hidden)
-        .preferredColorScheme(.dark)
-    }
+    
 
     // MARK: - URL Scheme 说明
 
@@ -337,37 +240,7 @@ struct SettingsView: View {
 
     // MARK: - 存储
 
-    private var storageSheet: some View {
-        sheetScaffold("存储空间") {
-            VStack(alignment: .leading, spacing: 16) {
-                GlassCard(radius: Theme.cardRadius, padding: 16) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        line("播放列表", "\(store.items.count) 条")
-                        line("截图", "\(captures.shots.count) 张 · \(captures.totalText(.shots))")
-                        line("录像", "\(captures.records.count) 个 · \(captures.totalText(.records))")
-                        line("封面", "\(coverCount) 张")
-                    }
-                }
-
-                VStack(spacing: 10) {
-                    clearRow("清空截图", enabled: !captures.shots.isEmpty) {
-                        captures.deleteAll(.shots)
-                        flash("截图已清空")
-                    }
-                    clearRow("清空录像", enabled: !captures.records.isEmpty) {
-                        captures.deleteAll(.records)
-                        flash("录像已清空")
-                    }
-                    clearRow("清空封面", enabled: coverCount > 0) {
-                        for it in store.items { CoverStore.remove(for: it.url) }
-                        store.coverTick += 1
-                        flash("封面已清空")
-                    }
-                }
-            }
-            .onAppear { captures.reload() }
-        }
-    }
+    
 
     private var messagesSheet: some View {
         NavigationStack {
@@ -419,19 +292,7 @@ struct SettingsView: View {
         }
     }
 
-    private func clearRow(_ title: String, enabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(enabled ? Theme.accent : Theme.textTertiary)
-                .frame(maxWidth: .infinity)
-                .frame(height: 48)
-                .background(Color.white.opacity(0.06),
-                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-    }
+    
 
     // MARK: - 通用组件
 
@@ -589,12 +450,7 @@ struct SettingsView: View {
 
     // MARK: - 动作
 
-    private func cycleOnline() {
-        let opts = [0, 30, 60, 300]
-        let i = opts.firstIndex(of: onlineCheck) ?? 2
-        onlineCheck = opts[(i + 1) % opts.count]
-        flash("在线检测：\(intervalLabel(onlineCheck))")
-    }
+    
 
     private func intervalLabel(_ v: Int) -> String {
         switch v {

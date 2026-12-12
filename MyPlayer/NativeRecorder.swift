@@ -3,6 +3,7 @@ import AVFoundation
 import CoreMedia
 import CoreVideo
 import UIKit
+import QuartzCore
 
 /// 原生内核录制器：把解码后的画面重新编码成 H.264 + AAC 的 MP4。
 ///

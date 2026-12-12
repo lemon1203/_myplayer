@@ -95,6 +95,20 @@ struct StreamItem: Identifiable, Codable, Equatable {
         return url
     }
 
+    /// 卡片第一行（小字）：主播名，没有就用平台名
+    var cardTopLine: String {
+        if let a = anchorName, !a.isEmpty { return a }
+        if let p = platform, !p.isEmpty { return p }
+        return "iPlayer"
+    }
+
+    /// 卡片第二行（粗体）：房间名，没有就用平台名
+    var cardMainLine: String {
+        if let r = roomName, !r.isEmpty { return r }
+        if let p = platform, !p.isEmpty { return p }
+        return "iPlayer"
+    }
+
     /// 副标题：主播 / 备注 / 平台
     var subtitle: String {
         var parts: [String] = []

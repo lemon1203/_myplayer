@@ -71,7 +71,30 @@ final class RTMPClient {
         output = o
 
         queue.async { [weak self] in
-            self?.handshakeLoop()
+            guard let self = self else { return }
+            // CFStream 的 open() 是异步的：必须等状态变成 .open 才能读写，
+            // 否则刚打开就写入的 C0/C1 会被丢掉，服务端直接断开。
+            let deadline = Date().addingTimeInterval(8)
+            while Date() < deadline && !self.stopped {
+                if o.streamStatus == .open && i.streamStatus == .open { break }
+                if o.streamStatus == .error || i.streamStatus == .error {
+                    let err = o.streamError ?? i.streamError
+                    self.report(.failed("连接失败：\(err?.localizedDescription ?? "未知错误")"))
+                    return
+                }
+                if o.streamStatus == .closed || i.streamStatus == .closed {
+                    self.report(.failed("连接被关闭"))
+                    return
+                }
+                Thread.sleep(forTimeInterval: 0.02)
+            }
+            if o.streamStatus != .open || i.streamStatus != .open {
+                let err = o.streamError ?? i.streamError
+                self.report(.failed("连接超时：\(err?.localizedDescription ?? "8 秒内未就绪")"))
+                return
+            }
+            AppLog.shared.log("RTMP 连接已就绪（流状态 open）")
+            self.handshakeLoop()
         }
     }
 
@@ -86,16 +109,27 @@ final class RTMPClient {
 
     // MARK: 读写
 
-    private func write(_ data: Data) {
+    private func write(_ data: Data, timeout: TimeInterval = 5) {
         guard let out = output else { return }
+        let deadline = Date().addingTimeInterval(timeout)
         data.withUnsafeBytes { raw in
             guard let base = raw.baseAddress else { return }
             var sent = 0
-            while sent < data.count {
-                let n = out.write(base.advanced(by: sent).assumingMemoryBound(to: UInt8.self),
-                                  maxLength: data.count - sent)
-                if n <= 0 { break }
-                sent += n
+            while sent < data.count && !stopped && Date() < deadline {
+                if out.hasSpaceAvailable {
+                    let n = out.write(base.advanced(by: sent).assumingMemoryBound(to: UInt8.self),
+                                      maxLength: data.count - sent)
+                    if n > 0 { sent += n; continue }
+                    if n < 0 {
+                        let err = out.streamError
+                        AppLog.shared.log("写入失败：\(err?.localizedDescription ?? "未知")")
+                        return
+                    }
+                }
+                Thread.sleep(forTimeInterval: 0.005)
+            }
+            if sent < data.count {
+                AppLog.shared.log("写入未完成 \(sent)/\(data.count) 字节")
             }
         }
     }
@@ -128,6 +162,12 @@ final class RTMPClient {
         guard let inp = input else { return nil }
         var waited: TimeInterval = 0
         while !stopped {
+            if inp.streamStatus == .error {
+                let err = inp.streamError
+                AppLog.shared.log("读取出错：\(err?.localizedDescription ?? "未知")")
+                report(.failed("读取失败：\(err?.localizedDescription ?? "连接错误")"))
+                return nil
+            }
             if inp.hasBytesAvailable {
                 var chunk = [UInt8](repeating: 0, count: max)
                 let got = chunk.withUnsafeMutableBufferPointer { buf -> Int in
@@ -154,11 +194,14 @@ final class RTMPClient {
         c1.append(randomBytes(1528))
         write(c1)
 
+        AppLog.shared.log("已发送 C0/C1（1537 字节），等待 S0/S1")
         // S0 (1) + S1 (1536)
         guard let s0 = readExactly(1), let s1 = readExactly(1536) else {
-            report(.failed("握手失败：未收到 S0/S1"))
+            let err = input?.streamError
+            report(.failed("握手失败：未收到 S0/S1（\(err?.localizedDescription ?? "无错误信息")）"))
             return
         }
+        AppLog.shared.log("已收到 S0/S1，回送 C2")
         if s0[0] != 0x03 {
             report(.failed("服务端 RTMP 版本不是 3"))
             return
@@ -330,6 +373,7 @@ final class RTMPClient {
                 typeId = byte(pos + 6)
                 msgStreamId = l32(pos + 7)
                 headerLen = pos + 11
+                prevExtended[key] = (timestamp == 0xFFFFFF)
                 if timestamp == 0xFFFFFF {
                     guard available() >= pos + 15 else { return }
                     timestamp = b32(pos + 11)    // 扩展时间戳紧跟在 11 字节头之后
@@ -347,6 +391,7 @@ final class RTMPClient {
                 typeId = byte(pos + 6)
                 msgStreamId = prevStream[key] ?? 0
                 headerLen = pos + 7
+                prevExtended[key] = (timestamp == 0xFFFFFF)
                 if timestamp == 0xFFFFFF {
                     guard available() >= pos + 11 else { return }
                     timestamp += b32(pos + 7)
@@ -363,6 +408,7 @@ final class RTMPClient {
                 typeId = prevType[key] ?? 0
                 msgStreamId = prevStream[key] ?? 0
                 headerLen = pos + 3
+                prevExtended[key] = (timestamp == 0xFFFFFF)
                 if timestamp == 0xFFFFFF {
                     guard available() >= pos + 7 else { return }
                     timestamp += b32(pos + 3)
@@ -376,6 +422,11 @@ final class RTMPClient {
                 msgStreamId = prevStream[key] ?? 0
                 timestamp = prevTimestamp[key] ?? 0
                 headerLen = pos
+                // 上一帧用了扩展时间戳时，续块里也要吃掉 4 字节扩展时间戳
+                if prevExtended[key] == true {
+                    guard available() >= pos + 4 else { return }
+                    headerLen = pos + 4
+                }
             }
 
             let already = partial[key]?.data.count ?? 0
@@ -415,6 +466,7 @@ final class RTMPClient {
     private var prevTimestamp: [UInt32: UInt32] = [:]
     private var prevType: [UInt32: UInt8] = [:]
     private var prevLen: [UInt32: Int] = [:]
+    private var prevExtended: [UInt32: Bool] = [:]
     private var partial: [UInt32: PartialMessage] = [:]
 
     private func handleMessage(_ m: PartialMessage) {

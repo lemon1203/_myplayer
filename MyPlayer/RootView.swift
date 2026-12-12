@@ -5,8 +5,7 @@ struct RootView: View {
     @EnvironmentObject var store: StreamStore
     @ObservedObject private var tm = ThemeManager.shared
     @State private var tab: Tab = .media
-    @ObservedObject private var dock = PlayDock.shared
-    @State private var dockSession: DockSession?
+
 
     enum Tab: Int, CaseIterable {
         case media, record, shot, settings
@@ -45,17 +44,6 @@ struct RootView: View {
 
             tabBar
 
-            PlayDockWindow()
-        }
-        .onReceive(dock.$reopenItem) { item in
-            guard item != nil else { return }
-            if let back = dock.takeBack() {
-                dockSession = DockSession(item: back.1, player: back.0)
-            }
-            dock.reopenItem = nil
-        }
-        .fullScreenCover(item: $dockSession) { s in
-            LiveStreamView(item: s.item, adopting: s.player).environmentObject(store)
         }
         .tint(tm.accent)
         .preferredColorScheme(tm.colorScheme)

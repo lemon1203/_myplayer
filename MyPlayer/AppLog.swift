@@ -58,6 +58,36 @@ final class AppLog {
 /// 对应原来 VLCKit 缩略器那条路；现在封面完全来自真实播放画面。
 enum CoverStore {
 
+    // MARK: 缓存策略（照 PXThumbnailEngine 的成员：memoryCacheTTL / diskCacheTTL /
+    //      diskCacheLimit / diskCacheURL）
+
+    static let memoryCacheTTL: TimeInterval = 300          // 内存缓存 5 分钟
+    static let diskCacheTTL: TimeInterval = 30 * 24 * 3600 // 磁盘缓存 30 天
+    static let diskCacheLimit: Int64 = 200 * 1024 * 1024   // 磁盘上限 200MB
+
+    private static let memCache = NSCache<NSString, UIImage>()
+    private static var memStamp: [String: Date] = [:]
+    private static let memLock = NSLock()
+
+    /// 内存缓存取图（带 TTL）
+    static func memoryImage(for urlString: String) -> UIImage? {
+        memLock.lock()
+        defer { memLock.unlock() }
+        if let d = memStamp[urlString], Date().timeIntervalSince(d) > memoryCacheTTL {
+            memCache.removeObject(forKey: urlString as NSString)
+            memStamp[urlString] = nil
+            return nil
+        }
+        return memCache.object(forKey: urlString as NSString)
+    }
+
+    static func storeMemory(_ img: UIImage, for urlString: String) {
+        memLock.lock()
+        memCache.setObject(img, forKey: urlString as NSString)
+        memStamp[urlString] = Date()
+        memLock.unlock()
+    }
+
     static var coversDir: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let dir = docs.appendingPathComponent("covers")
@@ -78,10 +108,52 @@ enum CoverStore {
         guard let data = image.jpegData(compressionQuality: q) else { return false }
         do {
             try data.write(to: fileURL(for: urlString), options: .atomic)
+            storeMemory(image, for: urlString)
+            trimDiskCacheIfNeeded()
             return true
         } catch {
             return false
         }
+    }
+
+    /// 超过 diskCacheTTL 或 diskCacheLimit 就清理（照 PXThumbnailEngine 的策略）
+    static func trimDiskCacheIfNeeded() {
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(
+            at: coversDir,
+            includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]) else { return }
+
+        var total: Int64 = 0
+        var entries: [(URL, Date, Int64)] = []
+        for u in items {
+            let v = try? u.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+            let size = Int64(v?.fileSize ?? 0)
+            let date = v?.contentModificationDate ?? .distantPast
+            total += size
+            entries.append((u, date, size))
+        }
+
+        let now = Date()
+        var removed = 0
+        // 1) 过期
+        for (u, d, s) in entries where now.timeIntervalSince(d) > diskCacheTTL {
+            try? fm.removeItem(at: u)
+            total -= s
+            removed += 1
+        }
+        // 2) 超容量：从最旧的删
+        if total > diskCacheLimit {
+            for (u, _, s) in entries.sorted(by: { $0.1 < $1.1 }) {
+                guard total > diskCacheLimit else { break }
+                if fm.fileExists(atPath: u.path) {
+                    try? fm.removeItem(at: u)
+                    total -= s
+                    removed += 1
+                }
+            }
+        }
+        if removed > 0 { AppLog.shared.log("封面缓存已清理 \(removed) 个") }
     }
 
     static func remove(for urlString: String) {

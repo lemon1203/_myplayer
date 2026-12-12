@@ -24,7 +24,7 @@ extension LivePlayer {
     @discardableResult
     func captureSnapshot() -> Bool {
         guard let img = snapshotImage() else { return false }
-        return CaptureStore.shared.addShot(img) != nil
+        return CaptureStore.shared.addShot(img, tag: itemTag) != nil
     }
 
     // MARK: 录制
@@ -52,11 +52,12 @@ extension LivePlayer {
     /// 录到默认目录，返回生成的文件地址
     @discardableResult
     func startRecordingDefault() -> URL? {
-        // AVAssetWriter 只认 .mp4（VLC 那条路录的是 .ts）
+        // 文件名带上条目哈希，长按菜单才能"删除这个条目的录像"
         let ms = Int(Date().timeIntervalSince1970 * 1000)
         let rnd = Int.random(in: 1000...9999)
+        let tag = itemTag
         let path = CaptureStore.shared.recordsDir
-            .appendingPathComponent("rec_\(ms)_\(rnd).mp4")
+            .appendingPathComponent("rec_\(tag)_\(ms)_\(rnd).mp4")
         return startRecording(to: path) ? path : nil
     }
 
@@ -100,6 +101,12 @@ extension LivePlayer {
             playbackDelegate: delegate)
         let controller = AVPictureInPictureController(contentSource: source)
         controller.delegate = delegate
+
+        // 后台自动画中画：允许系统在 App 进入后台时自动接管
+        let d = UserDefaults.standard
+        let autoBg = d.object(forKey: "backgroundAutoPiP") == nil
+            ? false : d.bool(forKey: "backgroundAutoPiP")
+        controller.canStartPictureInPictureAutomaticallyFromInline = autoBg
 
         pipController = controller
         pipDelegate = delegate

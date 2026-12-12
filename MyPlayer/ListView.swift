@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import UIKit
 
 /// 平台分组
 struct PlatformGroup: Identifiable {
@@ -9,18 +10,12 @@ struct PlatformGroup: Identifiable {
 }
 
 /// 排列方式
-enum SortMode: String, CaseIterable {
-    case recent = "按添加时间"
-    case name = "按名称"
-    case played = "按最近播放"
-    var title: String { rawValue }
-}
-
 /// 媒体库：大标题 + 网格卡片
 struct MediaView: View {
     @EnvironmentObject var store: StreamStore
 
     @State private var showAdd = false
+    @State private var editingItem: StreamItem?
     @State private var showFilePicker = false
     @State private var toast: String?
     @State private var gridColumns = 3
@@ -30,34 +25,20 @@ struct MediaView: View {
     @State private var showHidden = false
     @State private var editMode = false
     @State private var groupByPlatform = false
-    @AppStorage("sortMode") private var sortModeRaw: String = SortMode.recent.title
-    private var sortMode: SortMode {
-        get { SortMode(rawValue: sortModeRaw) ?? .recent }
-        nonmutating set { sortModeRaw = newValue.rawValue }
-    }
     @AppStorage("coverRefresh") private var coverRefresh: Int = 60
     @AppStorage("onlineCheck") private var onlineCheck: Int = 60
 
+    /// 首页栅格：3 列正方形卡片（实测 118pt / 间距 5pt / 边距 15pt）
     private var columns: [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: 10), count: gridColumns)
+        let n = max(1, min(3, gridColumns))
+        return Array(repeating: GridItem(.flexible(), spacing: n == 1 ? 0 : 5), count: n)
     }
 
     /// 应用隐藏过滤 + 排序
     private var visibleItems: [StreamItem] {
         var list = store.items
         if !showHidden { list = list.filter { !$0.isHidden } }
-        switch sortMode {
-        case .recent:
-            list.sort { $0.addedAt > $1.addedAt }
-        case .name:
-            list.sort { $0.displayName.localizedCompare($1.displayName) == .orderedAscending }
-        case .played:
-            list.sort {
-                let a = $0.lastPlayedAt ?? .distantPast
-                let b = $1.lastPlayedAt ?? .distantPast
-                return a > b
-            }
-        }
+        list.sort { $0.addedAt > $1.addedAt }
         return list
     }
 
@@ -77,8 +58,6 @@ struct MediaView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     header
 
-                    recentStrip
-
                     if visibleItems.isEmpty {
                         emptyState
                             .padding(.top, 90)
@@ -89,7 +68,7 @@ struct MediaView: View {
                                     .font(.footnote.weight(.semibold))
                                     .foregroundStyle(Theme.textSecondary)
                                     .padding(.horizontal, 22)
-                                LazyVGrid(columns: columns, spacing: 10) {
+                                LazyVGrid(columns: columns, spacing: 5) {
                                     ForEach(g.items) { item in
                                         cell(item)
                                     }
@@ -177,6 +156,20 @@ struct MediaView: View {
         .fullScreenCover(item: $playingAV) { item in
             AVStreamView(item: item).environmentObject(store)
         }
+        .sheet(item: $editingItem) { it in
+            AddStreamView(initial: it) { url, name, anchor, cover, platform, remark, key in
+                var v = it
+                v.url = url
+                v.roomName = name.isEmpty ? nil : name
+                v.anchorName = anchor.isEmpty ? nil : anchor
+                v.coverImage = cover.isEmpty ? nil : cover
+                v.platform = platform.isEmpty ? nil : platform
+                v.remark = remark.isEmpty ? nil : remark
+                v.aesKey = key.isEmpty ? nil : key
+                store.update(v)
+                flash("已保存")
+            }
+        }
         .sheet(isPresented: $showAdd) {
             AddStreamView { url, name, anchor, cover, platform, remark, key in
                 var it = StreamItem(url: url)
@@ -192,65 +185,10 @@ struct MediaView: View {
         }
     }
 
-    // MARK: - 最近播放
-
-    private var recentItems: [StreamItem] {
-        store.items
-            .filter { $0.lastPlayedAt != nil }
-            .sorted { ($0.lastPlayedAt ?? .distantPast) > ($1.lastPlayedAt ?? .distantPast) }
-            .prefix(8)
-            .map { $0 }
-    }
+    
 
     @ViewBuilder
-    private var recentStrip: some View {
-        if !recentItems.isEmpty && !editMode {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("最近播放")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Theme.textSecondary)
-                    .padding(.horizontal, 22)
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
-                        ForEach(recentItems) { item in
-                            Button {
-                                store.markPlayed(item)
-                                if item.url.lowercased().hasPrefix("rtmp") {
-                                    playingNative = item
-                                } else {
-                                    playingAV = item
-                                }
-                            } label: {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    ZStack {
-                                        RoundedRectangle(cornerRadius: 10)
-                                            .fill(Color.white.opacity(0.06))
-                                            .frame(width: 132, height: 74)
-                                        CoverImage(item: item)
-                                            .frame(width: 132, height: 74)
-                                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                                    }
-                                    Text(item.displayName)
-                                        .font(.caption2)
-                                        .foregroundStyle(Theme.textSecondary)
-                                        .lineLimit(1)
-                                        .frame(width: 132, alignment: .leading)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .contextMenu {
-                                Button(role: .destructive) {
-                                    store.remove(item)
-                                } label: { Label("移除", systemImage: "trash") }
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 22)
-                }
-            }
-        }
-    }
+    
 
     // MARK: - 头部
 
@@ -265,53 +203,57 @@ struct MediaView: View {
             HStack(spacing: 0) {
                 headerButton("plus", label: "添加") { showAdd = true }
                 headerButton("square.grid.2x2", label: "矩阵播放") { showNativeMatrix = true }
+
                 Menu {
+                    // 隐藏模式下第一项变为「退出隐藏模式」（照截图）
                     Button {
                         withAnimation { showHidden.toggle() }
                     } label: {
-                        Label(showHidden ? "隐藏已隐藏项" : "查看隐藏项",
+                        Label(showHidden ? "退出隐藏模式" : "查看隐藏项",
                               systemImage: showHidden ? "eye.slash" : "eye")
                     }
+
                     Button {
                         withAnimation { editMode.toggle() }
                     } label: {
                         Label(editMode ? "完成编辑" : "编辑",
                               systemImage: editMode ? "checkmark.circle.fill" : "checkmark.circle")
                     }
-                    Button {
-                        showFilePicker = true
-                    } label: {
-                        Label("从文件导入", systemImage: "folder")
-                    }
-                    Button {
-                        showNativeMatrix = true
-                    } label: {
-                        Label("原生矩阵播放", systemImage: "square.grid.3x3")
-                    }
+
                     Menu {
-                        ForEach(SortMode.allCases, id: \.self) { m in
+                        ForEach([1, 2, 3], id: \.self) { n in
                             Button {
-                                sortMode = m
+                                gridColumns = n
                             } label: {
-                                if sortMode == m {
-                                    Label(m.title, systemImage: "checkmark")
+                                if gridColumns == n {
+                                    Label(layoutTitle(n), systemImage: "checkmark")
                                 } else {
-                                    Text(m.title)
+                                    Text(layoutTitle(n))
                                 }
                             }
                         }
-                    } label: { Label("排列方式（\(sortMode.title)）", systemImage: "arrow.up.arrow.down") }
+                    } label: {
+                        Label("排列方式", systemImage: "rectangle.split.3x1")
+                    }
+
                     Button {
                         withAnimation { groupByPlatform.toggle() }
                     } label: {
                         Label(groupByPlatform ? "取消分组" : "分组显示",
                               systemImage: groupByPlatform ? "square.grid.3x3" : "square.grid.2x2")
                     }
+
+                    Divider()
+
+                    Button { showFilePicker = true } label: {
+                        Label("从文件导入", systemImage: "folder")
+                    }
                 } label: {
-                    Image(systemName: "ellipsis")
+                    Image(systemName: showHidden ? "eye.slash" : "ellipsis")
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(Theme.accent)
                         .frame(width: 38, height: 38)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("更多")
             }
@@ -323,6 +265,14 @@ struct MediaView: View {
         .padding(.top, 10)
     }
 
+    private func layoutTitle(_ n: Int) -> String {
+        switch n {
+        case 1: return "单列布局"
+        case 2: return "双列布局"
+        default: return "三列布局"
+        }
+    }
+
     private func headerButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
@@ -332,6 +282,41 @@ struct MediaView: View {
                 .contentShape(Rectangle())
         }
         .accessibilityLabel(label)
+    }
+
+    // MARK: - 状态标记（照在线状态检测设置页的两种样式）
+
+    @ViewBuilder
+    private func statusBadge(_ item: StreamItem) -> some View {
+        let low = item.url.lowercased()
+        let probeable = !low.hasPrefix("file://") && !low.contains("artc://")
+            && StreamProbe.kind(of: item.url) != .unsupported
+
+        if probeable {
+            let checking = store.probing.contains(item.url)
+            let style = UserDefaults.standard.object(forKey: "onlineStatusBadgeStyle") == nil
+                ? 0 : UserDefaults.standard.integer(forKey: "onlineStatusBadgeStyle")
+
+            if checking || item.isOnline != nil {
+                let color: Color = checking
+                    ? Color(hex: 0x3E9BFF)
+                    : (item.isOnline == true ? Theme.live : Theme.textTertiary)
+                let text = checking ? "检测中" : (item.isOnline == true ? "在线" : "离线")
+
+                if style == 0 {
+                    Circle().fill(color).frame(width: 8, height: 8)
+                        .padding(7)
+                        .shadow(color: .black.opacity(0.35), radius: 1.5)
+                } else {
+                    Text(text)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(color)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(color.opacity(0.16), in: Capsule())
+                        .padding(6)
+                }
+            }
+        }
     }
 
     // MARK: - 卡片
@@ -354,6 +339,9 @@ struct MediaView: View {
                     .accessibilityLabel("删除")
                 }
             }
+            .overlay(alignment: .topTrailing) {
+                if !editMode { statusBadge(item) }
+            }
             .opacity(item.isHidden ? 0.45 : 1)
             .onTapGesture {
                 if !editMode {
@@ -373,35 +361,48 @@ struct MediaView: View {
             }
             .contextMenu {
                 Button {
-                    if let link = URLImport.makeLink(for: item) {
-                        UIPasteboard.general.string = link
-                        flash("导入链接已复制")
+                    editingItem = item
+                } label: {
+                    Label("修改配置", systemImage: "pencil")
+                }
+
+                ShareLink(item: URLImport.makeLink(for: item) ?? item.url) {
+                    Label("分享", systemImage: "square.and.arrow.up")
+                }
+
+                Menu {
+                    Button {
+                        var v = item
+                        v.isHidden = !v.isHidden
+                        store.update(v)
+                    } label: {
+                        Label(item.isHidden ? "首页显示" : "首页移除",
+                              systemImage: item.isHidden ? "eye" : "eye.slash")
                     }
-                } label: { Label("复制导入链接", systemImage: "doc.on.doc") }
-                Button {
-                    UIPasteboard.general.string = item.url
-                    flash("地址已复制")
-                } label: { Label("复制播放地址", systemImage: "link") }
-                Button {
-                    store.toggleHidden(item)
-                    flash(item.isHidden ? "已取消隐藏" : "已隐藏")
+                    Button {
+                        CaptureStore.shared.deleteMedia(
+                            tag: String(item.url.stableHash.prefix(8)), kind: .records)
+                        flash("已删除该条目的录像")
+                    } label: {
+                        Label("删除录像", systemImage: "video.slash")
+                    }
+                    Button {
+                        CaptureStore.shared.deleteMedia(
+                            tag: String(item.url.stableHash.prefix(8)), kind: .shots)
+                        flash("已删除该条目的截图")
+                    } label: {
+                        Label("删除截图", systemImage: "photo.badge.minus")
+                    }
+                    Button(role: .destructive) {
+                        CaptureStore.shared.deleteAllMedia(tag: String(item.url.stableHash.prefix(8)))
+                        CoverStore.remove(for: item.url)
+                        withAnimation { store.remove(item) }
+                    } label: {
+                        Label("彻底删除", systemImage: "trash")
+                    }
                 } label: {
-                    Label(item.isHidden ? "取消隐藏" : "隐藏", systemImage: "eye.slash")
+                    Label("数据管理…", systemImage: "folder.badge.gearshape")
                 }
-                Button {
-                    playingNative = item
-                } label: {
-                    Label("用原生内核播放", systemImage: "bolt.horizontal")
-                }
-                Button {
-                    CoverStore.remove(for: item.url)
-                    withAnimation { store.coverTick += 1 }
-                } label: {
-                    Label("清除封面", systemImage: "photo.badge.minus")
-                }
-                Button(role: .destructive) {
-                    withAnimation { store.remove(item) }
-                } label: { Label("删除", systemImage: "trash") }
             }
     }
 
@@ -410,7 +411,7 @@ struct MediaView: View {
         // 这是唯一不会把图片拉变形的写法：
         //   scaledToFill 只裁不拉伸，clipShape 负责裁掉溢出部分。
         Color.white.opacity(0.06)
-            .aspectRatio(16.0 / 9.0, contentMode: .fit)
+            .aspectRatio(1, contentMode: .fit)
             .overlay {
                 CoverImage(item: item)
             }
@@ -420,12 +421,12 @@ struct MediaView: View {
                                    startPoint: .top, endPoint: .bottom)
                         .frame(height: 48)
                     VStack(alignment: .leading, spacing: 1) {
-                        if let p = item.platform, !p.isEmpty {
-                            Text(p)
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(.white.opacity(0.7))
-                        }
-                        Text(item.displayName)
+                        // 截图规则：名称/主播为空时显示平台名（默认 iPlayer）
+                        Text(item.cardTopLine)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.72))
+                            .lineLimit(1)
+                        Text(item.cardMainLine)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white)
                             .lineLimit(1)
@@ -443,15 +444,13 @@ struct MediaView: View {
                         .padding(7)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .strokeBorder(Color.white.opacity(0.07), lineWidth: 0.5)
             )
             .contentShape(Rectangle())
     }
-
-
 
     // MARK: - 空状态
 
@@ -523,12 +522,26 @@ struct AddStreamView: View {
     @State private var name = ""
     @State private var anchor = ""
     @State private var cover = ""
-    @State private var platform = "MyPlayer"
+    @State private var platform = "iPlayer"
     @State private var url = ""
     @State private var remark = ""
     @State private var key = ""
 
+    private let editing: Bool
     let onSave: (String, String, String, String, String, String, String) -> Void
+
+    init(initial: StreamItem? = nil,
+         onSave: @escaping (String, String, String, String, String, String, String) -> Void) {
+        self.editing = (initial != nil)
+        self.onSave = onSave
+        _name = State(initialValue: initial?.roomName ?? "")
+        _anchor = State(initialValue: initial?.anchorName ?? "")
+        _cover = State(initialValue: initial?.coverImage ?? "")
+        _platform = State(initialValue: initial?.platform ?? "iPlayer")
+        _url = State(initialValue: initial?.url ?? "")
+        _remark = State(initialValue: initial?.remark ?? "")
+        _key = State(initialValue: initial?.aesKey ?? "")
+    }
 
     var body: some View {
         ZStack {
@@ -547,7 +560,7 @@ struct AddStreamView: View {
                     .accessibilityLabel("关闭")
 
                     Spacer()
-                    Text("添加地址")
+                    Text(editing ? "修改配置" : "添加地址")
                         .font(.headline)
                         .foregroundStyle(Theme.textPrimary)
                     Spacer()
@@ -718,21 +731,37 @@ struct CoverImage: View {
     @State private var remote: UIImage?
 
     var body: some View {
-        ZStack {
-            LinearGradient(colors: [Color(hex: 0x24242A), Color(hex: 0x16161A)],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
-            if let local = CoverCache.shared.image(at: item.localCoverURL) {
-                Image(uiImage: local).resizable().scaledToFill()
-            } else if let img = remote {
-                Image(uiImage: img).resizable().scaledToFill()
-            } else {
-                Image(systemName: "play.rectangle")
-                    .font(.system(size: Theme.iconInline, weight: .light))
-                    .foregroundStyle(Color.white.opacity(0.22))
+        // 用 GeometryReader 拿到容器的真实尺寸，再按这个尺寸做 scaledToFill + clipped：
+        // 只裁不缩放比例，任何宽高比都不会被拉伸。
+        GeometryReader { geo in
+            ZStack {
+                LinearGradient(colors: [Color(hex: 0x24242A), Color(hex: 0x16161A)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+
+                if let img = image {
+                    Image(uiImage: img)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                } else {
+                    Image(systemName: "play.rectangle")
+                        .font(.system(size: Theme.iconInline, weight: .light))
+                        .foregroundStyle(Color.white.opacity(0.22))
+                }
             }
+            .frame(width: geo.size.width, height: geo.size.height)
         }
-        .clipped()
         .task(id: item.coverImage) { await loadRemote() }
+    }
+
+    private var image: UIImage? {
+        if let mem = CoverStore.memoryImage(for: item.url) { return mem }
+        if let local = CoverCache.shared.image(at: item.localCoverURL) {
+            CoverStore.storeMemory(local, for: item.url)
+            return local
+        }
+        return remote
     }
 
     private func loadRemote() async {

@@ -51,11 +51,12 @@ final class CaptureStore: ObservableObject {
     // MARK: 写入
 
     @discardableResult
-    func addShot(_ image: UIImage) -> URL? {
+    func addShot(_ image: UIImage, tag: String = "") -> URL? {
         ensureDirs()
         let ms = Int(Date().timeIntervalSince1970 * 1000)
         let rnd = Int.random(in: 1000...9999)
-        let url = shotsDir.appendingPathComponent("shot_\(ms)_\(rnd).jpg")
+        let prefix = tag.isEmpty ? "shot" : "shot_\(tag)"
+        let url = shotsDir.appendingPathComponent("\(prefix)_\(ms)_\(rnd).jpg")
         guard let data = image.jpegData(compressionQuality: 0.92) else { return nil }
         do {
             try data.write(to: url, options: .atomic)
@@ -66,11 +67,28 @@ final class CaptureStore: ObservableObject {
         }
     }
 
-    func newRecordPath() -> URL {
+    func newRecordPath(tag: String = "") -> URL {
         ensureDirs()
         let ms = Int(Date().timeIntervalSince1970 * 1000)
         let rnd = Int.random(in: 1000...9999)
-        return recordsDir.appendingPathComponent("rec_\(ms)_\(rnd).ts")
+        let prefix = tag.isEmpty ? "rec" : "rec_\(tag)"
+        return recordsDir.appendingPathComponent("\(prefix)_\(ms)_\(rnd).ts")
+    }
+
+    /// 按条目哈希删除它的录像或截图（对应长按菜单的"删除录像 / 删除截图"）
+    func deleteMedia(tag: String, kind: Kind) {
+        guard !tag.isEmpty else { return }
+        let dir = kind == .shots ? shotsDir : recordsDir
+        for u in list(dir) where u.lastPathComponent.contains("_\(tag)_") {
+            try? fm.removeItem(at: u)
+        }
+        reload()
+    }
+
+    /// 两种一起删（彻底删除时用）
+    func deleteAllMedia(tag: String) {
+        deleteMedia(tag: tag, kind: .records)
+        deleteMedia(tag: tag, kind: .shots)
     }
 
     // MARK: 删除
@@ -131,7 +149,30 @@ final class CaptureStore: ObservableObject {
         return s.isFinite ? s : 0
     }
 
-    /// 视频首帧缩略图
+    /// 异步生成缩略图（对应 PXThumbnailEngine 里的 generateCGImagesAsynchronously）
+    func thumbnailAsync(for url: URL, maxSize: CGSize = CGSize(width: 480, height: 300),
+                        completion: @escaping (UIImage?) -> Void) {
+        let key = (url.path + "|" + String((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)) as NSString
+        if let hit = VideoThumbCache.shared.object(forKey: key) {
+            completion(hit)
+            return
+        }
+        let asset = AVURLAsset(url: url)
+        let gen = AVAssetImageGenerator(asset: asset)
+        gen.appliesPreferredTrackTransform = true
+        gen.maximumSize = maxSize
+        let time = CMTime(seconds: 1, preferredTimescale: 600)
+        gen.generateCGImagesAsynchronously(forTimes: [NSValue(time: time)]) { _, cg, _, _, _ in
+            DispatchQueue.main.async {
+                guard let cg = cg else { completion(nil); return }
+                let img = UIImage(cgImage: cg)
+                VideoThumbCache.shared.setObject(img, forKey: key)
+                completion(img)
+            }
+        }
+    }
+
+    /// 同步版本（仍保留给需要立即结果的场合）
     func thumbnail(for url: URL, maxSize: CGSize = CGSize(width: 480, height: 480)) -> UIImage? {
         let asset = AVURLAsset(url: url)
         let gen = AVAssetImageGenerator(asset: asset)
@@ -227,6 +268,37 @@ struct SelectionBar: View {
             .disabled(count == 0)
         }
         .padding(.bottom, 100)
+    }
+}
+
+/// 录像缩略图缓存（内存）
+final class VideoThumbCache {
+    static let shared = NSCache<NSString, UIImage>()
+}
+
+/// 异步缩略图视图：先占位，生成好再显示
+struct RecordThumb: View {
+    let url: URL
+    @State private var image: UIImage?
+
+    var body: some View {
+        ZStack {
+            if let img = image {
+                Image(uiImage: img).resizable().scaledToFill()
+            } else {
+                Color.white.opacity(0.06)
+                ProgressView().tint(.white.opacity(0.5))
+            }
+            Image(systemName: "play.circle.fill")
+                .font(.system(size: 22))
+                .foregroundStyle(.white.opacity(0.85))
+        }
+        .frame(width: 96, height: 64)
+        .clipped()
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .task(id: url) {
+            CaptureStore.shared.thumbnailAsync(for: url) { image = $0 }
+        }
     }
 }
 
@@ -578,19 +650,7 @@ struct RecordsView: View {
 
     private func row(_ url: URL) -> some View {
         HStack(spacing: 12) {
-            ZStack {
-                if let img = store.thumbnail(for: url) {
-                    Image(uiImage: img).resizable().scaledToFill()
-                } else {
-                    Color.white.opacity(0.06)
-                }
-                Image(systemName: "play.circle.fill")
-                    .font(.system(size: 22))
-                    .foregroundStyle(.white.opacity(0.85))
-            }
-            .frame(width: 96, height: 64)
-            .clipped()
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            RecordThumb(url: url)
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(url.lastPathComponent)

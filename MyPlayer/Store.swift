@@ -11,6 +11,8 @@ final class StreamStore: ObservableObject {
 
     // 消息中心（导入、录制完成、连接失败等）
     @Published var messages: [AppMessage] = []
+    /// 正在探测的条目（界面显示"检测中"的蓝点）
+    @Published var probing: Set<String> = []
 
     /// 未隐藏的项（列表与矩阵选择器共用）
     var visibleItems: [StreamItem] { items.filter { !$0.isHidden } }
@@ -133,6 +135,15 @@ final class StreamStore: ObservableObject {
         save()
     }
 
+    /// 覆盖更新一条（修改配置用）
+    @discardableResult
+    func update(_ item: StreamItem) -> Bool {
+        guard let idx = items.firstIndex(where: { $0.id == item.id }) else { return false }
+        items[idx] = item
+        save()
+        return true
+    }
+
     func remove(_ item: StreamItem) {
         items.removeAll { $0.id == item.id }
         save()
@@ -155,6 +166,22 @@ final class StreamStore: ObservableObject {
         save()
     }
 
+    /// 在线且未自定义封面时，抓一次首帧（对应封面设置里的"自动更新封面"）
+    private func requestCoverIfNeeded(_ item: StreamItem) {
+        let d = UserDefaults.standard
+        let showCover = d.object(forKey: "showCover") == nil ? true : d.bool(forKey: "showCover")
+        let auto = d.object(forKey: "autoUpdateCover") == nil ? true : d.bool(forKey: "autoUpdateCover")
+        guard showCover, auto else { return }
+        guard item.coverImage?.isEmpty ?? true else { return }     // 有自定义封面就跳过
+        if FileManager.default.fileExists(atPath: CoverStore.fileURL(for: item.url).path) {
+            // 已有本地封面：超过磁盘 TTL 才重抓
+            let attrs = try? FileManager.default.attributesOfItem(atPath: CoverStore.fileURL(for: item.url).path)
+            let date = (attrs?[.modificationDate] as? Date) ?? .distantPast
+            if Date().timeIntervalSince(date) < CoverStore.diskCacheTTL { return }
+        }
+        CoverFetcher.shared.request(item.url)
+    }
+
     func setOnline(_ url: String, _ online: Bool) {
         guard let idx = items.firstIndex(where: { $0.url == url }) else { return }
         if items[idx].isOnline == online { return }
@@ -164,18 +191,31 @@ final class StreamStore: ObservableObject {
 
     /// 三态探测：http(s) 走 HTTP 插件，rtmp/rtsp 走 TCP 插件，其它 unsupported
     private func probeOnline() {
-        let snapshot = items
+        let d = UserDefaults.standard
+        let enabled = d.object(forKey: "enableOnlineStatusDetection") == nil
+            ? true : d.bool(forKey: "enableOnlineStatusDetection")
+        guard enabled else { return }
+
+        let snapshot = Array(items.filter { !$0.isHidden }.prefix(12))
         for item in snapshot {
+            // 跳过：本地文件、声网 artc://、脚本项（无 http/rtmp 协议头的一律不探测）
+            let low = item.url.lowercased()
+            if low.hasPrefix("file://") || low.contains("artc://") { continue }
+            guard StreamProbe.kind(of: item.url) != .unsupported else { continue }
+
+            probing.insert(item.url)
             StreamProbe.onlineStatus(item.url) { [weak self] result in
                 guard let self = self else { return }
                 switch result {
                 case .online:
                     self.setOnline(item.url, true)
+                    self.requestCoverIfNeeded(item)
                 case .offline:
                     self.setOnline(item.url, false)
                 case .unsupported:
                     break        // 未知协议不猜测，保持原状态
                 }
+                self.probing.remove(item.url)
             }
         }
     }
@@ -202,7 +242,9 @@ final class StreamStore: ObservableObject {
             }
         }
 
-        let onlineSec = d.object(forKey: "onlineCheck") == nil ? 60 : d.integer(forKey: "onlineCheck")
+                let rawInterval = d.object(forKey: "onlineStatusCheckInterval") == nil
+            ? 60 : d.integer(forKey: "onlineStatusCheckInterval")
+        let onlineSec = max(15, min(3600, rawInterval))
         if onlineSec > 0 {
             onlineTimer = Timer.scheduledTimer(withTimeInterval: Double(onlineSec), repeats: true) { [weak self] _ in
                 self?.probeOnline()

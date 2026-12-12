@@ -4,6 +4,8 @@ import VideoToolbox
 import CoreMedia
 import UIKit
 import AVKit
+import QuartzCore
+import AudioToolbox
 
 /// 原生内核播放器（iPlayer 的 PXFPManager 那一路）：
 ///   RTMP/FLV 拉流 → H.264 解析 → VideoToolbox 解码 → AVSampleBufferDisplayLayer
@@ -68,6 +70,8 @@ final class LivePlayer: NSObject {
     private(set) var lastPixel: CVPixelBuffer?
     private(set) var pictureSize: CGSize = .zero
     var recordURL: URL?
+    /// 当前流的短哈希，用于把截图/录像归到条目上
+    var itemTag: String { String((currentURL ?? "").stableHash.prefix(8)) }
     var recordStartedAt: Date?
     var pipController: AVPictureInPictureController?
     var pipDelegate: NSObject?
@@ -77,6 +81,9 @@ final class LivePlayer: NSObject {
     // 看门狗
     private var watchdog: DispatchSourceTimer?
     private var currentURL: String?
+    private var coverPending = false
+    /// 是否允许抓封面（由界面按"自动更新封面 / 是否已有自定义封面"设置）
+    var allowCoverCapture = true
 
     // MARK: 初始化
 
@@ -112,6 +119,7 @@ final class LivePlayer: NSObject {
         startedAt = Date()
         elapsed = 0
         currentURL = url.absoluteString
+        coverPending = true
         bytesReceived = 0
         bytesAtLastTick = 0
         framesDecoded = 0
@@ -132,6 +140,7 @@ final class LivePlayer: NSObject {
     /// 播放中直接切换播放源（不重建页面）
     func switchTo(_ urlString: String) {
         guard let u = URL(string: urlString) else { return }
+        client?.onEvent = nil      // 断开回调，避免旧连接报 closed 影响新连接
         client?.stop()
         client = nil
         running = false
@@ -147,6 +156,7 @@ final class LivePlayer: NSObject {
         running = false
         watchdog?.cancel()
         watchdog = nil
+        client?.onEvent = nil
         client?.stop()
         client = nil
         if recorder.isRecording { recorder.stop() }
@@ -392,14 +402,34 @@ final class LivePlayer: NSObject {
             kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any]
         ]
 
+        let d = UserDefaults.standard
+        let forceHW = d.object(forKey: "forceHWDecode") == nil ? true : d.bool(forKey: "forceHWDecode")
+
         var s: VTDecompressionSession?
-        let st = VTDecompressionSessionCreate(
-            allocator: kCFAllocatorDefault,
-            formatDescription: fd,
-            decoderSpecification: nil,
-            imageBufferAttributes: attrs as CFDictionary,
-            outputCallback: nil,
-            decompressionSessionOut: &s)
+        var st: OSStatus = -1
+        if forceHW {
+            let spec: [String: Any] = [
+                kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder as String: true,
+                kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder as String: false
+            ]
+            st = VTDecompressionSessionCreate(
+                allocator: kCFAllocatorDefault,
+                formatDescription: fd,
+                decoderSpecification: spec as CFDictionary,
+                imageBufferAttributes: attrs as CFDictionary,
+                outputCallback: nil,
+                decompressionSessionOut: &s)
+        }
+        if s == nil {
+            // 未开启强制硬件解码，或硬件路径没建成 → 走默认（系统自选）
+            st = VTDecompressionSessionCreate(
+                allocator: kCFAllocatorDefault,
+                formatDescription: fd,
+                decoderSpecification: nil,
+                imageBufferAttributes: attrs as CFDictionary,
+                outputCallback: nil,
+                decompressionSessionOut: &s)
+        }
 
         guard st == noErr, let created = s else {
             setState(.failed, "解码器创建失败 (\(st))")
@@ -491,6 +521,16 @@ final class LivePlayer: NSObject {
 
         lastPixel = imageBuffer
         pictureSize = size
+
+        if coverPending, allowCoverCapture, let urlStr = currentURL {
+            coverPending = false
+            if let img = snapshotImage() {
+                if CoverStore.save(img, for: urlStr) {
+                    NotificationCenter.default.post(name: .coverUpdated, object: urlStr)
+                    AppLog.shared.log("已抓取封面（首帧）")
+                }
+            }
+        }
         if recorder.isRecording { recorder.append(pixelBuffer: imageBuffer) }
 
         guard !paused else { return }

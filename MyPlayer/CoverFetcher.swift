@@ -1,0 +1,227 @@
+import Foundation
+import AVFoundation
+import VideoToolbox
+import CoreMedia
+import UIKit
+import QuartzCore
+import CoreImage
+
+/// 离线抓封面（对应 iPlayer 封面设置里"流媒体在线时自动刷新封面首帧"）：
+/// 探测到在线后，连上去读第一个关键帧，解出一张图就断开，不打开播放页。
+///
+/// 限制：同一时刻只抓一路，同一个地址 60 秒内不重复抓，整体 12 秒超时。
+final class CoverFetcher {
+
+    static let shared = CoverFetcher()
+
+    private let queue = DispatchQueue(label: "cover.fetcher")
+    private var busy = false
+    private var lastTry: [String: Date] = [:]
+
+    private var client: RTMPClient?
+    private var formatDesc: CMVideoFormatDescription?
+    private var session: VTDecompressionSession?
+    private var nalLength: Int32 = 4
+    private var saved = false
+    private var currentURL: String = ""
+
+    private init() {}
+
+    func request(_ urlString: String) {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            guard !self.busy else { return }
+            let now = Date()
+            if let t = self.lastTry[urlString], now.timeIntervalSince(t) < 60 { return }
+            self.lastTry[urlString] = now
+            self.busy = true
+            self.run(urlString)
+        }
+    }
+
+    // MARK: 主体
+
+    private func run(_ urlString: String) {
+        currentURL = urlString
+        saved = false
+        guard let u = URL(string: urlString) else { finish(nil); return }
+
+        let c = RTMPClient(url: u)
+        c.onEvent = { [weak self] e in self?.handle(e) }
+        client = c
+        c.start()
+
+        queue.asyncAfter(deadline: .now() + 12) { [weak self] in
+            guard let self = self, !self.saved else { return }
+            self.finish(nil)
+        }
+    }
+
+    private func handle(_ e: RTMPClient.Event) {
+        switch e {
+        case .video(let data, _):
+            onVideo(data)
+        case .failed, .closed:
+            if !saved { finish(nil) }
+        default:
+            break
+        }
+    }
+
+    private func onVideo(_ data: Data) {
+        guard data.count >= 5 else { return }
+        guard data[0] & 0x0F == 7 else { return }          // 只认 H.264
+        let packetType = data[1]
+
+        if packetType == 0 {
+            configure(data.subdata(in: 5..<data.count))
+            return
+        }
+        guard packetType == 1, let s = session, let fd = formatDesc else { return }
+        let payload = data.subdata(in: 5..<data.count)
+        decode(payload, session: s, format: fd)
+    }
+
+    private func configure(_ avcC: Data) {
+        guard avcC.count >= 7 else { return }
+        nalLength = Int32(avcC[4] & 0x03) + 1
+
+        var sets: [Data] = []
+        var i = 5
+        let numSPS = Int(avcC[i] & 0x1F); i += 1
+        for _ in 0..<numSPS {
+            guard i + 2 <= avcC.count else { break }
+            let len = Int(avcC[i]) << 8 | Int(avcC[i + 1]); i += 2
+            guard len > 0, i + len <= avcC.count else { break }
+            sets.append(avcC.subdata(in: i..<(i + len))); i += len
+        }
+        if i < avcC.count {
+            let numPPS = Int(avcC[i]); i += 1
+            for _ in 0..<numPPS {
+                guard i + 2 <= avcC.count else { break }
+                let len = Int(avcC[i]) << 8 | Int(avcC[i + 1]); i += 2
+                guard len > 0, i + len <= avcC.count else { break }
+                sets.append(avcC.subdata(in: i..<(i + len))); i += len
+            }
+        }
+        guard sets.count >= 2 else { return }
+
+        var holders: [UnsafeMutablePointer<UInt8>] = []
+        var pointers: [UnsafePointer<UInt8>] = []
+        var sizes: [Int] = []
+        for d in sets {
+            let p = UnsafeMutablePointer<UInt8>.allocate(capacity: d.count)
+            d.copyBytes(to: p, count: d.count)
+            holders.append(p)
+            pointers.append(UnsafePointer(p))
+            sizes.append(d.count)
+        }
+        var desc: CMVideoFormatDescription?
+        let st = CMVideoFormatDescriptionCreateFromH264ParameterSets(
+            allocator: kCFAllocatorDefault,
+            parameterSetCount: pointers.count,
+            parameterSetPointers: pointers,
+            parameterSetSizes: sizes,
+            nalUnitHeaderLength: nalLength,
+            formatDescriptionOut: &desc)
+        holders.forEach { $0.deallocate() }
+        guard st == noErr, let fd = desc else { return }
+        formatDesc = fd
+
+        if let s = session { VTDecompressionSessionInvalidate(s) }
+        session = nil
+        let attrs: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any]
+        ]
+        var vts: VTDecompressionSession?
+        let st2 = VTDecompressionSessionCreate(
+            allocator: kCFAllocatorDefault,
+            formatDescription: fd,
+            decoderSpecification: nil,
+            imageBufferAttributes: attrs as CFDictionary,
+            outputCallback: nil,
+            decompressionSessionOut: &vts)
+        if st2 == noErr { session = vts }
+    }
+
+    private func decode(_ avcc: Data, session: VTDecompressionSession,
+                        format: CMVideoFormatDescription) {
+        var bb: CMBlockBuffer?
+        let n = avcc.count
+        let st = CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault,
+            memoryBlock: nil,
+            blockLength: n,
+            blockAllocator: kCFAllocatorDefault,
+            customBlockSource: nil,
+            offsetToData: 0,
+            dataLength: 0,
+            flags: 0,
+            blockBufferOut: &bb)
+        guard st == kCMBlockBufferNoErr, let buffer = bb else { return }
+        let st2 = avcc.withUnsafeBytes { raw -> OSStatus in
+            guard let base = raw.baseAddress else { return -1 }
+            return CMBlockBufferReplaceDataBytes(with: base, blockBuffer: buffer,
+                                                 offsetIntoDestination: 0, dataLength: n)
+        }
+        guard st2 == kCMBlockBufferNoErr else { return }
+
+        var size = n
+        var timing = CMSampleTimingInfo(
+            duration: .invalid,
+            presentationTimeStamp: CMTime(value: Int64(CACurrentMediaTime() * 1000), timescale: 1000),
+            decodeTimeStamp: .invalid)
+        var sb: CMSampleBuffer?
+        let st3 = CMSampleBufferCreateReady(
+            allocator: kCFAllocatorDefault,
+            dataBuffer: buffer,
+            formatDescription: format,
+            sampleCount: 1,
+            sampleTimingEntryCount: 1,
+            sampleTimingArray: &timing,
+            sampleSizeEntryCount: 1,
+            sampleSizeArray: &size,
+            sampleBufferOut: &sb)
+        guard st3 == noErr, let sample = sb else { return }
+
+        let st4 = VTDecompressionSessionDecodeFrame(
+            session, sampleBuffer: sample, flags: [], infoFlagsOut: nil
+        ) { [weak self] status, _, imageBuffer, _, _ in
+            guard status == noErr, let pb = imageBuffer else { return }
+            self?.finish(pb)
+        }
+        if st4 != noErr { finish(nil) }
+    }
+
+    // MARK: 收尾
+
+    private func finish(_ pixel: CVImageBuffer?) {
+        guard !saved else { return }
+        saved = true
+
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            var image: UIImage?
+            if let pb = pixel {
+                let ci = CIImage(cvPixelBuffer: pb)
+                if let cg = CIContext().createCGImage(ci, from: ci.extent) {
+                    image = UIImage(cgImage: cg)
+                }
+            }
+            if let img = image, CoverStore.save(img, for: self.currentURL) {
+                AppLog.shared.log("已抓取封面（探测首帧）")
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: .coverUpdated, object: self.currentURL)
+                }
+            }
+
+            self.client?.stop()
+            self.client = nil
+            if let s = self.session { VTDecompressionSessionInvalidate(s) }
+            self.session = nil
+            self.formatDesc = nil
+            self.busy = false
+        }
+    }
+}

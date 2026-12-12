@@ -1,102 +1,125 @@
 import SwiftUI
 
-/// 对应 iPlayer 的 PXCoverSettingsView + PXThumbnailEngine：
-/// 封面的自动抓取、来源优先级、清理与重新抓取，都集中在这里。
+/// 封面设置（照 iPlayer 截图逐项还原：显示封面 / 自动更新封面 / 更新间隔）
 struct CoverSettingsView: View {
-    @EnvironmentObject var store: StreamStore
     @Environment(\.dismiss) private var dismiss
 
-    @AppStorage("coverAutoCapture") private var autoCapture: Bool = true
-    @AppStorage("coverCaptureDelay") private var captureDelay: Int = 3
-    @AppStorage("coverSourceMode") private var sourceMode: Int = 0   // 0 自动 1 仅本地 2 仅网络
-    @AppStorage("coverQuality") private var quality: Int = 82
+    @AppStorage("showCover")          private var showCover: Bool = true
+    @AppStorage("autoUpdateCover")    private var autoUpdate: Bool = true
+    @AppStorage("coverRefresh")       private var interval: Int = 60
 
-    @State private var toast: String?
-    @State private var confirmClear = false
+    @State private var secondsText: String = ""
+    private let presets = [30, 60, 180, 300]
 
     var body: some View {
         NavigationStack {
-            List {
-                Section("自动抓取") {
-                    Toggle("播放时自动抓封面", isOn: $autoCapture)
-                        .tint(Theme.accent)
-                    Picker("抓取时机", selection: $captureDelay) {
-                        Text("1 秒后").tag(1)
-                        Text("3 秒后").tag(3)
-                        Text("5 秒后").tag(5)
-                        Text("10 秒后").tag(10)
-                    }
-                    Picker("封面来源", selection: $sourceMode) {
-                        Text("自动（本地优先）").tag(0)
-                        Text("只用本地抓取").tag(1)
-                        Text("只用链接自带封面").tag(2)
-                    }
-                    Picker("压缩质量", selection: $quality) {
-                        Text("高（约 300KB）").tag(92)
-                        Text("中（约 150KB）").tag(82)
-                        Text("小（约 80KB）").tag(62)
-                    }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    togglesCard
+                    intervalCard
                 }
-
-                Section("管理") {
-                    Button("清除全部封面") { confirmClear = true }
-                        .foregroundStyle(.red)
-                    Button("重新抓取所有封面") {
-                        recaptureAll()
-                    }
-                }
-
-                Section("说明") {
-                    Text("封面来自真实播放画面。直播流在播放稳定后抓取一张，存到本地，列表直接读本地文件，不再依赖第三方缩略器。")
-                        .font(.footnote)
-                }
+                .padding(.horizontal, Theme.hPad)
+                .padding(.top, 6)
+                .padding(.bottom, 40)
             }
-            .navigationTitle("封面")
+            .background(Theme.bg.ignoresSafeArea())
+            .navigationTitle("封面设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { dismiss() } label: { Image(systemName: "chevron.backward") }
                 }
             }
-            .alert("清除全部封面？", isPresented: $confirmClear) {
-                Button("清除", role: .destructive) { clearAll() }
-                Button("取消", role: .cancel) {}
+            .onAppear { secondsText = String(interval) }
+        }
+    }
+
+    private var togglesCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(spacing: 0) {
+                row(icon: "photo", title: "显示封面", isOn: $showCover)
+                RowDivider()
+                row(icon: "photo.badge.arrow.down", title: "自动更新封面", isOn: $autoUpdate)
             }
-            .overlay(alignment: .bottom) {
-                if let t = toast {
-                    Text(t).font(.footnote.weight(.medium)).foregroundStyle(.white)
-                        .padding(.horizontal, 16).padding(.vertical, 10)
-                        .liquidCapsule()
-                        .padding(.bottom, 30)
+            .padding(.horizontal, 14)
+            .background(Theme.cardFill, in: RoundedRectangle(cornerRadius: Theme.cardRadius))
+            .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius)
+                        .strokeBorder(Theme.cardStroke, lineWidth: 0.5))
+
+            Text("开启「显示封面」后将在首页卡片展示房间封面。开启「自动更新封面」后，未自定义封面的网络流媒体房间在列表可见且流媒体在线时将自动刷新封面首帧。")
+                .font(.caption2)
+                .foregroundStyle(Theme.textTertiary)
+        }
+    }
+
+    private func row(icon: String, title: String, isOn: Binding<Bool>) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 16))
+                .foregroundStyle(Theme.textSecondary)
+                .frame(width: 30, height: 30)
+                .background(Theme.iconBg, in: RoundedRectangle(cornerRadius: 8))
+            Text(title).font(.body)
+            Spacer()
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .tint(Theme.accent)
+                .accessibilityLabel(title)
+        }
+        .frame(height: 52)
+    }
+
+    private var intervalCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("自动更新间隔")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.textSecondary)
+
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 12) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.system(size: 16))
+                        .foregroundStyle(Theme.textSecondary)
+                        .frame(width: 30, height: 30)
+                        .background(Theme.iconBg, in: RoundedRectangle(cornerRadius: 8))
+                    Text("更新间隔").font(.body)
+                    Spacer()
+                    TextField("60", text: $secondsText)
+                        .keyboardType(.numberPad)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 64)
+                        .onChange(of: secondsText) { v in
+                            if let n = Int(v) { interval = min(3600, max(15, n)) }
+                        }
+                    Text("秒").font(.subheadline).foregroundStyle(Theme.textSecondary)
+                }
+
+                HStack(spacing: 8) {
+                    ForEach(presets, id: \.self) { p in
+                        Button {
+                            interval = p
+                            secondsText = String(p)
+                        } label: {
+                            Text("\(p)s")
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(interval == p ? .white : Theme.textSecondary)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 36)
+                                .background(interval == p ? Theme.accent : Theme.iconBg,
+                                            in: RoundedRectangle(cornerRadius: 10))
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
-        }
-    }
+            .padding(14)
+            .background(Theme.cardFill, in: RoundedRectangle(cornerRadius: Theme.cardRadius))
+            .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius)
+                        .strokeBorder(Theme.cardStroke, lineWidth: 0.5))
 
-    // MARK: 操作
-
-    private func clearAll() {
-        for it in store.items {
-            CoverStore.remove(for: it.url)
-        }
-        store.coverTick += 1
-        toast = "已清除全部封面"
-        flashToast()
-    }
-
-    private func recaptureAll() {
-        // 没有正在播放的流时，只能把已有封面清掉，等下次播放重新抓
-        for it in store.items {
-            CoverStore.remove(for: it.url)
-        }
-        store.coverTick += 1
-        toast = "已重置，下次播放会重新抓取"
-        flashToast()
-    }
-
-    private func flashToast() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-            if toast != nil { toast = nil }
+            Text("有效范围 15 ~ 3600 秒。列表可见时按需懒触发，不在后台轮询；若同时开启「在线状态检测」，两者将共享底层探测结果。")
+                .font(.caption2)
+                .foregroundStyle(Theme.textTertiary)
         }
     }
 }
