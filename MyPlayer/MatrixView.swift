@@ -69,7 +69,7 @@ struct MatrixView: View {
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(Theme.accent)
                     .frame(width: 40, height: 40)
-                    .glassCircle()
+                    .liquidCircle()
             }
             .accessibilityLabel("返回")
 
@@ -80,7 +80,7 @@ struct MatrixView: View {
                 segment("3×3", active: grid == 3) { setGrid(3) }
             }
             .padding(3)
-            .glassCapsule()
+            .liquidCapsule()
 
             Spacer()
 
@@ -89,7 +89,7 @@ struct MatrixView: View {
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(Theme.accent)
                     .frame(width: 40, height: 40)
-                    .glassCircle()
+                    .liquidCircle()
             }
             .accessibilityLabel("全部停止")
         }

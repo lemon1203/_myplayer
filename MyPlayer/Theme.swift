@@ -165,6 +165,40 @@ extension View {
     func glassRounded(_ radius: CGFloat = 16) -> some View { modifier(GlassRounded(radius: radius)) }
 }
 
+// MARK: - 系统 Liquid Glass（iOS 26+）
+//
+// iOS 26 起 SwiftUI 有了系统的玻璃材质：真实折射、真实高光、和系统 UI 一致的观感。
+// 低版本退回上面的模拟实现。需要 Xcode 26 / iOS 26 SDK 才能编译这一段。
+
+extension View {
+    @ViewBuilder
+    func liquidCircle() -> some View {
+        if #available(iOS 26.0, *) {
+            self.glassEffect(.regular, in: .circle)
+        } else {
+            self.glassCircle()
+        }
+    }
+
+    @ViewBuilder
+    func liquidCapsule() -> some View {
+        if #available(iOS 26.0, *) {
+            self.glassEffect(.regular, in: .capsule)
+        } else {
+            self.glassCapsule()
+        }
+    }
+
+    @ViewBuilder
+    func liquidRounded(_ radius: CGFloat = 16) -> some View {
+        if #available(iOS 26.0, *) {
+            self.glassEffect(.regular, in: .rect(cornerRadius: radius))
+        } else {
+            self.glassRounded(radius)
+        }
+    }
+}
+
 // MARK: - 卡片
 
 struct GlassCard<Content: View>: View {

@@ -120,7 +120,7 @@ struct MediaView: View {
             }
             .padding(.horizontal, 4)
             .padding(.vertical, 3)
-            .glassCapsule()
+            .liquidCapsule()
         }
         .padding(.horizontal, 20)
         .padding(.top, 10)
@@ -144,19 +144,24 @@ struct MediaView: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(Color.white.opacity(0.06))
 
-            if let u = item.displayCoverURL {
-                AsyncImage(url: u) { phase in
-                    switch phase {
-                    case .success(let img):
-                        img.resizable().aspectRatio(contentMode: .fill)
-                    case .failure:
-                        placeholderArt(item)
-                    default:
-                        placeholderArt(item)
+            GeometryReader { geo in
+                if let u = item.displayCoverURL {
+                    AsyncImage(url: u) { phase in
+                        switch phase {
+                        case .success(let img):
+                            img.resizable()
+                                .scaledToFill()
+                                .frame(width: geo.size.width, height: geo.size.height)
+                                .clipped()
+                        case .failure:
+                            placeholderArt(item)
+                        default:
+                            placeholderArt(item)
+                        }
                     }
+                } else {
+                    placeholderArt(item)
                 }
-            } else {
-                placeholderArt(item)
             }
 
             // 底部渐变 + 名称
@@ -254,7 +259,7 @@ struct MediaView: View {
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 16).padding(.vertical, 10)
-                .glassCapsule()
+                .liquidCapsule()
                 .padding(.bottom, 96)
         }
         .allowsHitTesting(false)
@@ -296,7 +301,7 @@ struct AddStreamView: View {
                             .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(Theme.accent)
                             .frame(width: 40, height: 40)
-                            .glassCircle()
+                            .liquidCircle()
                     }
                     .accessibilityLabel("关闭")
 

@@ -33,14 +33,8 @@ struct RootView: View {
             Group {
                 switch tab {
                 case .media:    MediaView()
-                case .record:   PlaceholderView(title: "录像库",
-                                                icon: "video",
-                                                empty: "暂无录像",
-                                                detail: "在播放过程中录制的片段会存储在这里")
-                case .shot:     PlaceholderView(title: "截图册",
-                                                icon: "photo.on.rectangle",
-                                                empty: "暂无截图",
-                                                detail: "在播放过程中截取的画面会陈列在这里")
+                case .record:   RecordsView()
+                case .shot:     ShotsView()
                 case .settings: SettingsView()
                 }
             }
@@ -75,7 +69,7 @@ struct RootView: View {
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 5)
-        .glassCapsule()
+        .liquidCapsule()
         .padding(.horizontal, 28)
         .padding(.bottom, 8)
     }

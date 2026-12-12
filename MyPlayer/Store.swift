@@ -141,21 +141,57 @@ final class StreamStore: ObservableObject {
         onlineTimer?.invalidate(); onlineTimer = nil
     }
 
-    /// 只对 http(s) 流做 HEAD 探测；rtmp/rtsp 无法用 HTTP 判断
+    /// http(s) 用 HEAD；rtmp/rtsp 用 TCP 端口连通性探测
     private func probeOnline() {
         let snapshot = Array(items.prefix(20))
         for item in snapshot {
             guard let u = URL(string: item.url),
-                  let scheme = u.scheme?.lowercased(),
-                  scheme == "http" || scheme == "https" else { continue }
-            var req = URLRequest(url: u)
-            req.httpMethod = "HEAD"
-            req.timeoutInterval = 6
-            URLSession.shared.dataTask(with: req) { [weak self] _, resp, _ in
-                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-                let ok = code > 0 && code < 500
-                DispatchQueue.main.async { self?.setOnline(item.url, ok) }
-            }.resume()
+                  let scheme = u.scheme?.lowercased() else { continue }
+            switch scheme {
+            case "http", "https":
+                var req = URLRequest(url: u)
+                req.httpMethod = "HEAD"
+                req.timeoutInterval = 6
+                URLSession.shared.dataTask(with: req) { [weak self] _, resp, _ in
+                    let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                    let ok = code > 0 && code < 500
+                    DispatchQueue.main.async { self?.setOnline(item.url, ok) }
+                }.resume()
+            case "rtmp", "rtsp", "rtmps":
+                let host = u.host ?? ""
+                let port = u.port ?? (scheme == "rtsp" ? 554 : 1935)
+                guard !host.isEmpty else { continue }
+                tcpProbe(host: host, port: UInt16(port)) { [weak self] ok in
+                    DispatchQueue.main.async { self?.setOnline(item.url, ok) }
+                }
+            default:
+                continue
+            }
+        }
+    }
+
+    /// TCP 连接测试：能连上就算在线
+    private func tcpProbe(host: String, port: UInt16, completion: @escaping (Bool) -> Void) {
+        DispatchQueue.global(qos: .utility).async {
+            var hints = addrinfo(ai_socktype: SOCK_STREAM, ai_protocol: IPPROTO_TCP,
+                                 ai_flags: 0, ai_family: AF_UNSPEC,
+                                 ai_canonname: nil, ai_addr: nil, ai_next: nil)
+            var res: UnsafeMutablePointer<addrinfo>?
+            guard getaddrinfo(host, String(port), &hints, &res) == 0, let info = res else {
+                completion(false)
+                return
+            }
+            defer { freeaddrinfo(res) }
+
+            let fd = socket(info.pointee.ai_family, info.pointee.ai_socktype, info.pointee.ai_protocol)
+            guard fd >= 0 else { completion(false); return }
+            defer { close(fd) }
+
+            // 非阻塞 + 超时
+            var tv = timeval(tv_sec: 5, tv_usec: 0)
+            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+            let ok = connect(fd, info.pointee.ai_addr, info.pointee.ai_addrlen) == 0
+            completion(ok)
         }
     }
 

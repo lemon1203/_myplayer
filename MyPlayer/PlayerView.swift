@@ -186,7 +186,7 @@ struct PlayerView: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(.white.opacity(locked ? 0.95 : 0.72))
                 .frame(width: 40, height: 40)
-                .glassCircle()
+                .liquidCircle()
         }
         .accessibilityLabel(locked ? "解锁控制" : "锁定控制")
     }
@@ -201,18 +201,16 @@ struct PlayerView: View {
                 Text(holder.isLive ? "直播" : timeStr(holder.elapsed))
                     .font(.subheadline.weight(.medium))
                     .monospacedDigit()
-                if holder.isLive {
-                    Image(systemName: "arrow.down")
-                        .font(.system(size: 11, weight: .bold))
-                    Text(holder.bitrateText)
-                        .font(.subheadline.weight(.medium))
-                        .monospacedDigit()
-                }
+                Image(systemName: "arrow.down")
+                    .font(.system(size: 11, weight: .bold))
+                Text(holder.bitrateText)
+                    .font(.subheadline.weight(.medium))
+                    .monospacedDigit()
             }
             .foregroundStyle(.white.opacity(0.9))
             .padding(.horizontal, 15)
             .padding(.vertical, 9)
-            .glassCapsule()
+            .liquidCapsule()
 
             Spacer(minLength: 0)
 
@@ -241,7 +239,7 @@ struct PlayerView: View {
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(width: 40, height: 40)
-                    .glassCircle()
+                    .liquidCircle()
             }
             .accessibilityLabel("更多")
         }
@@ -285,7 +283,7 @@ struct PlayerView: View {
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 6)
-            .glassCapsule()
+            .liquidCapsule()
             .shadow(color: .black.opacity(0.35), radius: 14, y: 4)
         }
         .padding(.horizontal, 16)
@@ -298,7 +296,7 @@ struct PlayerView: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 40, height: 40)
-                .glassCircle()
+                .liquidCircle()
         }
         .accessibilityLabel(label)
     }
@@ -346,7 +344,7 @@ struct PlayerView: View {
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 16).padding(.vertical, 10)
-                .glassCapsule()
+                .liquidCapsule()
                 .padding(.bottom, 130)
         }
         .allowsHitTesting(false)
@@ -375,14 +373,14 @@ struct PlayerView: View {
     }
 
     private func snapshot() {
-        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let name = "snap_\(Int(Date().timeIntervalSince1970)).jpg"
-        let path = dir.appendingPathComponent(name).path
+        // 只存到 App 内的截图册，不自动进系统相册
+        let path = CaptureStore.shared.shotsDir
+            .appendingPathComponent("shot_\(Int(Date().timeIntervalSince1970)).jpg").path
         holder.player.saveVideoSnapshot(at: path, withWidth: 1280, andHeight: 720)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-            if let img = UIImage(contentsOfFile: path) {
-                UIImageWriteToSavedPhotosAlbum(img, nil, nil, nil)
-                flash("已保存到相册")
+            if FileManager.default.fileExists(atPath: path) {
+                CaptureStore.shared.reload()
+                flash("已存入截图册")
             } else {
                 flash("截图失败")
             }
@@ -524,8 +522,7 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     /// 边播边录：重载媒体并挂 sout，写入 Documents/rec_*.ts
     func startRecording() -> Bool {
         guard let s = currentURL, let u = URL(string: s) else { return false }
-        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let path = dir.appendingPathComponent("rec_\(Int(Date().timeIntervalSince1970)).ts").path
+        let path = CaptureStore.shared.newRecordPath().path
         recordingPath = path
 
         let media = VLCMedia(url: u)
@@ -540,6 +537,9 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     func stopRecording() {
         recordingPath = nil
         if let s = currentURL { start(urlString: s) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+            CaptureStore.shared.reload()
+        }
     }
 
     func restart(urlString: String) {
@@ -614,7 +614,8 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
             lengthRead = true
             let len = Double(player.media?.length.intValue ?? 0) / 1000.0
             duration = len
-            isLive = len <= 1
+            // 直播流 length 常常是 0；有些源会返回一个假值，按 5 秒内视为直播
+            isLive = len <= 5
         }
 
         let cur = Double(player.time.intValue) / 1000.0
@@ -631,7 +632,7 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     private func updateRate() {
         let now = Date()
         let dt = now.timeIntervalSince(lastSample)
-        guard dt >= 1.0 else { return }
+        guard dt >= 0.9 else { return }
         lastSample = now
         let cur = systemNetworkBytes().down
         if lastBytes > 0, cur >= lastBytes {
