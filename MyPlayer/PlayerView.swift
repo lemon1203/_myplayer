@@ -408,6 +408,7 @@ struct PlayerView: View {
         录制结果：\(holder.recordResult.isEmpty ? "-" : holder.recordResult)
         录制文件：\(holder.recordingName)
         视频输出：\(holder.player.hasVideoOut ? "有" : "无")
+        ffmpeg 库：\(String(cString: av_version_info()))
         播放档位：\(holder.profileLevel)（0默认 / 1关时钟同步 / 2不跳帧 / 3抗抖动 / 4关硬解 / 5保守）
         当前缓冲：\(UserDefaults.standard.object(forKey: "cachingMs") == nil ? 2000 : UserDefaults.standard.integer(forKey: "cachingMs")) ms
         后台录播：\(UserDefaults.standard.bool(forKey: "bgRecord") ? "开" : "关")

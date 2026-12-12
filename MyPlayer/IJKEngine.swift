@@ -37,6 +37,7 @@ final class IJKEngine: ObservableObject {
     private var lastProgress: Double = -1
     private var lastProgressAt = Date()
     private var bufferingTicks = 0
+    private var lastLogAt = Date(timeIntervalSince1970: 0)
     private var stopped = true
 
     init() {
@@ -208,6 +209,21 @@ final class IJKEngine: ObservableObject {
         }
 
         updateRate()
+        logState()
+    }
+
+    /// 每秒记录一次真实状态，用于判断"没数据"还是"有数据没画面"
+    private func logState() {
+        guard let c = controller else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastLogAt) >= 2 else { return }
+        lastLogAt = now
+        let st = c.playbackState.rawValue
+        let load = c.loadState.rawValue
+        let cur = c.currentPlaybackTime
+        let bytes = c.numberOfBytesTransferred
+        VLCMonitor.shared.log("IJK 状态=\(st) load=\(load) 时间=\(String(format: "%.1f", cur))s"
+            + " 字节=\(bytes / 1024)KB 缓冲进度=\(c.bufferingProgress)")
     }
 
     private func updateRate() {
@@ -348,6 +364,18 @@ struct IJKPlayerView: View {
                 .liquidCapsule()
 
                 Spacer(minLength: 0)
+
+                Button {
+                    UIPasteboard.general.string = VLCMonitor.shared.combinedDump()
+                    toast = "日志已复制"
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 40, height: 40)
+                        .liquidCircle()
+                }
+                .accessibilityLabel("复制日志")
 
                 Button {
                     muted.toggle()
