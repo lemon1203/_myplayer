@@ -174,7 +174,9 @@ final class NativeRecorder {
             self.audioInput?.markAsFinished()
             w.endSession(atSourceTime: CMTimeMaximum(self.lastVideoTime, self.lastAudioTime))
             w.finishWriting {
-                let seconds = CMTimeGetSeconds(w.status == .completed ? w.currentTime : .zero)
+                // AVAssetWriter 没有 currentTime；时长用录制中记录的最后一个时间戳
+                let end = CMTimeMaximum(self.lastVideoTime, self.lastAudioTime)
+                let seconds = CMTimeGetSeconds(end)
                 DispatchQueue.main.async {
                     self.onFinish?(w.status == .completed ? url : nil, seconds)
                 }
