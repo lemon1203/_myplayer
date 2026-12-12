@@ -3,9 +3,9 @@ import MobileVLCKit
 
 /// 捕获 libvlc 内部日志。
 ///
-/// 3.7.5 提供的接口：VLCLibrary.loggers 接受实现 VLCLogging 的对象
-/// （Headers/Public/VLCLogging.h）。卡住时能直接看到内核在报什么：
-/// 解码失败、时钟漂移、网络超时、还是根本没有数据。
+/// 3.7.5 的协议要求（以编译器的提示为准）：
+///   func handleMessage(_ message: String, logLevel: VLCLogLevel, context: VLCLogContext?)
+///   VLCLibrary.shared()（旧名 sharedLibrary() 已被 Swift 3 弃用）
 final class VLCMonitor: NSObject, VLCLogging {
     static let shared = VLCMonitor()
 
@@ -22,13 +22,20 @@ final class VLCMonitor: NSObject, VLCLogging {
     static func installOnce() {
         guard !installed else { return }
         installed = true
-        VLCLibrary.sharedLibrary().loggers = [shared]
+        VLCLibrary.shared().loggers = [shared]
     }
 
-    func handleMessage(_ message: String, logLevel level: VLCLogLevel) {
+    func handleMessage(_ message: String,
+                       logLevel level: VLCLogLevel,
+                       context: VLCLogContext?) {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        lines.append(trimmed)
+        // 有模块名就带上，方便定位是哪个模块在报
+        if let module = context?.module, !module.isEmpty {
+            lines.append("[\(module)] \(trimmed)")
+        } else {
+            lines.append(trimmed)
+        }
         if lines.count > maxLines {
             lines.removeFirst(lines.count - maxLines)
         }
@@ -47,7 +54,8 @@ final class VLCMonitor: NSObject, VLCLogging {
         let body = lines.joined(separator: "\n")
         guard !body.isEmpty else { return false }
         do {
-            try body.write(to: dir.appendingPathComponent(name), atomically: true, encoding: .utf8)
+            try body.write(to: dir.appendingPathComponent(name),
+                           atomically: true, encoding: .utf8)
             return true
         } catch {
             return false

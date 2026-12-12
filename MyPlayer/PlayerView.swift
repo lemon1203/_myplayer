@@ -795,8 +795,7 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         // 1.5 秒后看文件到底有没有内容，直接给结论，不靠猜
         if let f = finished {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-                let size = (try? FileManager.default.attributesOfItem(atPath: f.path)[.size] as? Int) ?? 0
-                let bytes = size ?? 0
+                let bytes = (try? FileManager.default.attributesOfItem(atPath: f.path)[.size] as? Int) ?? 0
                 self?.recordResult = bytes > 1024
                     ? String(format: "已保存 %.1f MB", Double(bytes) / 1048576.0)
                     : "录制失败：\(method) 没有写出数据"
