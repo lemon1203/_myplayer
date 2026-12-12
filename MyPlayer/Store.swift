@@ -173,9 +173,11 @@ final class StreamStore: ObservableObject {
     /// TCP 连接测试：能连上就算在线
     private func tcpProbe(host: String, port: UInt16, completion: @escaping (Bool) -> Void) {
         DispatchQueue.global(qos: .utility).async {
-            var hints = addrinfo(ai_socktype: SOCK_STREAM, ai_protocol: IPPROTO_TCP,
-                                 ai_flags: 0, ai_family: AF_UNSPEC,
-                                 ai_canonname: nil, ai_addr: nil, ai_next: nil)
+            var hints = addrinfo()
+            hints.ai_family = AF_UNSPEC
+            hints.ai_socktype = SOCK_STREAM
+            hints.ai_protocol = IPPROTO_TCP
+            hints.ai_flags = 0
             var res: UnsafeMutablePointer<addrinfo>?
             guard getaddrinfo(host, String(port), &hints, &res) == 0, let info = res else {
                 completion(false)

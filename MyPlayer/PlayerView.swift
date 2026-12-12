@@ -647,7 +647,7 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     func activateAudioSession() {
         let s = AVAudioSession.sharedInstance()
         try? s.setCategory(.playback, mode: .moviePlayback,
-                           options: [.allowAirPlay, .allowBluetooth])
+                           options: [.allowAirPlay, .allowBluetoothHFP])
         try? s.setActive(true)
     }
 
