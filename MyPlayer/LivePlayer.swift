@@ -115,8 +115,12 @@ final class LivePlayer: NSObject {
     deinit {
         watchdog?.cancel()
         watchdog = nil
+        client?.onEvent = nil
         client?.stop()
         client = nil
+        flvClient?.onEvent = nil
+        flvClient?.stop()
+        flvClient = nil
         if let c = converter { AudioConverterDispose(c) }
         converter = nil
 
@@ -129,6 +133,7 @@ final class LivePlayer: NSObject {
         } else {
             videoQueue.sync(execute: work)
         }
+        AppLog.shared.log("播放器已销毁，连接已释放")
     }
 
     // MARK: 生命周期
@@ -239,16 +244,6 @@ final class LivePlayer: NSObject {
         try? AVAudioSession.sharedInstance().setActive(false,
                                                       options: [.notifyOthersOnDeactivation])
         setState(.idle, nil)
-    }
-
-    deinit {
-        client?.onEvent = nil
-        client?.stop()
-        flvClient?.onEvent = nil
-        flvClient?.stop()
-        watchdog?.cancel()
-        if let s = session { VTDecompressionSessionInvalidate(s) }
-        AppLog.shared.log("播放器已销毁，连接已释放")
     }
 
     // MARK: 暂停 / 倍速
