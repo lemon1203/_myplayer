@@ -591,13 +591,22 @@ final class LivePlayer: NSObject {
             blockBufferOut: &bb)
         guard st == kCMBlockBufferNoErr, let buffer = bb else { return nil }
 
+        // 必须先分配块内存，ReplaceDataBytes 才能写入（顺序反了会一律失败）
+        let stA = CMBlockBufferAssureBlockMemory(buffer)
+        guard stA == kCMBlockBufferNoErr else {
+            if decodeErrors < 3 { decodeErrors += 1; AppLog.shared.log("块内存分配失败 st=\(stA)") }
+            return nil
+        }
+
         let st2 = avcc.withUnsafeBytes { raw -> OSStatus in
             guard let base = raw.baseAddress else { return -1 }
             return CMBlockBufferReplaceDataBytes(
                 with: base, blockBuffer: buffer, offsetIntoDestination: 0, dataLength: n)
         }
-        guard st2 == kCMBlockBufferNoErr else { return nil }
-        _ = CMBlockBufferAssureBlockMemory(buffer)
+        guard st2 == kCMBlockBufferNoErr else {
+            if decodeErrors < 3 { decodeErrors += 1; AppLog.shared.log("块数据写入失败 st=\(st2)") }
+            return nil
+        }
         return buffer
     }
 
