@@ -71,13 +71,6 @@ enum Theme {
     static let rowSub     = Font.footnote
     static let badge      = Font.caption2.weight(.bold)
 
-    /// 需要自定义大小时用这个：仍然按正文比例缩放，不会脱离 Dynamic Type
-    static func scaled(_ size: CGFloat, weight: Font.Weight = .regular, relativeTo: Font.TextStyle = .body) -> Font {
-        .system(size: size, weight: weight).width(.standard)
-        // SwiftUI 的 .system(size:) 不随 Dynamic Type 缩放，
-        // 所以自定义尺寸一律改用语义样式；此函数只作为逃生口，
-        // 调用处必须同时提供语义替代（见 ListView 注释）。
-    }
 }
 
 extension Color {

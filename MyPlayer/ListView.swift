@@ -28,7 +28,7 @@ struct ListView: View {
                 ToolbarItem(placement: .principal) {
                     header
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button { showSettings = true } label: {
                         Image(systemName: "slider.horizontal.3")
                             .font(.title3.weight(.medium))

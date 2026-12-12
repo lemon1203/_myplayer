@@ -25,7 +25,6 @@ final class StreamStore: ObservableObject {
     func load() {
         guard let data = try? Data(contentsOf: fileURL) else { return }
         let dec = JSONDecoder()
-        dec.dateEncodingStrategy = .iso8601
         dec.dateDecodingStrategy = .iso8601
         if let list = try? dec.decode([StreamItem].self, from: data) {
             items = list
@@ -36,7 +35,6 @@ final class StreamStore: ObservableObject {
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         enc.dateEncodingStrategy = .iso8601
-        enc.dateDecodingStrategy = .iso8601
         guard let data = try? enc.encode(items) else { return }
         try? data.write(to: fileURL, options: .atomic)
     }

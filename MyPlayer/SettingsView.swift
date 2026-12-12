@@ -193,7 +193,7 @@ struct SettingsView: View {
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let url = dir.appendingPathComponent("streams.json")
         let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
-        let kb = Double(size ?? 0) / 1024.0
+        let kb = Double(size) / 1024.0
         return String(format: "%.1f KB · %d 条", kb, store.items.count)
     }
 
