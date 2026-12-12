@@ -3,6 +3,7 @@ import AVFoundation
 import VideoToolbox
 import CoreMedia
 import UIKit
+import AVKit
 
 /// 原生内核播放器（iPlayer 的 PXFPManager 那一路）：
 ///   RTMP/FLV 拉流 → H.264 解析 → VideoToolbox 解码 → AVSampleBufferDisplayLayer
@@ -22,6 +23,10 @@ final class LivePlayer: NSObject {
     var onSpeed: ((Double) -> Void)?           // 实时网速 KB/s
     var onPlaying: ((Bool) -> Void)?
 
+    /// 原生内核只做直播
+    private(set) var isLive = true
+    private(set) var elapsed: Double = 0
+    private var startedAt: Date?
     var isLiveStream: Bool { isLive }
     var elapsedSeconds: Double { elapsed }
     private(set) var paused = false
@@ -104,6 +109,8 @@ final class LivePlayer: NSObject {
     func start(url: URL) {
         stop()
         running = true
+        startedAt = Date()
+        elapsed = 0
         currentURL = url.absoluteString
         bytesReceived = 0
         bytesAtLastTick = 0
@@ -241,6 +248,7 @@ final class LivePlayer: NSObject {
             guard let self = self, self.running else { return }
             self.flushPending()
 
+            if let t0 = self.startedAt { self.elapsed = Date().timeIntervalSince(t0) }
             self.checkRecordSegment()
             self.checkSilentKeepAlive()
 
@@ -794,10 +802,10 @@ final class AACFeed {
 }
 
 /// AudioConverter 的输入回调（必须是顶层无捕获函数）
-func aacFeedProc(_ conv: AudioConverterRef?,
+func aacFeedProc(_ conv: AudioConverterRef,
                  _ ioNumberPackets: UnsafeMutablePointer<UInt32>,
                  _ outList: UnsafeMutablePointer<AudioBufferList>,
-                 _ outDesc: UnsafeMutablePointer<AudioStreamPacketDescription>?,
+                 _ outDesc: UnsafeMutablePointer<UnsafeMutablePointer<AudioStreamPacketDescription>?>?,
                  _ userData: UnsafeMutableRawPointer?) -> OSStatus {
     guard let userData = userData else {
         ioNumberPackets.pointee = 0
@@ -814,10 +822,6 @@ func aacFeedProc(_ conv: AudioConverterRef?,
     outList.pointee.mBuffers.mNumberChannels = feed.channels
     outList.pointee.mBuffers.mDataByteSize = UInt32(feed.data.count)
     outList.pointee.mBuffers.mData = UnsafeMutableRawPointer(mutating: (feed.data as NSData).bytes)
-    if let d = outDesc {
-        d.pointee.mStartOffset = 0
-        d.pointee.mVariableFramesInPacket = 0
-        d.pointee.mDataByteSize = UInt32(feed.data.count)
-    }
+    if let d = outDesc { d.pointee = nil }
     return noErr
 }

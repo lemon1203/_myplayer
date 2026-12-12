@@ -31,10 +31,6 @@ struct MyPlayerApp: App {
         requestNotificationPermission()
     }
 
-    init() {
-        Notifier.requestIfNeeded()
-    }
-
     var body: some Scene {
         WindowGroup {
             RootView()

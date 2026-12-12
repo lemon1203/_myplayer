@@ -328,7 +328,7 @@ struct NativeMatrixView: View {
                     Label("移除", systemImage: "xmark")
                 }
             } else {
-                Button { picking = index } label: { Label("添加流", systemImage: "plus") }
+                Button { picking = SlotIndex(id: index) } label: { Label("添加流", systemImage: "plus") }
             }
         }
     }

@@ -389,7 +389,6 @@ struct MediaView: View {
                     Label(item.isHidden ? "取消隐藏" : "隐藏", systemImage: "eye.slash")
                 }
                 Button {
-                    playing = nil
                     playingNative = item
                 } label: {
                     Label("用原生内核播放", systemImage: "bolt.horizontal")
