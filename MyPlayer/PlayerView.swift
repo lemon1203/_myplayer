@@ -2,22 +2,41 @@ import SwiftUI
 import MobileVLCKit
 import AVKit
 
-/// VLCKit 渲染视图。
-/// 关键：drawable 只在 makeUIView 里设置一次，updateUIView 什么都不做。
-/// 每次 update 都重设 drawable 会让 VLCKit 反复重建渲染层，主线程死锁。
+/// VLCKit 渲染视图
+///
+/// 两个坑：
+/// 1. drawable 只能在 view 真正进入层级（有 window、有尺寸）后设置一次，
+///    否则 VLCKit 会在 zero-frame 上初始化渲染层，容易死锁。
+/// 2. updateUIView 里绝不能重设 drawable。
 struct VLCPlayerView: UIViewRepresentable {
     let player: VLCMediaPlayer
+
+    final class Coordinator {
+        var attached = false
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> UIView {
         let v = UIView()
         v.backgroundColor = .black
         v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        player.drawable = v
+        // 双保险：如果 updateUIView 一直没等到 window，这里延迟兜底一次
+        let p = player
+        let c = context.coordinator
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            guard !c.attached else { return }
+            p.drawable = v
+            c.attached = true
+        }
         return v
     }
 
     func updateUIView(_ uiView: UIView, context: Context) {
-        // 故意留空
+        guard !context.coordinator.attached, uiView.window != nil,
+              uiView.bounds.width > 1, uiView.bounds.height > 1 else { return }
+        player.drawable = uiView
+        context.coordinator.attached = true
     }
 }
 
@@ -33,20 +52,21 @@ struct PlayerView: View {
     @State private var muted = false
     @State private var rate: Float = 1.0
     @State private var dragging = false
-    @State private var showMore = false
     @State private var dragValue: Float = 0
+    @State private var showMore = false
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
+            // 背景：封面模糊，营造氛围
             if let u = item.coverURL {
                 AsyncImage(url: u) { img in
                     img.resizable().aspectRatio(contentMode: .fill)
                 } placeholder: { Color.black }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .blur(radius: 46)
-                .opacity(0.25)
+                .blur(radius: 50)
+                .opacity(0.22)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
             }
@@ -55,39 +75,22 @@ struct PlayerView: View {
                 .ignoresSafeArea()
 
             if holder.buffering && holder.errorText == nil {
-                VStack(spacing: 12) {
-                    ProgressView().tint(.white).scaleEffect(1.5)
-                    Text("连接中…")
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.7))
+                VStack(spacing: 14) {
+                    ProgressView().tint(.white).scaleEffect(1.4)
+                    Text("连接中")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.65))
                 }
                 .allowsHitTesting(false)
             }
 
             if let e = holder.errorText {
-                VStack(spacing: 16) {
-                    Image(systemName: "exclamationmark.triangle")
-                        .font(.system(size: 34, weight: .light))
-                        .foregroundStyle(.white.opacity(0.85))
-                    Text(e)
-                        .font(.footnote)
-                        .foregroundStyle(.white.opacity(0.85))
-                        .multilineTextAlignment(.center)
-                    HStack(spacing: 12) {
-                        Button("重试") { holder.restart(urlString: item.url) }
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 22).padding(.vertical, 10)
-                            .background(.white.opacity(0.9), in: Capsule())
-                            .foregroundStyle(.black)
-                        Button("返回") { dismiss() }
-                            .font(.subheadline)
-                            .foregroundStyle(.white.opacity(0.7))
-                    }
-                }
-                .padding(30)
+                errorView(e)
             }
 
-            if showControls && holder.errorText == nil { overlay }
+            if showControls && holder.errorText == nil {
+                controls
+            }
         }
         .statusBarHidden(true)
         .onAppear {
@@ -98,59 +101,89 @@ struct PlayerView: View {
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
-            holder.stop()
+            holder.shutdown()
         }
         .onTapGesture {
-            withAnimation(.easeInOut(duration: 0.2)) { showControls.toggle() }
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                showControls.toggle()
+            }
             if showControls { scheduleHide() }
         }
     }
 
     // MARK: - 控制层
 
-    private var overlay: some View {
+    private var controls: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Button { dismiss() } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 44, height: 44)
-                        .background(.black.opacity(0.3), in: Circle())
-                }
-                .accessibilityLabel("返回")
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(item.displayName)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    if let r = item.roomNumber {
-                        Text("房间 \(r)")
-                            .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.55))
-                    }
-                }
-                Spacer()
-                Button { showMore = true } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 44, height: 44)
-                        .background(.black.opacity(0.3), in: Circle())
-                }
-                .accessibilityLabel("更多")
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, 6)
-
+            topBar
             Spacer()
+            bottomBar
+        }
+        .transition(.opacity)
+    }
 
-            VStack(spacing: 14) {
+    private var topBar: some View {
+        HStack(alignment: .center, spacing: 12) {
+            circleButton("chevron.left", label: "返回") { dismiss() }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.displayName)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                if let r = item.roomNumber {
+                    Text("房间 \(r)")
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.5))
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            if holder.isLive {
+                liveBadge
+            }
+            circleButton("ellipsis", label: "更多") { showMore = true }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+    }
+
+    /// 直播中角标：唯一的彩色元素
+    private var liveBadge: some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(Color(hex: 0xE8A33D))
+                .frame(width: 5, height: 5)
+            Text("LIVE")
+                .font(.system(size: 10, weight: .bold))
+                .kerning(0.5)
+                .foregroundStyle(.white.opacity(0.85))
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(.ultraThinMaterial, in: Capsule())
+    }
+
+    private func circleButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 40, height: 40)
+                .background(.ultraThinMaterial, in: Circle())
+        }
+        .accessibilityLabel(label)
+    }
+
+    private var bottomBar: some View {
+        VStack(spacing: 16) {
+            // 点播才显示进度；直播没有进度可拖
+            if !holder.isLive && holder.duration > 0 {
                 HStack(spacing: 10) {
                     Text(timeStr(Double(currentPos) * holder.duration))
                         .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.7))
+                        .foregroundStyle(.white.opacity(0.6))
                     Slider(value: Binding(
                         get: { dragging ? dragValue : holder.position },
                         set: { v in
@@ -162,44 +195,51 @@ struct PlayerView: View {
                         if !editing { holder.seek(toFraction: dragValue) }
                     }
                     .tint(.white)
-                    Text(holder.duration > 0 ? timeStr(holder.duration) : "--:--")
+                    Text(timeStr(holder.duration))
                         .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.7))
+                        .foregroundStyle(.white.opacity(0.6))
                 }
-
-                HStack(spacing: 40) {
-                    Button { holder.seek(by: -10) } label: {
-                        Image(systemName: "gobackward.10")
-                            .font(.system(size: 24, weight: .light))
-                    }
-                    .accessibilityLabel("后退 10 秒")
-
-                    Button { holder.togglePlay() } label: {
-                        Image(systemName: holder.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 34))
-                            .frame(width: 64, height: 64)
-                            .background(.white.opacity(0.14), in: Circle())
-                    }
-                    .accessibilityLabel(holder.isPlaying ? "暂停" : "播放")
-
-                    Button { holder.seek(by: 10) } label: {
-                        Image(systemName: "goforward.10")
-                            .font(.system(size: 24, weight: .light))
-                    }
-                    .accessibilityLabel("前进 10 秒")
-                }
-                .foregroundStyle(.white)
             }
-            .padding(.horizontal, 22)
-            .padding(.bottom, 30)
+
+            HStack(spacing: 44) {
+                Button { holder.seek(by: -10) } label: {
+                    Image(systemName: "gobackward.10")
+                        .font(.system(size: 26, weight: .light))
+                        .foregroundStyle(.white.opacity(holder.isLive ? 0.35 : 1))
+                }
+                .disabled(holder.isLive)
+                .accessibilityLabel("后退 10 秒")
+
+                Button { holder.togglePlay() } label: {
+                    ZStack {
+                        Circle()
+                            .fill(.white)
+                            .frame(width: 64, height: 64)
+                        Image(systemName: holder.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 26, weight: .medium))
+                            .foregroundStyle(.black)
+                            .offset(x: holder.isPlaying ? 0 : 1.5)
+                    }
+                }
+                .accessibilityLabel(holder.isPlaying ? "暂停" : "播放")
+
+                Button { holder.seek(by: 10) } label: {
+                    Image(systemName: "goforward.10")
+                        .font(.system(size: 26, weight: .light))
+                        .foregroundStyle(.white.opacity(holder.isLive ? 0.35 : 1))
+                }
+                .disabled(holder.isLive)
+                .accessibilityLabel("前进 10 秒")
+            }
         }
+        .padding(.horizontal, 24)
+        .padding(.bottom, 34)
         .background(
-            LinearGradient(colors: [.black.opacity(0.55), .clear, .black.opacity(0.7)],
+            LinearGradient(colors: [.clear, .black.opacity(0.6)],
                            startPoint: .top, endPoint: .bottom)
             .ignoresSafeArea()
             .allowsHitTesting(false)
         )
-        .transition(.opacity)
         .confirmationDialog("更多", isPresented: $showMore, titleVisibility: .visible) {
             Button(muted ? "取消静音" : "静音") {
                 muted.toggle()
@@ -215,9 +255,30 @@ struct PlayerView: View {
         }
     }
 
-    private var currentPos: Float {
-        dragging ? dragValue : holder.position
+    private func errorView(_ e: String) -> some View {
+        VStack(spacing: 18) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: 32, weight: .light))
+                .foregroundStyle(.white.opacity(0.8))
+            Text(e)
+                .font(.footnote)
+                .foregroundStyle(.white.opacity(0.8))
+                .multilineTextAlignment(.center)
+            HStack(spacing: 12) {
+                Button("重试") { holder.restart(urlString: item.url) }
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 24).padding(.vertical, 11)
+                    .background(.white, in: Capsule())
+                    .foregroundStyle(.black)
+                Button("返回") { dismiss() }
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.7))
+            }
+        }
+        .padding(30)
     }
+
+    private var currentPos: Float { dragging ? dragValue : holder.position }
 
     private func scheduleHide() {
         hideTask?.cancel()
@@ -240,8 +301,10 @@ struct PlayerView: View {
 
 // MARK: - VLCKit 封装
 
-/// 状态全部用 @Published 暴露，SwiftUI 自动响应。
-/// 另加一个 0.5 秒的轮询做兜底：delegate 万一没回调，状态也不会卡住。
+/// 状态用 @Published 暴露，SwiftUI 自动响应。
+///
+/// 关键约束：主线程上绝不读 `media.length`（直播流上 libvlc 会阻塞），
+/// 只在第一次进入 playing 状态时读一次。
 final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     let player = VLCMediaPlayer()
 
@@ -250,19 +313,17 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     @Published var errorText: String?
     @Published var position: Float = 0
     @Published var duration: Double = 0
+    @Published var isLive = true
 
     private var pollTimer: Timer?
+    private var lengthRead = false
+    private var stopped = false
 
     override init() {
         super.init()
         player.delegate = self
         activateAudioSession()
         startPolling()
-    }
-
-    deinit {
-        pollTimer?.invalidate()
-        deactivateAudioSession()
     }
 
     // MARK: 播放
@@ -273,14 +334,16 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
             buffering = false
             return
         }
+        stopped = false
+        lengthRead = false
         activateAudioSession()
         errorText = nil
         buffering = true
         position = 0
         duration = 0
+        isLive = true
 
         let media = VLCMedia(url: u)
-        // 直播抗抖；同时降低首次缓冲延迟
         media.addOption(":network-caching=1000")
         media.addOption(":live-caching=1000")
         media.addOption(":clock-jitter=0")
@@ -292,17 +355,18 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         }
         player.media = media
         player.play()
-        syncState()
     }
 
     func restart(urlString: String) {
         player.stop()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-            self?.start(urlString: urlString)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self, !self.stopped else { return }
+            self.start(urlString: urlString)
         }
     }
 
-    func stop() {
+    func shutdown() {
+        stopped = true
         pollTimer?.invalidate()
         pollTimer = nil
         player.stop()
@@ -312,55 +376,64 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     func togglePlay() {
         if player.isPlaying {
             player.pause()
+            isPlaying = false
         } else {
             player.play()
+            isPlaying = true
         }
-        syncState()
     }
 
     func seek(by seconds: Double) {
+        guard !isLive else { return }
         let ms = Double(player.time.intValue)
         player.time = VLCTime(int: Int32(max(0, ms + seconds * 1000)))
     }
 
     func seek(toFraction f: Float) {
-        let len = duration
-        guard len > 0 else { return }
-        player.time = VLCTime(int: Int32(Double(f) * len * 1000))
+        guard !isLive, duration > 0 else { return }
+        player.time = VLCTime(int: Int32(Double(f) * duration * 1000))
     }
 
-    // MARK: 状态同步
+    // MARK: 状态同步（只读安全属性）
 
     private func startPolling() {
         pollTimer?.invalidate()
-        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
-            self?.syncState()
+        let t = Timer(timeInterval: 0.6, repeats: true) { [weak self] _ in
+            self?.sync()
         }
         RunLoop.main.add(t, forMode: .common)
         pollTimer = t
     }
 
-    func syncState() {
+    private func sync() {
+        guard !stopped else { return }
         let st = player.state
         let playing = player.isPlaying
-        let buf = (st == .opening || st == .buffering || st == .esAdded && !playing)
 
         if isPlaying != playing { isPlaying = playing }
-        let shouldBuffer = buf && !playing
-        if buffering != shouldBuffer { buffering = shouldBuffer }
+
+        let bufferingNow: Bool
+        switch st {
+        case .opening, .buffering, .esAdded:
+            bufferingNow = !playing
+        default:
+            bufferingNow = false
+        }
+        if buffering != bufferingNow { buffering = bufferingNow }
 
         if st == .error {
             if errorText == nil { errorText = "播放失败，检查链接是否有效" }
-        } else if st == .playing {
-            if errorText != nil { errorText = nil }
+            if buffering { buffering = false }
+        } else if st == .playing, errorText != nil {
+            errorText = nil
         }
 
-        let len = Double(player.media?.length.intValue ?? 0) / 1000.0
-        if abs(duration - len) > 0.5 { duration = len }
-        if len > 0 {
-            let cur = Double(player.time.intValue) / 1000.0
-            let frac = Float(min(1, max(0, cur / len)))
-            if abs(position - frac) > 0.002 { position = frac }
+        // length 只读一次：直播流上反复读会阻塞主线程
+        if !lengthRead, st == .playing {
+            lengthRead = true
+            let len = Double(player.media?.length.intValue ?? 0) / 1000.0
+            duration = len
+            isLive = len <= 1
         }
     }
 
@@ -378,13 +451,18 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
                                                        options: [.notifyOthersOnDeactivation])
     }
 
-    // MARK: VLCMediaPlayerDelegate
+    // MARK: delegate
 
     func mediaPlayerStateChanged(_ aNotification: Notification) {
-        DispatchQueue.main.async { [weak self] in self?.syncState() }
+        DispatchQueue.main.async { [weak self] in self?.sync() }
     }
 
     func mediaPlayerTimeChanged(_ aNotification: Notification) {
-        DispatchQueue.main.async { [weak self] in self?.syncState() }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.stopped, !self.isLive, self.duration > 0 else { return }
+            let cur = Double(self.player.time.intValue) / 1000.0
+            let frac = Float(min(1, max(0, cur / self.duration)))
+            if abs(self.position - frac) > 0.004 { self.position = frac }
+        }
     }
 }
