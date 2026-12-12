@@ -2,17 +2,22 @@ import SwiftUI
 import MobileVLCKit
 import AVKit
 
-/// VLCKit 的渲染视图
+/// VLCKit 渲染视图。
+/// 关键：drawable 只在 makeUIView 里设置一次，updateUIView 什么都不做。
+/// 每次 update 都重设 drawable 会让 VLCKit 反复重建渲染层，主线程死锁。
 struct VLCPlayerView: UIViewRepresentable {
     let player: VLCMediaPlayer
+
     func makeUIView(context: Context) -> UIView {
         let v = UIView()
         v.backgroundColor = .black
+        v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         player.drawable = v
         return v
     }
+
     func updateUIView(_ uiView: UIView, context: Context) {
-        if player.drawable as? UIView !== uiView { player.drawable = uiView }
+        // 故意留空
     }
 }
 
@@ -25,56 +30,55 @@ struct PlayerView: View {
 
     @State private var showControls = true
     @State private var hideTask: DispatchWorkItem?
-    @State private var buffering = true
-    @State private var errorText: String?
     @State private var muted = false
     @State private var rate: Float = 1.0
-    @State private var duration: String = "--:--"
-    @State private var position: Float = 0
     @State private var dragging = false
     @State private var showMore = false
+    @State private var dragValue: Float = 0
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            // 封面模糊当背景，营造沉浸感
             if let u = item.coverURL {
                 AsyncImage(url: u) { img in
                     img.resizable().aspectRatio(contentMode: .fill)
                 } placeholder: { Color.black }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .blur(radius: 46)
-                .opacity(0.28)
+                .opacity(0.25)
                 .ignoresSafeArea()
+                .allowsHitTesting(false)
             }
 
-            VLCPlayerView(player: holder.player).ignoresSafeArea()
+            VLCPlayerView(player: holder.player)
+                .ignoresSafeArea()
 
-            if buffering && errorText == nil {
+            if holder.buffering && holder.errorText == nil {
                 VStack(spacing: 12) {
                     ProgressView().tint(.white).scaleEffect(1.5)
                     Text("连接中…")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.7))
                 }
+                .allowsHitTesting(false)
             }
 
-            if let e = errorText {
+            if let e = holder.errorText {
                 VStack(spacing: 16) {
                     Image(systemName: "exclamationmark.triangle")
                         .font(.system(size: 34, weight: .light))
-                        .foregroundStyle(Theme.accent)
+                        .foregroundStyle(.white.opacity(0.85))
                     Text(e)
                         .font(.footnote)
                         .foregroundStyle(.white.opacity(0.85))
                         .multilineTextAlignment(.center)
                     HStack(spacing: 12) {
-                        Button("重试") { start() }
+                        Button("重试") { holder.restart(urlString: item.url) }
                             .font(.subheadline.weight(.semibold))
                             .padding(.horizontal, 22).padding(.vertical, 10)
-                            .background(Theme.accent, in: Capsule())
-                            .foregroundStyle(.white)
+                            .background(.white.opacity(0.9), in: Capsule())
+                            .foregroundStyle(.black)
                         Button("返回") { dismiss() }
                             .font(.subheadline)
                             .foregroundStyle(.white.opacity(0.7))
@@ -83,19 +87,18 @@ struct PlayerView: View {
                 .padding(30)
             }
 
-            if showControls && errorText == nil { overlay }
+            if showControls && holder.errorText == nil { overlay }
         }
         .statusBarHidden(true)
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
             store.markPlayed(item)
-            start()
+            holder.start(urlString: item.url)
             scheduleHide()
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
-            holder.player.stop()
-            holder.deactivateAudioSession()
+            holder.stop()
         }
         .onTapGesture {
             withAnimation(.easeInOut(duration: 0.2)) { showControls.toggle() }
@@ -103,20 +106,20 @@ struct PlayerView: View {
         }
     }
 
-    // MARK: - 控制层（极简）
+    // MARK: - 控制层
 
     private var overlay: some View {
         VStack(spacing: 0) {
-            // 顶部：返回 + 标题
-            HStack(alignment: .center, spacing: 12) {
+            HStack(spacing: 12) {
                 Button { dismiss() } label: {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(.white)
                         .frame(width: 44, height: 44)
-                        .background(.black.opacity(0.28), in: Circle())
-                        .accessibilityLabel("返回")
+                        .background(.black.opacity(0.3), in: Circle())
                 }
+                .accessibilityLabel("返回")
+
                 VStack(alignment: .leading, spacing: 1) {
                     Text(item.displayName)
                         .font(.subheadline.weight(.semibold))
@@ -134,27 +137,32 @@ struct PlayerView: View {
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(.white)
                         .frame(width: 44, height: 44)
-                        .background(.black.opacity(0.28), in: Circle())
-                        .accessibilityLabel("更多")
+                        .background(.black.opacity(0.3), in: Circle())
                 }
+                .accessibilityLabel("更多")
             }
             .padding(.horizontal, 14)
             .padding(.top, 6)
 
             Spacer()
 
-            // 底部：进度 + 播放
             VStack(spacing: 14) {
                 HStack(spacing: 10) {
-                    Text(posText)
+                    Text(timeStr(Double(currentPos) * holder.duration))
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.white.opacity(0.7))
-                    Slider(value: $position, in: 0...1) { editing in
+                    Slider(value: Binding(
+                        get: { dragging ? dragValue : holder.position },
+                        set: { v in
+                            dragValue = v
+                            if !dragging { holder.seek(toFraction: v) }
+                        }
+                    ), in: 0...1) { editing in
                         dragging = editing
-                        if !editing { holder.seek(toFraction: position) }
+                        if !editing { holder.seek(toFraction: dragValue) }
                     }
-                    .tint(Theme.accent)
-                    Text(duration)
+                    .tint(.white)
+                    Text(holder.duration > 0 ? timeStr(holder.duration) : "--:--")
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.white.opacity(0.7))
                 }
@@ -165,13 +173,15 @@ struct PlayerView: View {
                             .font(.system(size: 24, weight: .light))
                     }
                     .accessibilityLabel("后退 10 秒")
+
                     Button { holder.togglePlay() } label: {
                         Image(systemName: holder.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 34))
                             .frame(width: 64, height: 64)
-                            .background(.white.opacity(0.12), in: Circle())
+                            .background(.white.opacity(0.14), in: Circle())
                     }
                     .accessibilityLabel(holder.isPlaying ? "暂停" : "播放")
+
                     Button { holder.seek(by: 10) } label: {
                         Image(systemName: "goforward.10")
                             .font(.system(size: 24, weight: .light))
@@ -195,40 +205,18 @@ struct PlayerView: View {
                 muted.toggle()
                 holder.player.audio?.isMuted = muted
             }
-            Button(rate >= 2.0 ? "恢复正常速度" : "加速 \(String(format: "%.2g", min(2.0, rate + 0.5)))x") {
+            Button(rate >= 2.0 ? "恢复正常速度" : "加速") {
                 rate = rate >= 2.0 ? 1.0 : min(2.0, rate + 0.5)
-                holder.setRate(rate)
+                holder.player.rate = rate
             }
-            Button("重新连接") { holder.stop(); start() }
-            Button("复制地址") {
-                UIPasteboard.general.string = item.url
-            }
+            Button("重新连接") { holder.restart(urlString: item.url) }
+            Button("复制地址") { UIPasteboard.general.string = item.url }
             Button("取消", role: .cancel) { }
         }
     }
 
-    private var posText: String {
-        let len = holder.lengthSeconds
-        guard len > 0 else { return "--:--" }
-        return timeStr(Double(position) * len)
-    }
-
-    // MARK: - 播放
-
-    private func start() {
-        errorText = nil
-        buffering = true
-        position = 0
-        holder.onStateChange = { playing, buf, err in
-            buffering = buf
-            if let e = err { errorText = e }
-        }
-        holder.onTime = { frac, len in
-            duration = len > 0 ? timeStr(len) : "--:--"
-            if !dragging { position = Float(frac) }
-        }
-        holder.play(urlString: item.url)
-        scheduleHide()
+    private var currentPos: Float {
+        dragging ? dragValue : holder.position
     }
 
     private func scheduleHide() {
@@ -237,11 +225,11 @@ struct PlayerView: View {
             withAnimation(.easeInOut(duration: 0.3)) { showControls = false }
         }
         hideTask = t
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4.5, execute: t)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5.0, execute: t)
     }
 
     private func timeStr(_ s: Double) -> String {
-        guard s.isFinite, s >= 0 else { return "--:--" }
+        guard s.isFinite, s > 0 else { return "--:--" }
         let t = Int(s)
         if t >= 3600 {
             return String(format: "%d:%02d:%02d", t/3600, (t%3600)/60, t%60)
@@ -252,23 +240,131 @@ struct PlayerView: View {
 
 // MARK: - VLCKit 封装
 
+/// 状态全部用 @Published 暴露，SwiftUI 自动响应。
+/// 另加一个 0.5 秒的轮询做兜底：delegate 万一没回调，状态也不会卡住。
 final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     let player = VLCMediaPlayer()
 
-    var isPlaying: Bool { player.isPlaying }
-    var lengthSeconds: Double {
-        let ms = Double(player.media?.length.intValue ?? 0)
-        return ms > 0 ? ms / 1000.0 : 0
-    }
+    @Published var isPlaying = false
+    @Published var buffering = true
+    @Published var errorText: String?
+    @Published var position: Float = 0
+    @Published var duration: Double = 0
 
-    var onStateChange: ((Bool, Bool, String?) -> Void)?
-    var onTime: ((Double, Double) -> Void)?
+    private var pollTimer: Timer?
 
     override init() {
         super.init()
         player.delegate = self
         activateAudioSession()
+        startPolling()
     }
+
+    deinit {
+        pollTimer?.invalidate()
+        deactivateAudioSession()
+    }
+
+    // MARK: 播放
+
+    func start(urlString: String) {
+        guard let u = URL(string: urlString) else {
+            errorText = "地址不合法"
+            buffering = false
+            return
+        }
+        activateAudioSession()
+        errorText = nil
+        buffering = true
+        position = 0
+        duration = 0
+
+        let media = VLCMedia(url: u)
+        // 直播抗抖；同时降低首次缓冲延迟
+        media.addOption(":network-caching=1000")
+        media.addOption(":live-caching=1000")
+        media.addOption(":clock-jitter=0")
+        media.addOption(":clock-synchro=0")
+        if UserDefaults.standard.bool(forKey: "forceHWDecode") {
+            media.addOption(":avcodec-hw=any")
+        } else {
+            media.addOption(":avcodec-hw=none")
+        }
+        player.media = media
+        player.play()
+        syncState()
+    }
+
+    func restart(urlString: String) {
+        player.stop()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            self?.start(urlString: urlString)
+        }
+    }
+
+    func stop() {
+        pollTimer?.invalidate()
+        pollTimer = nil
+        player.stop()
+        deactivateAudioSession()
+    }
+
+    func togglePlay() {
+        if player.isPlaying {
+            player.pause()
+        } else {
+            player.play()
+        }
+        syncState()
+    }
+
+    func seek(by seconds: Double) {
+        let ms = Double(player.time.intValue)
+        player.time = VLCTime(int: Int32(max(0, ms + seconds * 1000)))
+    }
+
+    func seek(toFraction f: Float) {
+        let len = duration
+        guard len > 0 else { return }
+        player.time = VLCTime(int: Int32(Double(f) * len * 1000))
+    }
+
+    // MARK: 状态同步
+
+    private func startPolling() {
+        pollTimer?.invalidate()
+        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            self?.syncState()
+        }
+        RunLoop.main.add(t, forMode: .common)
+        pollTimer = t
+    }
+
+    func syncState() {
+        let st = player.state
+        let playing = player.isPlaying
+        let buf = (st == .opening || st == .buffering || st == .esAdded && !playing)
+
+        if isPlaying != playing { isPlaying = playing }
+        let shouldBuffer = buf && !playing
+        if buffering != shouldBuffer { buffering = shouldBuffer }
+
+        if st == .error {
+            if errorText == nil { errorText = "播放失败，检查链接是否有效" }
+        } else if st == .playing {
+            if errorText != nil { errorText = nil }
+        }
+
+        let len = Double(player.media?.length.intValue ?? 0) / 1000.0
+        if abs(duration - len) > 0.5 { duration = len }
+        if len > 0 {
+            let cur = Double(player.time.intValue) / 1000.0
+            let frac = Float(min(1, max(0, cur / len)))
+            if abs(position - frac) > 0.002 { position = frac }
+        }
+    }
+
+    // MARK: 音频会话
 
     func activateAudioSession() {
         let s = AVAudioSession.sharedInstance()
@@ -282,65 +378,13 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
                                                        options: [.notifyOthersOnDeactivation])
     }
 
-    func play(urlString: String) {
-        guard let u = URL(string: urlString) else {
-            onStateChange?(false, false, "地址不合法")
-            return
-        }
-        activateAudioSession()
-        player.media = VLCMedia(url: u)
-        // 直播抗抖
-        player.media?.addOption(":network-caching=1500")
-        player.media?.addOption(":live-caching=1500")
-        player.media?.addOption(":clock-jitter=0")
-        player.media?.addOption(":clock-synchro=0")
-        if UserDefaults.standard.bool(forKey: "forceHWDecode") {
-            player.media?.addOption(":avcodec-hw=any")
-        } else {
-            player.media?.addOption(":avcodec-hw=none")
-        }
-        player.play()
-    }
-
-    func togglePlay() {
-        if player.isPlaying { player.pause() } else { player.play() }
-        onStateChange?(player.isPlaying, false, nil)
-    }
-
-    func stop() { player.stop() }
-
-    func seek(by seconds: Double) {
-        let ms = Double(player.time.intValue)
-        player.time = VLCTime(int: Int32(max(0, ms + seconds * 1000)))
-    }
-
-    func seek(toFraction f: Float) {
-        let len = lengthSeconds
-        guard len > 0 else { return }
-        player.time = VLCTime(int: Int32(Double(f) * len * 1000))
-    }
-
-    func setRate(_ r: Float) { player.rate = r }
-
-    // MARK: delegate
+    // MARK: VLCMediaPlayerDelegate
 
     func mediaPlayerStateChanged(_ aNotification: Notification) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            let buf = self.player.state == .buffering || self.player.state == .opening
-            var err: String?
-            if self.player.state == .error { err = "播放失败\n检查链接是否有效或网络是否可达" }
-            self.onStateChange?(self.player.isPlaying, buf, err)
-        }
+        DispatchQueue.main.async { [weak self] in self?.syncState() }
     }
 
     func mediaPlayerTimeChanged(_ aNotification: Notification) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            let len = self.lengthSeconds
-            let cur = Double(self.player.time.intValue) / 1000.0
-            let frac = len > 0 ? min(1, max(0, cur / len)) : 0
-            self.onTime?(frac, len)
-        }
+        DispatchQueue.main.async { [weak self] in self?.syncState() }
     }
 }
