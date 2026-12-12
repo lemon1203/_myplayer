@@ -5,7 +5,7 @@ struct CoverSettingsView: View {
     @Environment(\.dismiss) private var dismiss
 
     @AppStorage("showCover")          private var showCover: Bool = true
-    @AppStorage("autoUpdateCover")    private var autoUpdate: Bool = true
+    @AppStorage("autoUpdateCover")    private var autoUpdate: Bool = false
     @AppStorage("coverRefresh")       private var interval: Int = 60
 
     @State private var secondsText: String = ""

@@ -82,6 +82,8 @@ final class LivePlayer: NSObject {
     private var watchdog: DispatchSourceTimer?
     private var currentURL: String?
     private var coverPending = false
+    /// 是否已试过"token 挂 app 上"这种连法
+    private var triedQueryApp = false
     /// 是否允许抓封面（由界面按"自动更新封面 / 是否已有自定义封面"设置）
     var allowCoverCapture = true
 
@@ -113,7 +115,12 @@ final class LivePlayer: NSObject {
 
     // MARK: 生命周期
 
+    private static var startSeq = 0
+    private static var stopSeq = 0
+
     func start(url: URL) {
+        LivePlayer.startSeq += 1
+        AppLog.shared.log("start 第\(LivePlayer.startSeq)次")
         stop()
         running = true
         startedAt = Date()
@@ -132,6 +139,7 @@ final class LivePlayer: NSObject {
         startWatchdog()
 
         let c = RTMPClient(url: url)
+        c.appIncludesQuery = triedQueryApp
         c.onEvent = { [weak self] e in self?.handle(e) }
         client = c
         c.start()
@@ -139,6 +147,7 @@ final class LivePlayer: NSObject {
 
     /// 播放中直接切换播放源（不重建页面）
     func switchTo(_ urlString: String) {
+        triedQueryApp = false
         guard let u = URL(string: urlString) else { return }
         client?.onEvent = nil      // 断开回调，避免旧连接报 closed 影响新连接
         client?.stop()
@@ -153,6 +162,8 @@ final class LivePlayer: NSObject {
     }
 
     func stop() {
+        LivePlayer.stopSeq += 1
+        AppLog.shared.log("stop 第\(LivePlayer.stopSeq)次")
         running = false
         watchdog?.cancel()
         watchdog = nil
@@ -221,7 +232,15 @@ final class LivePlayer: NSObject {
             AppLog.shared.post("播放失败：\(msg)")
 
         case .closed:
-            if running { setState(.closed, "连接已断开") }
+            guard running else { return }
+            // 一次 A/B：标准化连法被关，换 "app 带查询串" 再试一次
+            if !triedQueryApp, framesDecoded == 0, let u = URL(string: currentURL ?? "") {
+                triedQueryApp = true
+                AppLog.shared.log("连接被关，改用「app 带 token」重连")
+                start(url: u)
+                return
+            }
+            setState(.closed, "连接已断开")
         }
 
         flushPending()

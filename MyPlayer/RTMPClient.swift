@@ -146,13 +146,20 @@ final class RTMPClient {
                     guard let base = buf.baseAddress else { return -1 }
                     return inp.read(base, maxLength: buf.count)
                 }
-                if got <= 0 { return nil }
+                if got <= 0 {
+                    let err = inp.streamError
+                    AppLog.shared.log("读返回 \(got)，状态=\(inp.streamStatus.rawValue) 错误=\(err?.localizedDescription ?? "无")")
+                    return nil
+                }
                 out.append(contentsOf: chunk[0..<got])
                 waited = 0
             } else {
                 Thread.sleep(forTimeInterval: 0.01)
                 waited += 0.01
-                if waited > timeout { return nil }
+                if waited > timeout {
+                AppLog.shared.log("读取超时：\(Int(timeout)) 秒内没有数据")
+                return nil
+            }
             }
         }
         return out.count == n ? out : nil
@@ -160,6 +167,7 @@ final class RTMPClient {
 
     private func readSome(max: Int, timeout: TimeInterval = 15) -> Data? {
         guard let inp = input else { return nil }
+        var totalRead = 0
         var waited: TimeInterval = 0
         while !stopped {
             if inp.streamStatus == .error {
@@ -174,7 +182,11 @@ final class RTMPClient {
                     guard let base = buf.baseAddress else { return -1 }
                     return inp.read(base, maxLength: buf.count)
                 }
-                if got <= 0 { return nil }
+                if got <= 0 {
+                    let err = inp.streamError
+                    AppLog.shared.log("读返回 \(got)，状态=\(inp.streamStatus.rawValue)，错误=\(err?.localizedDescription ?? "无")")
+                    return nil
+                }
                 return Data(chunk[0..<got])
             }
             Thread.sleep(forTimeInterval: 0.005)
@@ -234,7 +246,8 @@ final class RTMPClient {
 
     private func sendConnect() {
         let comps = url.pathComponents.filter { $0 != "/" }
-        let app = comps.first ?? ""
+        var app = comps.first ?? ""
+        if appIncludesQuery, let q = url.query, !q.isEmpty { app += "?" + q }
         let hostPart = (url.host ?? "") + (url.port.map { ":\($0)" } ?? "")
         let tcUrl = "\(url.scheme ?? "rtmp")://\(hostPart)/\(app)"
         var body = Data()
@@ -246,6 +259,7 @@ final class RTMPClient {
             "flashVer": "FMLE/3.0 (compatible; FMSc/1.0)",
             "tcUrl": tcUrl
         ]))
+        AppLog.shared.log("发送 connect：app=\(app) tcUrl=\(tcUrl) 长度=\(body.count)")
         send(type: 0x14, streamId: 0, payload: body)
         transactionId = 1
         connecting = true
@@ -268,6 +282,7 @@ final class RTMPClient {
         if let q = url.query, !q.isEmpty { streamName += "?" + q }
         body.append(AMF0.string(streamName))
         body.append(AMF0.number(-2))   // 从头播（-2 = 只播新数据；-1 = 从头）
+        AppLog.shared.log("发送 play：name=\(streamName) streamId=\(streamId)")
         send(type: 0x14, streamId: streamId, payload: body)
         playing = true
     }
@@ -467,6 +482,8 @@ final class RTMPClient {
     private var prevType: [UInt32: UInt8] = [:]
     private var prevLen: [UInt32: Int] = [:]
     private var prevExtended: [UInt32: Bool] = [:]
+    /// 有些 CDN 要求把 token 挂在 app 上：app = "live?token=..."
+    var appIncludesQuery = false
     private var partial: [UInt32: PartialMessage] = [:]
 
     private func handleMessage(_ m: PartialMessage) {
@@ -494,6 +511,18 @@ final class RTMPClient {
     private func handleCommand(_ data: Data) {
         let (values, _) = AMF0.decode(data)
         guard let name = values.first as? String else { return }
+        var info = ""
+        for v in values {
+            if let d = v as? [String: Any] {
+                let code = (d["code"] as? String) ?? ""
+                let level = (d["level"] as? String) ?? ""
+                let desc = (d["description"] as? String) ?? ""
+                if !code.isEmpty || !desc.isEmpty {
+                    info = " code=\(code) level=\(level) desc=\(desc)"
+                }
+            }
+        }
+        AppLog.shared.log("收到命令 \(name)\(info)")
         switch name {
         case "_result":
             if connecting {

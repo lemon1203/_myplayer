@@ -194,7 +194,6 @@ struct LiveStreamView: View {
             if !adopted { ctl.start(current.url) }
             ctl.player.enableNowPlaying(title: current.displayName)
             AppLog.shared.log("原生内核开播 \(current.url.stableHash)")
-            CoverStore.captureSoon(from: ctl.player, urlString: current.url)
         }
         .onDisappear {
             ctl.player.disableNowPlaying()

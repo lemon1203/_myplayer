@@ -161,26 +161,7 @@ enum CoverStore {
     }
 
     /// 播放稳定后自动抓一张作为封面（2 秒后、有画面时）
-    static func captureSoon(from player: LivePlayer, urlString: String, delay: TimeInterval? = nil) {
-        let d = UserDefaults.standard
-        let auto = d.object(forKey: "coverAutoCapture") == nil ? true : d.bool(forKey: "coverAutoCapture")
-        guard auto else { return }
-        // 只用链接自带封面时，不抓本地
-        let mode = d.object(forKey: "coverSourceMode") == nil ? 0 : d.integer(forKey: "coverSourceMode")
-        guard mode != 2 else { return }
-
-        let wait = delay ?? TimeInterval(d.object(forKey: "coverCaptureDelay") == nil
-                                          ? 3 : d.integer(forKey: "coverCaptureDelay"))
-        DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
-            guard let img = player.snapshotImage() else { return }
-            if save(img, for: urlString) {
-                AppLog.shared.log("已抓取封面 \(urlString.stableHash)")
-
-                // 图标刷新用：让列表重新读取封面缓存
-                NotificationCenter.default.post(name: .coverUpdated, object: urlString)
-            }
-        }
-    }
+    static 
 }
 
 extension Notification.Name {
