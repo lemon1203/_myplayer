@@ -65,6 +65,16 @@ enum Theme {
     static let cardGap: CGFloat      = 10
     static let groupGap: CGFloat     = 26
 
+    // MARK: 图标尺寸（只有四档，和相邻文字配对）
+    //
+    // 文字 17pt → 图标 20   文字 15pt → 图标 18
+    // 文字 13pt → 图标 16   空状态/大图标 52
+    static let iconInline: CGFloat = 20    // 配 headline / body
+    static let iconSmall: CGFloat  = 18    // 配 subheadline
+    static let iconTiny: CGFloat   = 16    // 配 footnote / caption
+    static let iconBar: CGFloat    = 20    // 工具栏、tab bar、控制栏
+    static let iconHero: CGFloat   = 52    // 空状态主图标
+
     // MARK: 字体
     // 全部走语义样式或 relativeTo，保证跟随 Dynamic Type 缩放
     static let groupTitle = Font.footnote
@@ -183,24 +193,11 @@ struct RowDivider: View {
     }
 }
 
-struct ProBadge: View {
-    var body: some View {
-        Text("PRO")
-            .font(Theme.badge)
-            .kerning(0.4)
-            .foregroundStyle(Theme.textSecondary)
-            .padding(.horizontal, 5).padding(.vertical, 1.5)
-            .background(Color.white.opacity(0.08),
-                        in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-    }
-}
-
 /// 设置行
 struct SettingRow<Trailing: View>: View {
     let symbol: String
     let title: String
     var subtitle: String? = nil
-    var pro: Bool = false
     var highlighted: Bool = false
     @ViewBuilder var trailing: Trailing
 
@@ -210,12 +207,9 @@ struct SettingRow<Trailing: View>: View {
                      tint: highlighted ? Theme.accent : Theme.iconSymbol,
                      bg: highlighted ? Theme.accentSoft : Theme.iconBg)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(title)
-                        .font(Theme.rowTitle)
-                        .foregroundStyle(Theme.textPrimary)
-                    if pro { ProBadge() }
-                }
+                Text(title)
+                    .font(Theme.rowTitle)
+                    .foregroundStyle(Theme.textPrimary)
                 if let s = subtitle {
                     Text(s)
                         .font(Theme.rowSub)

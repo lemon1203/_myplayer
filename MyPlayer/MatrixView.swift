@@ -25,7 +25,7 @@ struct MatrixView: View {
                 topBar
 
                 Text("↓ \(board.totalRate) KB/s")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.caption2.weight(.medium))
                     .foregroundStyle(.white.opacity(0.4))
                     .padding(.top, 2)
                     .padding(.bottom, 8)
@@ -66,7 +66,7 @@ struct MatrixView: View {
         HStack(spacing: 12) {
             Button { dismiss() } label: {
                 Image(systemName: "chevron.left")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(Theme.accent)
                     .frame(width: 40, height: 40)
                     .background(Color.white.opacity(0.06), in: Circle())
@@ -86,7 +86,7 @@ struct MatrixView: View {
 
             Button { board.stopAll(); dismiss() } label: {
                 Image(systemName: "power")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(Theme.accent)
                     .frame(width: 40, height: 40)
                     .background(Color.white.opacity(0.06), in: Circle())
@@ -100,7 +100,7 @@ struct MatrixView: View {
     private func segment(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 13, weight: .medium))
+                .font(.subheadline.weight(.medium))
                 .foregroundStyle(active ? Theme.accent : Color.white.opacity(0.45))
                 .padding(.horizontal, 16)
                 .padding(.vertical, 7)
@@ -130,7 +130,7 @@ struct MatrixView: View {
                 VStack {
                     HStack {
                         Text(item.displayName)
-                            .font(.system(size: 9, weight: .medium))
+                            .font(.caption2.weight(.medium))
                             .foregroundStyle(.white.opacity(0.85))
                             .lineLimit(1)
                             .padding(.horizontal, 5)
@@ -148,7 +148,7 @@ struct MatrixView: View {
                     showPicker = true
                 } label: {
                     Image(systemName: "plus")
-                        .font(.system(size: 20, weight: .medium))
+                        .font(.system(size: Theme.iconInline, weight: .medium))
                         .foregroundStyle(Theme.accent.opacity(0.75))
                 }
                 .accessibilityLabel("为第 \(idx + 1) 格添加播放流")
@@ -192,7 +192,7 @@ struct MatrixView: View {
                                             .frame(width: 60, height: 38)
                                             .overlay(
                                                 Image(systemName: "play.rectangle")
-                                                    .font(.system(size: 14))
+                                                    .font(.system(size: Theme.iconTiny))
                                                     .foregroundStyle(.white.opacity(0.3))
                                             )
                                         VStack(alignment: .leading, spacing: 2) {

@@ -9,6 +9,8 @@ struct MediaView: View {
     @State private var toast: String?
     @State private var gridColumns = 3
     @State private var showMatrix = false
+    @AppStorage("coverRefresh") private var coverRefresh: Int = 60
+    @AppStorage("onlineCheck") private var onlineCheck: Int = 60
 
     private var columns: [GridItem] {
         Array(repeating: GridItem(.flexible(), spacing: 10), count: gridColumns)
@@ -46,6 +48,7 @@ struct MediaView: View {
                             }
                         }
                         .padding(.horizontal, 20)
+                        .id(store.coverTick)
                     }
                 }
                 .padding(.bottom, 110)
@@ -54,6 +57,15 @@ struct MediaView: View {
 
             if let t = toast { toastView(t) }
         }
+        .onAppear {
+            CoverProbe.shared.onCaptured = { [weak store] in
+                store?.coverTick &+= 1
+            }
+            store.startTimers()
+        }
+        .onDisappear { store.stopTimers() }
+        .onChange(of: coverRefresh) { _ in store.startTimers() }
+        .onChange(of: onlineCheck) { _ in store.startTimers() }
         .fullScreenCover(isPresented: $showMatrix) {
             MatrixView().environmentObject(store)
         }
@@ -71,6 +83,7 @@ struct MediaView: View {
                 if !key.isEmpty { it.aesKey = key }
                 let added = store.add(it)
                 flash(added ? "已添加" : "已存在，已更新")
+                CoverProbe.shared.enqueue(url)
             }
         }
     }
@@ -99,7 +112,7 @@ struct MediaView: View {
                     Button { } label: { Label("分组显示", systemImage: "square.grid.2x2") }
                 } label: {
                     Image(systemName: "ellipsis")
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(Theme.accent)
                         .frame(width: 38, height: 38)
                 }
@@ -117,7 +130,7 @@ struct MediaView: View {
     private func headerButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(Theme.accent)
                 .frame(width: 38, height: 38)
                 .contentShape(Rectangle())
@@ -132,7 +145,7 @@ struct MediaView: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(Color.white.opacity(0.06))
 
-            if let u = item.coverURL {
+            if let u = item.displayCoverURL {
                 AsyncImage(url: u) { phase in
                     switch phase {
                     case .success(let img):
@@ -157,11 +170,11 @@ struct MediaView: View {
                         VStack(alignment: .leading, spacing: 1) {
                             if let p = item.platform, !p.isEmpty {
                                 Text(p)
-                                    .font(.system(size: 9, weight: .medium))
+                                    .font(.caption2.weight(.medium))
                                     .foregroundStyle(.white.opacity(0.7))
                             }
                             Text(item.displayName)
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.caption.weight(.semibold))
                                 .foregroundStyle(.white)
                                 .lineLimit(1)
                         }
@@ -170,10 +183,10 @@ struct MediaView: View {
                     }
             }
 
-            // 右上角在线点
-            if item.lastPlayedAt != nil {
+            // 右上角在线点：绿=在线，灰=离线，无点=未检测
+            if let online = item.isOnline {
                 Circle()
-                    .fill(Theme.live)
+                    .fill(online ? Theme.live : Color.white.opacity(0.25))
                     .frame(width: 7, height: 7)
                     .padding(7)
                     .frame(maxWidth: .infinity, alignment: .topTrailing)
@@ -193,7 +206,7 @@ struct MediaView: View {
             LinearGradient(colors: [Color(hex: 0x24242A), Color(hex: 0x16161A)],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
             Image(systemName: "play.rectangle")
-                .font(.system(size: 22, weight: .light))
+                .font(.system(size: Theme.iconInline, weight: .light))
                 .foregroundStyle(Color.white.opacity(0.22))
         }
     }
@@ -203,7 +216,7 @@ struct MediaView: View {
     private var emptyState: some View {
         VStack(spacing: 16) {
             Image(systemName: "play.slash")
-                .font(.system(size: 52, weight: .ultraLight))
+                .font(.system(size: Theme.iconHero, weight: .ultraLight))
                 .foregroundStyle(Color.white.opacity(0.28))
 
             VStack(spacing: 7) {
@@ -219,7 +232,7 @@ struct MediaView: View {
             Button { showAdd = true } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "plus")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: Theme.iconTiny, weight: .semibold))
                     Text("添加数据")
                         .font(.subheadline.weight(.semibold))
                 }
@@ -281,7 +294,7 @@ struct AddStreamView: View {
                 HStack {
                     Button { dismiss() } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(Theme.accent)
                             .frame(width: 40, height: 40)
                             .background(.ultraThinMaterial, in: Circle())
@@ -296,7 +309,7 @@ struct AddStreamView: View {
 
                     Button { save() } label: {
                         Image(systemName: "checkmark")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(canSave ? .white : Color.white.opacity(0.3))
                             .frame(width: 40, height: 40)
                             .background(canSave ? Theme.accent : Color.white.opacity(0.08), in: Circle())
@@ -324,7 +337,7 @@ struct AddStreamView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 6) {
                                 Image(systemName: "link")
-                                    .font(.system(size: 13, weight: .semibold))
+                                    .font(.system(size: Theme.iconTiny, weight: .semibold))
                                     .foregroundStyle(Theme.textSecondary)
                                 Text("解析地址")
                                     .font(.subheadline.weight(.medium))

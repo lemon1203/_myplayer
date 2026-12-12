@@ -61,9 +61,9 @@ struct RootView: View {
                 } label: {
                     VStack(spacing: 3) {
                         Image(systemName: t.icon)
-                            .font(.system(size: 19, weight: .medium))
+                            .font(.system(size: Theme.iconBar, weight: .medium))
                         Text(t.title)
-                            .font(.system(size: 10, weight: .medium))
+                            .font(.caption2.weight(.medium))
                     }
                     .foregroundStyle(tab == t ? Theme.accent : Color.white.opacity(0.5))
                     .frame(maxWidth: .infinity)
@@ -101,7 +101,7 @@ struct PlaceholderView: View {
 
             VStack(spacing: 14) {
                 Image(systemName: icon)
-                    .font(.system(size: 54, weight: .ultraLight))
+                    .font(.system(size: Theme.iconHero, weight: .ultraLight))
                     .foregroundStyle(Color.white.opacity(0.28))
                 Text(empty)
                     .font(.headline)

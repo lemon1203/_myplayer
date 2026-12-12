@@ -19,7 +19,6 @@ struct SettingsView: View {
     @State private var showURLScheme = false
     @State private var showMessages = false
     @State private var showStorage = false
-    @State private var showPro = false
     @State private var showClearConfirm = false
     @State private var showAbout = false
     @State private var toast: String?
@@ -39,38 +38,6 @@ struct SettingsView: View {
                         .font(.footnote)
                         .foregroundStyle(Theme.textSecondary)
                         .padding(.horizontal, 24)
-
-                    // Pro 卡片
-                    Button { showPro = true } label: {
-                        HStack(spacing: 13) {
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .fill(Color(hex: 0xF5C542))
-                                .frame(width: 32, height: 32)
-                                .overlay(
-                                    Image(systemName: "crown.fill")
-                                        .font(.system(size: 15))
-                                        .foregroundStyle(.white)
-                                )
-                            Text("获得更多功能")
-                                .font(.body)
-                                .foregroundStyle(Theme.textPrimary)
-                            Spacer()
-                            ProBadge()
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(Theme.textTertiary)
-                        }
-                        .frame(minHeight: 52)
-                        .padding(.horizontal, 15)
-                        .background(Color.white.opacity(0.06),
-                                    in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.07), lineWidth: 0.5)
-                        )
-                        .padding(.horizontal, 20)
-                    }
-                    .buttonStyle(.plain)
 
                     // 通用
                     group("通用") {
@@ -150,7 +117,7 @@ struct SettingsView: View {
                         }
                         RowDivider()
 
-                        SettingRow(symbol: "record.circle", title: "后台录播", pro: true) {
+                        SettingRow(symbol: "record.circle", title: "后台录播") {
                             Toggle("", isOn: $bgRecord)
                                 .labelsHidden()
                                 .tint(tm.accent)
@@ -158,7 +125,7 @@ struct SettingsView: View {
                         }
                         RowDivider()
 
-                        SettingRow(symbol: "pip.exit", title: "退出自动画中画", pro: true) {
+                        SettingRow(symbol: "pip.exit", title: "退出自动画中画") {
                             Toggle("", isOn: $autoPipExit)
                                 .labelsHidden()
                                 .tint(tm.accent)
@@ -166,7 +133,7 @@ struct SettingsView: View {
                         }
                         RowDivider()
 
-                        SettingRow(symbol: "pip", title: "后台自动画中画", pro: true) {
+                        SettingRow(symbol: "pip", title: "后台自动画中画") {
                             Toggle("", isOn: $autoPipBg)
                                 .labelsHidden()
                                 .tint(tm.accent)
@@ -235,7 +202,6 @@ struct SettingsView: View {
         .sheet(isPresented: $showURLScheme) { urlSchemeSheet }
         .sheet(isPresented: $showMessages) { infoSheet("消息中心", "暂无消息。") }
         .sheet(isPresented: $showStorage) { storageSheet }
-        .sheet(isPresented: $showPro) { infoSheet("获得更多功能", "后台录播、画中画、矩阵播放等高级功能\n当前版本尚未实现。") }
         .sheet(isPresented: $showAbout) { infoSheet("关于", "MyPlayer\n\(appVersion)") }
     }
 
@@ -277,7 +243,7 @@ struct SettingsView: View {
                                             Spacer()
                                             if tm.appearance == m.0 {
                                                 Image(systemName: "checkmark")
-                                                    .font(.system(size: 14, weight: .semibold))
+                                                    .font(.system(size: Theme.iconTiny, weight: .semibold))
                                                     .foregroundStyle(tm.accent)
                                             }
                                         }
@@ -315,7 +281,7 @@ struct SettingsView: View {
                                                     .strokeBorder(Color.white, lineWidth: 2)
                                                     .frame(width: 52, height: 52)
                                                 Image(systemName: "checkmark")
-                                                    .font(.system(size: 14, weight: .bold))
+                                                    .font(.system(size: Theme.iconTiny, weight: .bold))
                                                     .foregroundStyle(.white)
                                             }
                                         }
@@ -480,7 +446,7 @@ struct SettingsView: View {
 
     private var chevron: some View {
         Image(systemName: "chevron.right")
-            .font(.system(size: 12, weight: .semibold))
+            .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(Theme.textTertiary)
     }
 

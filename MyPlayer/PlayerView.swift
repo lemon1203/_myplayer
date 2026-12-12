@@ -3,6 +3,30 @@ import MobileVLCKit
 import AVKit
 import Photos
 
+import Darwin
+
+/// 读取系统网络接口的累计收发字节（用来算网速）
+private func systemNetworkBytes() -> (up: UInt64, down: UInt64) {
+    var ifaddr: UnsafeMutablePointer<ifaddrs>?
+    guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return (0, 0) }
+    defer { freeifaddrs(ifaddr) }
+    var up: UInt64 = 0
+    var down: UInt64 = 0
+    var ptr: UnsafeMutablePointer<ifaddrs>? = first
+    while let cur = ptr {
+        let flags = Int32(cur.pointee.ifa_flags)
+        if let addr = cur.pointee.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET),
+           (flags & IFF_UP) != 0, (flags & IFF_LOOPBACK) == 0,
+           let data = cur.pointee.ifa_data {
+            let d = data.assumingMemoryBound(to: if_data.self).pointee
+            up &+= UInt64(d.ifi_obytes)
+            down &+= UInt64(d.ifi_ibytes)
+        }
+        ptr = cur.pointee.ifa_next
+    }
+    return (up, down)
+}
+
 // MARK: - 画面填充
 
 enum FillMode: String, CaseIterable {
@@ -123,6 +147,8 @@ struct PlayerView: View {
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
             holder.shutdown()
+            // 抓帧可能刚完成，通知列表刷新封面
+            store.coverTick &+= 1
         }
         .onTapGesture {
             guard !locked else { return }
@@ -157,10 +183,11 @@ struct PlayerView: View {
             withAnimation(.easeInOut(duration: 0.2)) { locked.toggle() }
         } label: {
             Image(systemName: locked ? "lock.fill" : "lock.open")
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(.white.opacity(locked ? 0.95 : 0.72))
                 .frame(width: 40, height: 40)
-                .background(.black.opacity(0.42), in: Circle())
+                .background(.ultraThinMaterial, in: Circle())
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
         }
         .accessibilityLabel(locked ? "解锁控制" : "锁定控制")
     }
@@ -173,20 +200,21 @@ struct PlayerView: View {
 
             HStack(spacing: 7) {
                 Text(holder.isLive ? "直播" : timeStr(holder.elapsed))
-                    .font(.system(size: 13, weight: .medium, design: .rounded))
+                    .font(.subheadline.weight(.medium))
                     .monospacedDigit()
                 if holder.isLive {
                     Image(systemName: "arrow.down")
-                        .font(.system(size: 9, weight: .bold))
+                        .font(.system(size: 11, weight: .bold))
                     Text(holder.bitrateText)
-                        .font(.system(size: 13, weight: .medium, design: .rounded))
+                        .font(.subheadline.weight(.medium))
                         .monospacedDigit()
                 }
             }
             .foregroundStyle(.white.opacity(0.9))
             .padding(.horizontal, 15)
             .padding(.vertical, 9)
-            .background(.black.opacity(0.42), in: Capsule())
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
 
             Spacer(minLength: 0)
 
@@ -212,10 +240,11 @@ struct PlayerView: View {
                 }
             } label: {
                 Image(systemName: "ellipsis")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(width: 40, height: 40)
-                    .background(.black.opacity(0.42), in: Circle())
+                    .background(.ultraThinMaterial, in: Circle())
+                    .overlay(Circle().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
             }
             .accessibilityLabel("更多")
         }
@@ -259,7 +288,9 @@ struct PlayerView: View {
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 6)
-            .background(.black.opacity(0.42), in: Capsule())
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.35), radius: 14, y: 4)
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 26)
@@ -268,10 +299,11 @@ struct PlayerView: View {
     private func circleButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 40, height: 40)
-                .background(.black.opacity(0.42), in: Circle())
+                .background(.ultraThinMaterial, in: Circle())
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
         }
         .accessibilityLabel(label)
     }
@@ -279,7 +311,7 @@ struct PlayerView: View {
     private func barButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 19, weight: .medium))
+                .font(.system(size: Theme.iconBar, weight: .medium))
                 .foregroundStyle(.white.opacity(0.95))
                 .frame(maxWidth: .infinity)
                 .frame(height: 44)
@@ -292,7 +324,7 @@ struct PlayerView: View {
     private func errorView(_ e: String) -> some View {
         VStack(spacing: 18) {
             Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 30, weight: .light))
+                .font(.system(size: 32, weight: .light))
                 .foregroundStyle(.white.opacity(0.8))
             Text(e)
                 .font(.footnote)
@@ -319,7 +351,7 @@ struct PlayerView: View {
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 16).padding(.vertical, 10)
-                .background(.black.opacity(0.6), in: Capsule())
+                .background(.ultraThinMaterial, in: Capsule())
                 .padding(.bottom, 130)
         }
         .allowsHitTesting(false)
@@ -432,6 +464,8 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     private var currentURL: String?
     private var recordingPath: String?
     private var lengthRead = false
+    private var lastBytes: UInt64 = 0
+    private var lastSample = Date()
     private var stopped = false
 
     override init() {
@@ -464,6 +498,20 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         applyOptions(to: media)
         player.media = media
         player.play()
+        scheduleCoverCapture(for: urlString)
+    }
+
+    /// 播放 3 秒后抓一帧当封面（iPlayer 的做法）
+    private func scheduleCoverCapture(for urlString: String) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+            guard let self, !self.stopped, self.player.isPlaying else { return }
+            let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            let coverDir = dir.appendingPathComponent("covers")
+            try? FileManager.default.createDirectory(at: coverDir, withIntermediateDirectories: true)
+            let path = coverDir.appendingPathComponent(urlString.stableHash + ".jpg").path
+            if FileManager.default.fileExists(atPath: path) { return }
+            self.player.saveVideoSnapshot(at: path, withWidth: 640, andHeight: 360)
+        }
     }
 
     private func applyOptions(to media: VLCMedia) {
@@ -586,13 +634,16 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     }
 
     private func updateRate() {
-        // VLCKit 3.7 没有 statistics 属性；用视频尺寸判断是否已出画面
-        let vs = player.videoSize
-        if vs.width > 0 {
-            bitrateText = "\(Int(vs.width))×\(Int(vs.height))"
-        } else {
-            bitrateText = "--"
+        let now = Date()
+        let dt = now.timeIntervalSince(lastSample)
+        guard dt >= 1.0 else { return }
+        lastSample = now
+        let cur = systemNetworkBytes().down
+        if lastBytes > 0, cur >= lastBytes {
+            let kbps = Double(cur - lastBytes) / dt / 1024.0
+            bitrateText = String(format: "%.0f KB/s", kbps)
         }
+        lastBytes = cur
     }
 
     // MARK: 音频

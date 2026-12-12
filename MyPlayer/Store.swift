@@ -11,6 +11,9 @@ final class StreamStore: ObservableObject {
     /// 最近一次导入的结果文案。前台由界面内 toast 显示（HIG：反馈放在界面里，不要用弹窗）
     @Published var importMessage: String?
 
+    /// 封面缓存版本号：播放页抓完帧后 +1，列表据此重绘
+    @Published var coverTick = 0
+
     private var fileURL: URL {
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         return dir.appendingPathComponent("streams.json")
@@ -95,6 +98,65 @@ final class StreamStore: ObservableObject {
         guard let idx = items.firstIndex(where: { $0.id == item.id }) else { return }
         items[idx].lastPlayedAt = Date()
         save()
+    }
+
+    func setOnline(_ url: String, _ online: Bool) {
+        guard let idx = items.firstIndex(where: { $0.url == url }) else { return }
+        if items[idx].isOnline == online { return }
+        items[idx].isOnline = online
+        save()
+    }
+
+    // MARK: - 定时任务
+
+    private var coverTimer: Timer?
+    private var onlineTimer: Timer?
+
+    /// 按设置启动封面刷新与在线检测
+    func startTimers() {
+        stopTimers()
+        let d = UserDefaults.standard
+
+        let coverSec = d.object(forKey: "coverRefresh") == nil ? 60 : d.integer(forKey: "coverRefresh")
+        if coverSec > 0 {
+            coverTimer = Timer.scheduledTimer(withTimeInterval: Double(coverSec), repeats: true) { [weak self] _ in
+                guard let self else { return }
+                for item in self.items.prefix(12) {
+                    CoverProbe.shared.enqueue(item.url, force: true)
+                }
+            }
+        }
+
+        let onlineSec = d.object(forKey: "onlineCheck") == nil ? 60 : d.integer(forKey: "onlineCheck")
+        if onlineSec > 0 {
+            onlineTimer = Timer.scheduledTimer(withTimeInterval: Double(onlineSec), repeats: true) { [weak self] _ in
+                self?.probeOnline()
+            }
+            probeOnline()
+        }
+    }
+
+    func stopTimers() {
+        coverTimer?.invalidate(); coverTimer = nil
+        onlineTimer?.invalidate(); onlineTimer = nil
+    }
+
+    /// 只对 http(s) 流做 HEAD 探测；rtmp/rtsp 无法用 HTTP 判断
+    private func probeOnline() {
+        let snapshot = Array(items.prefix(20))
+        for item in snapshot {
+            guard let u = URL(string: item.url),
+                  let scheme = u.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https" else { continue }
+            var req = URLRequest(url: u)
+            req.httpMethod = "HEAD"
+            req.timeoutInterval = 6
+            URLSession.shared.dataTask(with: req) { [weak self] _, resp, _ in
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                let ok = code > 0 && code < 500
+                DispatchQueue.main.async { self?.setOnline(item.url, ok) }
+            }.resume()
+        }
     }
 
     func clearAll() {
