@@ -120,8 +120,7 @@ struct MediaView: View {
             }
             .padding(.horizontal, 4)
             .padding(.vertical, 3)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(Color.white.opacity(0.07), lineWidth: 0.5))
+            .glassCapsule()
         }
         .padding(.horizontal, 20)
         .padding(.top, 10)
@@ -255,7 +254,7 @@ struct MediaView: View {
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 16).padding(.vertical, 10)
-                .background(.ultraThinMaterial, in: Capsule())
+                .glassCapsule()
                 .padding(.bottom, 96)
         }
         .allowsHitTesting(false)
@@ -297,7 +296,7 @@ struct AddStreamView: View {
                             .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(Theme.accent)
                             .frame(width: 40, height: 40)
-                            .background(.ultraThinMaterial, in: Circle())
+                            .glassCircle()
                     }
                     .accessibilityLabel("关闭")
 

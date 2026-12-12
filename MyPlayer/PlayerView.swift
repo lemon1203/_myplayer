@@ -186,8 +186,7 @@ struct PlayerView: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(.white.opacity(locked ? 0.95 : 0.72))
                 .frame(width: 40, height: 40)
-                .background(.ultraThinMaterial, in: Circle())
-                .overlay(Circle().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
+                .glassCircle()
         }
         .accessibilityLabel(locked ? "解锁控制" : "锁定控制")
     }
@@ -213,8 +212,7 @@ struct PlayerView: View {
             .foregroundStyle(.white.opacity(0.9))
             .padding(.horizontal, 15)
             .padding(.vertical, 9)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
+            .glassCapsule()
 
             Spacer(minLength: 0)
 
@@ -243,8 +241,7 @@ struct PlayerView: View {
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(width: 40, height: 40)
-                    .background(.ultraThinMaterial, in: Circle())
-                    .overlay(Circle().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
+                    .glassCircle()
             }
             .accessibilityLabel("更多")
         }
@@ -288,8 +285,7 @@ struct PlayerView: View {
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 6)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
+            .glassCapsule()
             .shadow(color: .black.opacity(0.35), radius: 14, y: 4)
         }
         .padding(.horizontal, 16)
@@ -302,8 +298,7 @@ struct PlayerView: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 40, height: 40)
-                .background(.ultraThinMaterial, in: Circle())
-                .overlay(Circle().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
+                .glassCircle()
         }
         .accessibilityLabel(label)
     }
@@ -351,7 +346,7 @@ struct PlayerView: View {
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 16).padding(.vertical, 10)
-                .background(.ultraThinMaterial, in: Capsule())
+                .glassCapsule()
                 .padding(.bottom, 130)
         }
         .allowsHitTesting(false)

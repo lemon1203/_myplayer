@@ -50,10 +50,14 @@ final class CoverProbe: NSObject, VLCMediaPlayerDelegate {
         }
         currentURL = url
 
-        let host = UIView(frame: CGRect(x: -600, y: -600, width: 320, height: 180))
-        host.alpha = 0.02          // 不能是 0，否则可能被跳过渲染
+        // 必须放在屏幕内且 alpha=1：屏幕外或近乎透明的 view 会被跳过渲染，
+        // VLCKit 拿不到视频输出，saveVideoSnapshot 会抛 "No video output"。
+        // 插到 window 最底层，被上面的内容完全盖住，用户看不见但仍在渲染。
+        let host = UIView(frame: CGRect(x: 0, y: 0, width: 160, height: 90))
+        host.alpha = 1.0
         host.isUserInteractionEnabled = false
-        window.addSubview(host)
+        host.backgroundColor = .black
+        window.insertSubview(host, at: 0)
         self.host = host
 
         let p = VLCMediaPlayer()
@@ -84,6 +88,13 @@ final class CoverProbe: NSObject, VLCMediaPlayerDelegate {
 
     private func capture() {
         guard let p = player, running else { return }
+        // 没有视频输出就跳过：saveVideoSnapshot 在 vout 未就绪时会抛 ObjC 异常，
+        // Swift 接不住，会直接闪退。
+        let vs = p.videoSize
+        guard vs.width > 0, vs.height > 0 else {
+            finish()
+            return
+        }
         let path = coverPath(for: currentURL)
         let dir = (path as NSString).deletingLastPathComponent
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
@@ -123,8 +134,9 @@ final class CoverProbe: NSObject, VLCMediaPlayerDelegate {
     func mediaPlayerStateChanged(_ aNotification: Notification) {
         // 一进入 playing 就提前抓，不必等满 3 秒
         guard let p = player, p.state == .playing, running else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-            self?.capture()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self, self.player?.videoSize.width ?? 0 > 0 else { return }
+            self.capture()
         }
     }
 }

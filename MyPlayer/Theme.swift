@@ -94,6 +94,77 @@ extension Color {
     }
 }
 
+// MARK: - Liquid Glass 修饰符
+//
+// 单纯的 .ultraThinMaterial 只是普通毛玻璃（iOS 15 那套）。
+// Liquid Glass 的观感来自三层叠加：
+//   1. 材质模糊（透出背后内容）
+//   2. 边缘高光（左上亮、右下暗，模拟光线折射）
+//   3. 悬浮阴影（把玻璃托起来，不是贴在内容上）
+
+struct GlassCircle: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .background(.ultraThinMaterial, in: Circle())
+            .overlay(
+                Circle().strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.34), Color.white.opacity(0.05)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.8
+                )
+            )
+            .shadow(color: .black.opacity(0.32), radius: 14, y: 5)
+    }
+}
+
+struct GlassCapsule: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(
+                Capsule().strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.30), Color.white.opacity(0.05)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.8
+                )
+            )
+            .shadow(color: .black.opacity(0.34), radius: 16, y: 6)
+    }
+}
+
+struct GlassRounded: ViewModifier {
+    var radius: CGFloat = 16
+    func body(content: Content) -> some View {
+        content
+            .background(.ultraThinMaterial,
+                        in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.28), Color.white.opacity(0.05)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.8
+                    )
+            )
+            .shadow(color: .black.opacity(0.32), radius: 14, y: 5)
+    }
+}
+
+extension View {
+    func glassCircle() -> some View { modifier(GlassCircle()) }
+    func glassCapsule() -> some View { modifier(GlassCapsule()) }
+    func glassRounded(_ radius: CGFloat = 16) -> some View { modifier(GlassRounded(radius: radius)) }
+}
+
 // MARK: - 卡片
 
 struct GlassCard<Content: View>: View {

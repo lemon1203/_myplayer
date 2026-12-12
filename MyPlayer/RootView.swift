@@ -75,8 +75,7 @@ struct RootView: View {
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 5)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.06), lineWidth: 0.5))
+        .glassCapsule()
         .padding(.horizontal, 28)
         .padding(.bottom, 8)
     }

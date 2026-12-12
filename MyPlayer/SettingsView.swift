@@ -457,7 +457,7 @@ struct SettingsView: View {
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 16).padding(.vertical, 10)
-                .background(.ultraThinMaterial, in: Capsule())
+                .glassCapsule()
                 .padding(.bottom, 96)
         }
         .allowsHitTesting(false)
