@@ -2,7 +2,7 @@ import Foundation
 
 /// 解析 iplayer2:// 的导入载荷
 ///
-/// 规范（原版 app 内公开）：
+/// 规范：
 ///   iplayer2://import?payload={Base64_URLEncode}
 ///   编码管线：JSON 字符串 → Base64 → URLEncode
 ///   支持单条对象 {...} 或数组 [{...},{...}]

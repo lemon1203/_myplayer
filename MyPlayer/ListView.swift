@@ -227,7 +227,7 @@ struct ListView: View {
                 Text("还没有播放流")
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(Theme.textPrimary)
-                Text("从多彩跳转过来会自动添加\n也可以手动粘贴地址")
+                Text("支持 URL Scheme 自动导入\n也可以手动粘贴地址")
                     .font(.footnote)
                     .foregroundStyle(Theme.textSecondary)
                     .multilineTextAlignment(.center)

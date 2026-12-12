@@ -23,7 +23,7 @@ struct MyPlayerApp: App {
         }
     }
 
-    // MARK: - 多彩跳转
+    // MARK: - URL Scheme 导入
 
     private func handleIncoming(_ url: URL) {
         do {

@@ -1,7 +1,7 @@
 import Foundation
 
 /// 一条播放流。字段名与 iplayer2:// 载荷规范一一对应，
-/// 这样多彩发过来的 JSON 直接就能解出来。
+/// 字段名与导入链接的 JSON 一致，可直接解码。
 struct StreamItem: Identifiable, Codable, Equatable {
     var id: UUID = UUID()
 
@@ -49,7 +49,7 @@ struct StreamItem: Identifiable, Codable, Equatable {
         return parts.joined(separator: " · ")
     }
 
-    /// 房间号（多彩有时只给编号）
+    /// 房间号（部分来源只提供编号）
     var roomNumber: String? {
         if let r = roomId, !r.isEmpty { return r }
         return nil
