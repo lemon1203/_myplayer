@@ -6,7 +6,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-13
+    runs-on: macos-15
     timeout-minutes: 90
 
     steps:
@@ -16,7 +16,17 @@ jobs:
         run: |
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
-          swift --version
+
+      - name: Cache Homebrew and CocoaPods
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/Homebrew
+            ~/Library/Caches/CocoaPods
+            Pods
+          key: ${{ runner.os }}-pods-${{ hashFiles('Podfile', 'Podfile.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-pods-
 
       - name: Install XcodeGen and CocoaPods
         run: |
@@ -29,7 +39,14 @@ jobs:
         run: xcodegen generate
 
       - name: Pod install
-        run: pod install --repo-update
+        run: |
+          if [ -d "Pods" ] && [ -f "Podfile.lock" ]; then
+            echo "Pods restored from cache"
+            pod install
+          else
+            echo "No cache, full install"
+            pod install --repo-update
+          fi
 
       - name: Build
         run: |
@@ -44,7 +61,7 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             ONLY_ACTIVE_ARCH=NO \
-            build 2>&1 | tail -120
+            build 2>&1 | tail -150
 
       - name: Package ipa
         run: |
