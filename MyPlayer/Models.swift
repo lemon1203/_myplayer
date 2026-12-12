@@ -47,6 +47,13 @@ extension String {
     }
 }
 
+/// 消息中心条目
+struct AppMessage: Identifiable, Codable, Equatable {
+    var id: UUID = UUID()
+    var text: String
+    var date: Date = Date()
+}
+
 struct StreamItem: Identifiable, Codable, Equatable {
     var id: UUID = UUID()
 

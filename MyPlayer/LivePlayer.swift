@@ -1,0 +1,823 @@
+import Foundation
+import AVFoundation
+import VideoToolbox
+import CoreMedia
+import UIKit
+
+/// 原生内核播放器（iPlayer 的 PXFPManager 那一路）：
+///   RTMP/FLV 拉流 → H.264 解析 → VideoToolbox 解码 → AVSampleBufferDisplayLayer
+///   每帧呈现时间戳取 CACurrentMediaTime（反编译 FUN_10000ac1c 的结论），
+///   duration / DTS 填 invalid —— 这样系统不会把帧判成"迟到"而丢弃。
+final class LivePlayer: NSObject {
+
+    enum State: String {
+        case idle, connecting, playing, stalled, failed, closed
+    }
+
+    // MARK: 对外状态
+
+    private(set) var state: State = .idle
+    var onState: ((State, String?) -> Void)?
+    var onStats: ((Double, Int) -> Void)?      // fps、累计字节
+    var onSpeed: ((Double) -> Void)?           // 实时网速 KB/s
+    var onPlaying: ((Bool) -> Void)?
+
+    var isLiveStream: Bool { isLive }
+    var elapsedSeconds: Double { elapsed }
+    private(set) var paused = false
+
+    let displayView = SBDisplayView()
+
+    // MARK: 内部状态
+
+    private var client: RTMPClient?
+    private var running = false
+    private var bytesReceived = 0
+    private var bytesAtLastTick = 0
+    private var framesDecoded = 0
+    private var lastFpsAt = Date()
+
+    // 视频
+    private var formatDescription: CMVideoFormatDescription?
+    private var session: VTDecompressionSession?
+    private var nalLengthSize = 4
+    private var pendingSample: CMSampleBuffer?
+    private let sampleLock = NSLock()
+    private var lastVideoAt: Date?
+    private var decodeErrors = 0
+    private var lastPixelSize: CGSize = .zero
+    private let videoQueue = DispatchQueue(label: "liveplayer.video")
+    private let videoQueueKey = DispatchSpecificKey<Bool>()
+
+    // 音频
+    private var converter: AudioConverterRef?
+    private var engine: AVAudioEngine?
+    private var node: AVAudioPlayerNode?
+    private var pcmFormat: AVAudioFormat?
+    private var audioReady = false
+    private var sampleRate: Double = 44100
+    private var channels: UInt32 = 1
+
+    // 录制 / 截图 / 画中画（扩展文件会用到，必须是存储属性）
+    var recorder = NativeRecorder()
+    private(set) var lastPixel: CVPixelBuffer?
+    private(set) var pictureSize: CGSize = .zero
+    var recordURL: URL?
+    var recordStartedAt: Date?
+    var pipController: AVPictureInPictureController?
+    var pipDelegate: NSObject?
+    var currentAudioFormat: AVAudioFormat? { pcmFormat }
+    var audioMixerVolume: ((Float) -> Void)?
+
+    // 看门狗
+    private var watchdog: DispatchSourceTimer?
+    private var currentURL: String?
+
+    // MARK: 初始化
+
+    override init() {
+        super.init()
+        videoQueue.setSpecific(key: videoQueueKey, value: true)
+    }
+
+    deinit {
+        watchdog?.cancel()
+        watchdog = nil
+        client?.stop()
+        client = nil
+        if let c = converter { AudioConverterDispose(c) }
+        converter = nil
+
+        let existing = session
+        let work: () -> Void = {
+            if let s = existing { VTDecompressionSessionInvalidate(s) }
+        }
+        if DispatchQueue.getSpecific(key: videoQueueKey) != nil {
+            work()
+        } else {
+            videoQueue.sync(execute: work)
+        }
+    }
+
+    // MARK: 生命周期
+
+    func start(url: URL) {
+        stop()
+        running = true
+        currentURL = url.absoluteString
+        bytesReceived = 0
+        bytesAtLastTick = 0
+        framesDecoded = 0
+        lastFpsAt = Date()
+        displayView.reset()
+        installRecorderLogging()
+        configureAudioSession()
+        setState(.connecting, nil)
+
+        startWatchdog()
+
+        let c = RTMPClient(url: url)
+        c.onEvent = { [weak self] e in self?.handle(e) }
+        client = c
+        c.start()
+    }
+
+    /// 播放中直接切换播放源（不重建页面）
+    func switchTo(_ urlString: String) {
+        guard let u = URL(string: urlString) else { return }
+        client?.stop()
+        client = nil
+        running = false
+        if recorder.isRecording { recorder.stop() }
+        recordStartedAt = nil
+        teardownVideo()
+        teardownAudio()
+        displayView.reset()
+        start(url: u)
+    }
+
+    func stop() {
+        running = false
+        watchdog?.cancel()
+        watchdog = nil
+        client?.stop()
+        client = nil
+        if recorder.isRecording { recorder.stop() }
+        recordStartedAt = nil
+        pipController?.stopPictureInPicture()
+        pipController = nil
+        teardownVideo()
+        teardownAudio()
+        displayView.reset()
+        try? AVAudioSession.sharedInstance().setActive(false,
+                                                      options: [.notifyOthersOnDeactivation])
+        setState(.idle, nil)
+    }
+
+    // MARK: 暂停 / 倍速
+
+    /// 暂停 = 停止入队新帧；继续时清一次图层重新追帧
+    func togglePlay() {
+        paused.toggle()
+        if !paused { displayView.reset() }
+        AppLog.shared.log(paused ? "暂停" : "继续")
+    }
+
+    /// 直播没有可拖动的时间轴；点播走 AVPlayer 那一路
+    func seekBy(_ seconds: Double) {
+        AppLog.shared.log("直播不支持进度调节（\(seconds) 秒）")
+    }
+
+    /// 倍速对直播无意义（按到达渲染），这里只记录，界面会把它置灰
+    func setRate(_ r: Float) {
+        AppLog.shared.log("直播流不支持倍速（\(r)x）")
+    }
+
+    // MARK: 事件
+
+    private func handle(_ e: RTMPClient.Event) {
+        switch e {
+        case .connected:
+            setState(.connecting, "已连接，协商中")
+
+        case .status(let s):
+            let low = s.lowercased()
+            if low.contains("started") || low.contains("play") {
+                setState(.playing, nil)
+            }
+
+        case .metadata:
+            break
+
+        case .video(let bytes, _):
+            bytesReceived += bytes.count
+            lastVideoAt = Date()
+            ingestVideo(bytes)
+
+        case .audio(let bytes, _):
+            bytesReceived += bytes.count
+            ingestAudio(bytes)
+
+        case .failed(let msg):
+            running = false
+            setState(.failed, msg)
+            AppLog.shared.post("播放失败：\(msg)")
+
+        case .closed:
+            if running { setState(.closed, "连接已断开") }
+        }
+
+        flushPending()
+
+        let now = Date()
+        if now.timeIntervalSince(lastFpsAt) >= 1 {
+            let span = now.timeIntervalSince(lastFpsAt)
+            let fps = Double(framesDecoded) / span
+            let delta = bytesReceived - bytesAtLastTick
+            let kbps = Double(delta) / 1024.0 / max(0.2, span)
+            bytesAtLastTick = bytesReceived
+            framesDecoded = 0
+            lastFpsAt = now
+            onStats?(fps, bytesReceived)
+            onSpeed?(kbps)
+        }
+    }
+
+    private func setState(_ s: State, _ detail: String?) {
+        state = s
+        AppLog.shared.log("状态 \(s.rawValue)" + (detail.map { "：\($0)" } ?? ""))
+        if s == .playing { onPlaying?(true) }
+        if s == .failed || s == .closed { onPlaying?(false) }
+        DispatchQueue.main.async { [weak self] in self?.onState?(s, detail) }
+    }
+
+    // MARK: 看门狗（断流 / 卡顿 / 分段录制 / 静音保活）
+
+    private func startWatchdog() {
+        watchdog?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        timer.schedule(deadline: .now() + 1, repeating: 1)
+        timer.setEventHandler { [weak self] in
+            guard let self = self, self.running else { return }
+            self.flushPending()
+
+            self.checkRecordSegment()
+            self.checkSilentKeepAlive()
+
+            guard let last = self.lastVideoAt else { return }
+            let gap = Date().timeIntervalSince(last)
+            if gap > 12 {
+                self.running = false
+                self.setState(.closed, "长时间没有画面数据")
+            } else if gap > 3, self.state == .playing {
+                self.setState(.stalled, "已 \(Int(gap)) 秒没有画面")
+            } else if gap < 1.5, self.state == .stalled {
+                self.setState(.playing, nil)
+            }
+        }
+        timer.resume()
+        watchdog = timer
+    }
+
+    /// 分段录制：达到 maxRecordSeconds 就结束当前段并立刻开新段
+    /// （iPlayer 原文：每隔 X 秒开启新的录像段直到停止，这会增加文件数量）
+    private func checkRecordSegment() {
+        guard recorder.isRecording, let t0 = recordStartedAt else { return }
+        let limit = UserDefaults.standard.object(forKey: "maxRecordSeconds") == nil
+            ? 0 : UserDefaults.standard.integer(forKey: "maxRecordSeconds")
+        guard limit > 0, Date().timeIntervalSince(t0) >= Double(limit) else { return }
+
+        let old = recorder
+        old.stop()
+
+        let ms = Int(Date().timeIntervalSince1970 * 1000)
+        let path = CaptureStore.shared.recordsDir.appendingPathComponent("rec_seg_\(ms).mp4")
+        let fresh = NativeRecorder()
+        recorder = fresh
+        attachRecorderCallbacks()
+
+        var size = pictureSize
+        if size.width < 16 || size.height < 16 { size = CGSize(width: 720, height: 1280) }
+        if fresh.start(path: path, size: size,
+                       audioFormat: currentAudioFormat, bitrate: nil) {
+            recordStartedAt = Date()
+            AppLog.shared.post("已按 \(limit) 秒分段，开始新录像段")
+        } else {
+            recordStartedAt = nil
+            AppLog.shared.post("分段失败，录像已停止")
+        }
+    }
+
+    /// 无音轨时用静音循环保活，保证后台不被挂起（后台录屏依赖）
+    private func checkSilentKeepAlive() {
+        guard !audioReady else { return }
+        guard let last = lastVideoAt, Date().timeIntervalSince(last) < 6 else { return }
+        startSilentKeepAlive()
+    }
+
+    // MARK: 视频
+
+    private func ingestVideo(_ data: Data) {
+        guard data.count >= 5 else { return }
+        let codec = data[0] & 0x0F
+        guard codec == 7 else { return }                 // H.264
+        let packetType = data[1]
+
+        if packetType == 0 {                              // avcC
+            configureVideo(data.subdata(in: 5..<data.count))
+            return
+        }
+        guard packetType == 1, formatDescription != nil else { return }
+        let payload = data.subdata(in: 5..<data.count)     // 跳过 3 字节合成时间
+        videoQueue.async { [weak self] in self?.decodeToPicture(payload) }
+    }
+
+    private func configureVideo(_ avcC: Data) {
+        guard avcC.count >= 7 else { return }
+        nalLengthSize = Int(avcC[4] & 0x03) + 1
+
+        var sets: [Data] = []
+        var i = 5
+        let numSPS = Int(avcC[i] & 0x1F); i += 1
+        for _ in 0..<numSPS {
+            guard i + 2 <= avcC.count else { break }
+            let len = Int(avcC[i]) << 8 | Int(avcC[i + 1]); i += 2
+            guard len > 0, i + len <= avcC.count else { break }
+            sets.append(avcC.subdata(in: i..<(i + len))); i += len
+        }
+        if i < avcC.count {
+            let numPPS = Int(avcC[i]); i += 1
+            for _ in 0..<numPPS {
+                guard i + 2 <= avcC.count else { break }
+                let len = Int(avcC[i]) << 8 | Int(avcC[i + 1]); i += 2
+                guard len > 0, i + len <= avcC.count else { break }
+                sets.append(avcC.subdata(in: i..<(i + len))); i += len
+            }
+        }
+        guard sets.count >= 2 else {
+            setState(.failed, "视频参数集不完整")
+            return
+        }
+
+        var holders: [UnsafeMutablePointer<UInt8>] = []
+        var pointers: [UnsafePointer<UInt8>] = []
+        var sizes: [Int] = []
+        for d in sets {
+            let p = UnsafeMutablePointer<UInt8>.allocate(capacity: d.count)
+            d.copyBytes(to: p, count: d.count)
+            holders.append(p)
+            pointers.append(UnsafePointer(p))
+            sizes.append(d.count)
+        }
+
+        var desc: CMVideoFormatDescription?
+        let st = CMVideoFormatDescriptionCreateFromH264ParameterSets(
+            allocator: kCFAllocatorDefault,
+            parameterSetCount: pointers.count,
+            parameterSetPointers: pointers,
+            parameterSetSizes: sizes,
+            nalUnitHeaderLength: Int32(nalLengthSize),
+            formatDescriptionOut: &desc)
+
+        holders.forEach { $0.deallocate() }
+
+        guard st == noErr, let fd = desc else {
+            setState(.failed, "视频格式描述创建失败 (\(st))")
+            return
+        }
+        videoQueue.async { [weak self] in
+            self?.formatDescription = fd
+            self?.createSession()
+        }
+    }
+
+    private func createSession() {
+        if let s = session {
+            VTDecompressionSessionWaitForAsynchronousFrames(s)
+            VTDecompressionSessionInvalidate(s)
+        }
+        session = nil
+        guard let fd = formatDescription else { return }
+
+        let attrs: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any]
+        ]
+
+        var s: VTDecompressionSession?
+        let st = VTDecompressionSessionCreate(
+            allocator: kCFAllocatorDefault,
+            formatDescription: fd,
+            decoderSpecification: nil,
+            imageBufferAttributes: attrs as CFDictionary,
+            outputCallback: nil,
+            decompressionSessionOut: &s)
+
+        guard st == noErr, let created = s else {
+            setState(.failed, "解码器创建失败 (\(st))")
+            return
+        }
+        session = created
+    }
+
+    private func decodeToPicture(_ avcc: Data) {
+        guard let s = session, let fd = formatDescription else { return }
+        guard let bb = makeBlockBuffer(avcc) else { return }
+
+        var sampleSize = avcc.count
+        var timing = CMSampleTimingInfo(
+            duration: .invalid,
+            presentationTimeStamp: CMTime(value: Int64(CACurrentMediaTime() * 1000), timescale: 1000),
+            decodeTimeStamp: .invalid)
+
+        var sample: CMSampleBuffer?
+        let st = CMSampleBufferCreateReady(
+            allocator: kCFAllocatorDefault,
+            dataBuffer: bb,
+            formatDescription: fd,
+            sampleCount: 1,
+            sampleTimingEntryCount: 1,
+            sampleTimingArray: &timing,
+            sampleSizeEntryCount: 1,
+            sampleSizeArray: &sampleSize,
+            sampleBufferOut: &sample)
+
+        guard st == noErr, let sb = sample else { return }
+
+        let st2 = VTDecompressionSessionDecodeFrame(
+            s, sampleBuffer: sb, flags: [], infoFlagsOut: nil
+        ) { [weak self] status, _, imageBuffer, _, _ in
+            guard let self = self else { return }
+            if status != noErr || imageBuffer == nil {
+                self.decodeErrors += 1
+                if self.decodeErrors == 6 {
+                    self.videoQueue.async { self.createSession() }
+                    self.decodeErrors = 0
+                }
+                return
+            }
+            self.decodeErrors = 0
+            if let pb = imageBuffer { self.present(pb) }
+        }
+
+        if st2 != noErr {
+            setState(.stalled, "解码失败 (\(st2))")
+        }
+    }
+
+    private func makeBlockBuffer(_ avcc: Data) -> CMBlockBuffer? {
+        var bb: CMBlockBuffer?
+        let n = avcc.count
+        let st = CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault,
+            memoryBlock: nil,
+            blockLength: n,
+            blockAllocator: kCFAllocatorDefault,
+            customBlockSource: nil,
+            offsetToData: 0,
+            dataLength: 0,
+            flags: 0,
+            blockBufferOut: &bb)
+        guard st == kCMBlockBufferNoErr, let buffer = bb else { return nil }
+
+        let st2 = avcc.withUnsafeBytes { raw -> OSStatus in
+            guard let base = raw.baseAddress else { return -1 }
+            return CMBlockBufferReplaceDataBytes(
+                with: base, blockBuffer: buffer, offsetIntoDestination: 0, dataLength: n)
+        }
+        guard st2 == kCMBlockBufferNoErr else { return nil }
+        _ = CMBlockBufferAssureBlockMemory(buffer)
+        return buffer
+    }
+
+    private func present(_ imageBuffer: CVImageBuffer) {
+        let w = CVPixelBufferGetWidth(imageBuffer)
+        let h = CVPixelBufferGetHeight(imageBuffer)
+        let size = CGSize(width: w, height: h)
+        if lastPixelSize != .zero, lastPixelSize != size {
+            lastPixelSize = size
+            videoQueue.async { [weak self] in self?.createSession() }
+        } else if lastPixelSize == .zero {
+            lastPixelSize = size
+        }
+
+        lastPixel = imageBuffer
+        pictureSize = size
+        if recorder.isRecording { recorder.append(pixelBuffer: imageBuffer) }
+
+        guard !paused else { return }
+        guard let layer = displayView.layer as? AVSampleBufferDisplayLayer else { return }
+
+        var fd: CMVideoFormatDescription?
+        CMVideoFormatDescriptionCreateForImageBuffer(
+            allocator: kCFAllocatorDefault, imageBuffer: imageBuffer,
+            formatDescriptionOut: &fd)
+        guard let desc = fd else { return }
+
+        var timing = CMSampleTimingInfo(
+            duration: .invalid,
+            presentationTimeStamp: CMTime(value: Int64(CACurrentMediaTime() * 1000), timescale: 1000),
+            decodeTimeStamp: .invalid)
+
+        var sb: CMSampleBuffer?
+        let st = CMSampleBufferCreateReadyWithImageBuffer(
+            allocator: kCFAllocatorDefault,
+            imageBuffer: imageBuffer,
+            formatDescription: desc,
+            sampleTiming: &timing,
+            sampleBufferOut: &sb)
+        guard st == noErr, let sample = sb else { return }
+
+        if layer.status == .failed { layer.flush() }
+        if layer.isReadyForMoreMediaData {
+            layer.enqueue(sample)
+            framesDecoded += 1
+        } else {
+            sampleLock.lock()
+            pendingSample = sample
+            sampleLock.unlock()
+        }
+    }
+
+    private func flushPending() {
+        guard !paused else { return }
+        guard let layer = displayView.layer as? AVSampleBufferDisplayLayer,
+              layer.isReadyForMoreMediaData else { return }
+        sampleLock.lock()
+        let sb = pendingSample
+        pendingSample = nil
+        sampleLock.unlock()
+        guard let s = sb else { return }
+        if layer.status == .failed { layer.flush() }
+        layer.enqueue(s)
+        framesDecoded += 1
+    }
+
+    private func teardownVideo() {
+        let work = { [weak self] in
+            guard let self = self else { return }
+            if let s = self.session { VTDecompressionSessionInvalidate(s) }
+            self.session = nil
+            self.formatDescription = nil
+        }
+        if DispatchQueue.getSpecific(key: videoQueueKey) != nil {
+            work()
+        } else {
+            videoQueue.sync(execute: work)
+        }
+        sampleLock.lock()
+        pendingSample = nil
+        sampleLock.unlock()
+        lastPixelSize = .zero
+        decodeErrors = 0
+    }
+
+    // MARK: 音频
+
+    private func ingestAudio(_ data: Data) {
+        guard data.count >= 2 else { return }
+        let format = data[0] >> 4
+        guard format == 10 else { return }               // AAC
+        let packetType = data[1]
+        if packetType == 0 {
+            configureAudio(data.subdata(in: 2..<data.count))
+            return
+        }
+        guard converter != nil else { return }
+        decodeAAC(data.subdata(in: 2..<data.count))
+    }
+
+    private func configureAudio(_ asc: Data) {
+        guard asc.count >= 2 else { return }
+        let freqTable: [Int] = [96000, 88200, 64000, 48000, 44100, 32000, 24000,
+                                22050, 16000, 12000, 11025, 8000, 7350]
+        let idx = Int((asc[0] >> 2) & 0x0F)
+        let rate = idx < freqTable.count ? freqTable[idx] : 44100
+        var ch = Int(((asc[0] & 0x01) << 2) | ((asc[1] >> 6) & 0x03))
+        if ch <= 0 { ch = 1 }
+        sampleRate = Double(rate)
+        channels = UInt32(ch)
+
+        var inFmt = AudioStreamBasicDescription(
+            mSampleRate: Double(rate),
+            mFormatID: kAudioFormatMPEG4AAC,
+            mFormatFlags: 0,
+            mBytesPerPacket: 0,
+            mFramesPerPacket: 1024,
+            mBytesPerFrame: 0,
+            mChannelsPerFrame: UInt32(ch),
+            mBitsPerChannel: 0,
+            mReserved: 0)
+
+        var outFmt = AudioStreamBasicDescription(
+            mSampleRate: Double(rate),
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: 4 * UInt32(ch),
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 4 * UInt32(ch),
+            mChannelsPerFrame: UInt32(ch),
+            mBitsPerChannel: 32,
+            mReserved: 0)
+
+        var conv: AudioConverterRef?
+        guard AudioConverterNew(&inFmt, &outFmt, &conv) == noErr, let c = conv else {
+            setState(.failed, "音频转换器创建失败")
+            return
+        }
+        var cookie = asc
+        let csize = UInt32(asc.count)
+        cookie.withUnsafeMutableBytes { raw in
+            if let base = raw.baseAddress {
+                _ = AudioConverterSetProperty(c, kAudioConverterDecompressionMagicCookie, csize, base)
+            }
+        }
+        converter = c
+        pcmFormat = AVAudioFormat(standardFormatWithSampleRate: Double(rate),
+                                  channels: AVAudioChannelCount(ch))
+        startEngine()
+    }
+
+    private func startEngine() {
+        guard !audioReady, let fmt = pcmFormat else { return }
+        let e = AVAudioEngine()
+        let p = AVAudioPlayerNode()
+        e.attach(p)
+        e.connect(p, to: e.mainMixerNode, format: fmt)
+        do {
+            try e.start()
+            p.play()
+            engine = e
+            node = p
+            audioReady = true
+            audioMixerVolume = { [weak p] v in p?.volume = v }
+        } catch {
+            setState(.failed, "音频引擎启动失败")
+        }
+    }
+
+    /// 无音轨时的静音保活（后台录屏依赖）
+    private func startSilentKeepAlive() {
+        guard !audioReady else { return }
+        guard let f = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1),
+              let buf = AVAudioPCMBuffer(pcmFormat: f, frameCapacity: 44100) else { return }
+        buf.frameLength = 44100
+        let e = AVAudioEngine()
+        let p = AVAudioPlayerNode()
+        e.attach(p)
+        e.connect(p, to: e.mainMixerNode, format: f)
+        do {
+            try e.start()
+            p.volume = 0
+            p.scheduleBuffer(buf, at: nil, options: .loops, completionHandler: nil)
+            p.play()
+            engine = e
+            node = p
+            audioReady = true
+            audioMixerVolume = { [weak p] v in p?.volume = v }
+            AppLog.shared.log("已启用静音保活")
+        } catch {
+            AppLog.shared.log("静音保活启动失败")
+        }
+    }
+
+    private func stripADTS(_ d: Data) -> Data {
+        guard d.count > 7 else { return d }
+        let i0 = d.startIndex
+        guard d[i0] == 0xFF, (d[i0 + 1] & 0xF0) == 0xF0 else { return d }
+        let protectionAbsent = d[i0 + 1] & 0x01
+        let headerLen = protectionAbsent == 1 ? 7 : 9
+        guard d.count > headerLen else { return d }
+        return d.subdata(in: headerLen..<d.count)
+    }
+
+    private func decodeAAC(_ input: Data) {
+        let payload = stripADTS(input)
+        guard let c = converter, let p = node, let fmt = pcmFormat else { return }
+        guard !paused else { return }
+
+        let maxFrames = 2048
+        let ch = Int(channels)
+        var pcm = [Float](repeating: 0, count: maxFrames * ch)
+        var packets: UInt32 = 1
+
+        let feed = AACFeed(data: payload, channels: channels)
+        let opaque = Unmanaged.passUnretained(feed).toOpaque()
+
+        var producedFrames = 0
+        let st: OSStatus = pcm.withUnsafeMutableBytes { pcmRaw -> OSStatus in
+            var abl = AudioBufferList(
+                mNumberBuffers: 1,
+                mBuffers: AudioBuffer(mNumberChannels: channels,
+                                      mDataByteSize: UInt32(pcmRaw.count),
+                                      mData: pcmRaw.baseAddress))
+            let s = AudioConverterFillComplexBuffer(c, aacFeedProc, opaque, &packets, &abl, nil)
+            producedFrames = Int(abl.mBuffers.mDataByteSize) / (MemoryLayout<Float>.size * ch)
+            return s
+        }
+        guard st == noErr, producedFrames > 0 else { return }
+
+        let frames = min(producedFrames, maxFrames)
+        guard let out = AVAudioPCMBuffer(pcmFormat: fmt,
+                                         frameCapacity: AVAudioFrameCount(maxFrames)) else { return }
+        out.frameLength = AVAudioFrameCount(frames)
+        guard let dst = out.floatChannelData else { return }
+        for c2 in 0..<ch {
+            for i in 0..<frames {
+                dst[c2][i] = pcm[i * ch + c2]
+            }
+        }
+        p.scheduleBuffer(out, completionHandler: nil)
+        if recorder.isRecording { recorder.append(audio: out) }
+    }
+
+    private func teardownAudio() {
+        node?.stop()
+        engine?.stop()
+        node = nil
+        engine = nil
+        audioReady = false
+        if let c = converter { AudioConverterDispose(c) }
+        converter = nil
+    }
+
+    // MARK: 录制回调
+
+    private func attachRecorderCallbacks() {
+        let seg = recorder
+        seg.onFinish = { url, seconds in
+            if let u = url {
+                AppLog.shared.log(String(format: "录制完成 %.0f 秒 → %@", seconds, u.lastPathComponent))
+                AppLog.shared.post("录制完成：\(Int(seconds)) 秒，已保存 \(u.lastPathComponent)")
+                Notifier.post(title: "录像已保存",
+                              body: String(format: "%.0f 秒 · %@", seconds, u.lastPathComponent))
+                DispatchQueue.main.async { HUD.shared.hideLoading() }
+            } else {
+                AppLog.shared.log("录制失败：没有写出文件")
+                AppLog.shared.post("录制失败：没有写出数据")
+                Notifier.post(title: "录像保存失败", body: "没有写出数据")
+                DispatchQueue.main.async { HUD.shared.hideLoading() }
+            }
+        }
+        seg.onError = { msg in
+            AppLog.shared.log("录制错误：\(msg)")
+            AppLog.shared.post("录制错误：\(msg)")
+        }
+    }
+
+    private func installRecorderLogging() {
+        attachRecorderCallbacks()
+    }
+
+    private func configureAudioSession() {
+        let s = AVAudioSession.sharedInstance()
+        try? s.setCategory(.playback, mode: .moviePlayback,
+                           options: [.allowAirPlay, .allowBluetoothHFP])
+        try? s.setActive(true)
+    }
+}
+
+/// 承载 AVSampleBufferDisplayLayer 的显示视图
+final class SBDisplayView: UIView {
+    override class var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        common()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        common()
+    }
+
+    private func common() {
+        backgroundColor = .black
+        (layer as? AVSampleBufferDisplayLayer)?.videoGravity = .resizeAspect
+    }
+
+    func reset() {
+        (layer as? AVSampleBufferDisplayLayer)?.flush()
+    }
+}
+
+/// AAC 单包输入上下文（C 回调不能捕获上下文）
+final class AACFeed {
+    let data: Data
+    let channels: UInt32
+    var consumed = false
+
+    init(data: Data, channels: UInt32) {
+        self.data = data
+        self.channels = channels
+    }
+}
+
+/// AudioConverter 的输入回调（必须是顶层无捕获函数）
+func aacFeedProc(_ conv: AudioConverterRef?,
+                 _ ioNumberPackets: UnsafeMutablePointer<UInt32>,
+                 _ outList: UnsafeMutablePointer<AudioBufferList>,
+                 _ outDesc: UnsafeMutablePointer<AudioStreamPacketDescription>?,
+                 _ userData: UnsafeMutableRawPointer?) -> OSStatus {
+    guard let userData = userData else {
+        ioNumberPackets.pointee = 0
+        return noErr
+    }
+    let feed = Unmanaged<AACFeed>.fromOpaque(userData).takeUnretainedValue()
+    if feed.consumed {
+        ioNumberPackets.pointee = 0
+        return noErr
+    }
+    feed.consumed = true
+    ioNumberPackets.pointee = 1
+    outList.pointee.mNumberBuffers = 1
+    outList.pointee.mBuffers.mNumberChannels = feed.channels
+    outList.pointee.mBuffers.mDataByteSize = UInt32(feed.data.count)
+    outList.pointee.mBuffers.mData = UnsafeMutableRawPointer(mutating: (feed.data as NSData).bytes)
+    if let d = outDesc {
+        d.pointee.mStartOffset = 0
+        d.pointee.mVariableFramesInPacket = 0
+        d.pointee.mDataByteSize = UInt32(feed.data.count)
+    }
+    return noErr
+}

@@ -1,20 +1,20 @@
 import SwiftUI
 import AVFoundation
+import AVKit
 import Photos
+import UIKit
 
-/// 截图与录制的本地管理。
-/// 文件都留在 App 的 Documents 里，只有用户手动点「保存到相册」才导出。
+/// 媒体库存储：截图与录像
 final class CaptureStore: ObservableObject {
     static let shared = CaptureStore()
+
+    enum Kind { case shots, records }
 
     @Published var shots: [URL] = []
     @Published var records: [URL] = []
 
     private let fm = FileManager.default
-
-    private var docs: URL {
-        fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
-    }
+    private var docs: URL { fm.urls(for: .documentDirectory, in: .userDomainMask)[0] }
     var shotsDir: URL { docs.appendingPathComponent("shots") }
     var recordsDir: URL { docs.appendingPathComponent("rec") }
 
@@ -25,7 +25,9 @@ final class CaptureStore: ObservableObject {
 
     private func ensureDirs() {
         for d in [shotsDir, recordsDir] {
-            try? fm.createDirectory(at: d, withIntermediateDirectories: true)
+            if !fm.fileExists(atPath: d.path) {
+                try? fm.createDirectory(at: d, withIntermediateDirectories: true)
+            }
         }
     }
 
@@ -35,111 +37,85 @@ final class CaptureStore: ObservableObject {
     }
 
     private func list(_ dir: URL) -> [URL] {
-        let files = (try? fm.contentsOfDirectory(at: dir,
-                                                 includingPropertiesForKeys: [.creationDateKey],
-                                                 options: [.skipsHiddenFiles])) ?? []
-        return files.sorted {
-            let a = (try? $0.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
-            let b = (try? $1.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
-            return a > b
+        let items = (try? fm.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.creationDateKey, .fileSizeKey],
+            options: [.skipsHiddenFiles])) ?? []
+        return items.sorted { a, b in
+            let da = (try? a.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
+            let db = (try? b.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
+            return da > db
         }
     }
 
-    // MARK: - 截图
+    // MARK: 写入
 
+    @discardableResult
     func addShot(_ image: UIImage) -> URL? {
         ensureDirs()
         let ms = Int(Date().timeIntervalSince1970 * 1000)
         let rnd = Int.random(in: 1000...9999)
         let url = shotsDir.appendingPathComponent("shot_\(ms)_\(rnd).jpg")
-        guard let data = image.jpegData(compressionQuality: 0.9) else { return nil }
-        try? data.write(to: url)
-        reload()
-        return url
+        guard let data = image.jpegData(compressionQuality: 0.92) else { return nil }
+        do {
+            try data.write(to: url, options: .atomic)
+            reload()
+            return url
+        } catch {
+            return nil
+        }
     }
-
-    // MARK: - 录制
 
     func newRecordPath() -> URL {
         ensureDirs()
-        // 用毫秒 + 4 位随机数，避免多路同时录制时文件名相同互相覆盖
         let ms = Int(Date().timeIntervalSince1970 * 1000)
         let rnd = Int.random(in: 1000...9999)
         return recordsDir.appendingPathComponent("rec_\(ms)_\(rnd).ts")
     }
 
-    // MARK: - 导出 / 删除
-
-    /// 录像导出到相册。
-    /// 录制用的是 MPEG-TS，系统相册不认这个容器，先转成 mp4 再存。
-    func exportRecord(_ url: URL, progress: @escaping (String) -> Void,
-                      completion: @escaping (Bool, String) -> Void) {
-        let ext = url.pathExtension.lowercased()
-        if ext == "mp4" || ext == "mov" {
-            saveToAlbum(url) { ok in
-                completion(ok, ok ? "已存入相册" : "保存失败")
-            }
-            return
-        }
-        progress("正在转换…")
-        let asset = AVURLAsset(url: url)
-        guard let session = AVAssetExportSession(asset: asset,
-                                                 presetName: AVAssetExportPresetPassthrough) else {
-            completion(false, "这个录像格式无法转换")
-            return
-        }
-        let out = fm.temporaryDirectory
-            .appendingPathComponent("export_\(Int(Date().timeIntervalSince1970 * 1000)).mp4")
-        session.outputURL = out
-        session.outputFileType = .mp4
-        session.shouldOptimizeForNetworkUse = false
-        session.exportAsynchronously {
-            DispatchQueue.main.async {
-                guard session.status == .completed else {
-                    completion(false, "转换失败（\(session.status.rawValue)）")
-                    return
-                }
-                self.saveToAlbum(out) { ok in
-                    try? self.fm.removeItem(at: out)
-                    completion(ok, ok ? "已存入相册" : "保存失败")
-                }
-            }
-        }
-    }
-
-    func saveToAlbum(_ url: URL, completion: @escaping (Bool) -> Void) {
-        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
-            guard status == .authorized || status == .limited else {
-                DispatchQueue.main.async { completion(false) }
-                return
-            }
-            let ext = url.pathExtension.lowercased()
-            if ext == "jpg" || ext == "png" {
-                if let img = UIImage(contentsOfFile: url.path) {
-                    UIImageWriteToSavedPhotosAlbum(img, nil, nil, nil)
-                    DispatchQueue.main.async { completion(true) }
-                } else {
-                    DispatchQueue.main.async { completion(false) }
-                }
-            } else {
-                PHPhotoLibrary.shared().performChanges {
-                    PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
-                } completionHandler: { ok, _ in
-                    DispatchQueue.main.async { completion(ok) }
-                }
-            }
-        }
-    }
+    // MARK: 删除
 
     func delete(_ url: URL) {
         try? fm.removeItem(at: url)
         reload()
     }
 
+    func delete(_ urls: [URL]) {
+        for u in urls { try? fm.removeItem(at: u) }
+        reload()
+    }
+
+    func deleteAll(_ kind: Kind) {
+        let dir = kind == .shots ? shotsDir : recordsDir
+        let items = list(dir)
+        for u in items { try? fm.removeItem(at: u) }
+        reload()
+    }
+
+    // MARK: 信息
+
+    func sizeBytes(_ url: URL) -> Int64 {
+        let v = try? url.resourceValues(forKeys: [.fileSizeKey])
+        return Int64(v?.fileSize ?? 0)
+    }
+
     func sizeText(_ url: URL) -> String {
-        let size = (try? fm.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
-        let mb = Double(size) / 1048576.0
-        return mb >= 1 ? String(format: "%.1f MB", mb) : String(format: "%.0f KB", mb * 1024)
+        let b = Double(sizeBytes(url))
+        if b >= 1024 * 1024 * 1024 { return String(format: "%.2f GB", b / 1024 / 1024 / 1024) }
+        if b >= 1024 * 1024 { return String(format: "%.1f MB", b / 1024 / 1024) }
+        return String(format: "%.0f KB", max(1, b / 1024))
+    }
+
+    func totalSize(_ kind: Kind) -> Int64 {
+        let items = kind == .shots ? shots : records
+        return items.reduce(0) { $0 + sizeBytes($1) }
+    }
+
+    func totalText(_ kind: Kind) -> String {
+        let b = Double(totalSize(kind))
+        if b >= 1024 * 1024 * 1024 { return String(format: "%.2f GB", b / 1024 / 1024 / 1024) }
+        if b >= 1024 * 1024 { return String(format: "%.1f MB", b / 1024 / 1024) }
+        return String(format: "%.0f KB", b / 1024)
     }
 
     func dateText(_ url: URL) -> String {
@@ -149,51 +125,140 @@ final class CaptureStore: ObservableObject {
         return f.string(from: d)
     }
 
-    func thumbnail(for url: URL) -> UIImage? {
+    func duration(of url: URL) -> Double {
+        let asset = AVURLAsset(url: url)
+        let s = asset.duration.seconds
+        return s.isFinite ? s : 0
+    }
+
+    /// 视频首帧缩略图
+    func thumbnail(for url: URL, maxSize: CGSize = CGSize(width: 480, height: 480)) -> UIImage? {
         let asset = AVURLAsset(url: url)
         let gen = AVAssetImageGenerator(asset: asset)
         gen.appliesPreferredTrackTransform = true
-        gen.maximumSize = CGSize(width: 320, height: 180)
+        gen.maximumSize = maxSize
+        let t = CMTime(seconds: 1, preferredTimescale: 600)
+        if let cg = try? gen.copyCGImage(at: t, actualTime: nil) {
+            return UIImage(cgImage: cg)
+        }
         if let cg = try? gen.copyCGImage(at: .zero, actualTime: nil) {
             return UIImage(cgImage: cg)
         }
         return nil
     }
+
+    // MARK: 导出 / 相册
+
+    /// TS → MP4（有些播放器只认 mp4）
+    func exportRecord(_ url: URL, completion: @escaping (URL?) -> Void) {
+        let asset = AVURLAsset(url: url)
+        guard asset.tracks(withMediaType: .video).count > 0 else {
+            completion(nil)
+            return
+        }
+        let out = url.deletingPathExtension().appendingPathExtension("mp4")
+        try? fm.removeItem(at: out)
+        guard let session = AVAssetExportSession(asset: asset,
+                                                 presetName: AVAssetExportPresetHighestQuality) else {
+            completion(nil)
+            return
+        }
+        session.outputURL = out
+        session.outputFileType = .mp4
+        session.shouldOptimizeForNetworkUse = true
+        session.exportAsynchronously {
+            DispatchQueue.main.async {
+                completion(session.status == .completed ? out : nil)
+            }
+        }
+    }
+
+    func saveImageToAlbum(_ image: UIImage, completion: @escaping (Bool) -> Void) {
+        PHPhotoLibrary.requestAuthorization { status in
+            guard status == .authorized || status == .limited else {
+                DispatchQueue.main.async { completion(false) }
+                return
+            }
+            PHPhotoLibrary.shared().performChanges({
+                PHAssetChangeRequest.creationRequestForAsset(from: image)
+            }) { ok, _ in
+                DispatchQueue.main.async { completion(ok) }
+            }
+        }
+    }
+
+    func saveVideoToAlbum(_ url: URL, completion: @escaping (Bool) -> Void) {
+        PHPhotoLibrary.requestAuthorization { status in
+            guard status == .authorized || status == .limited else {
+                DispatchQueue.main.async { completion(false) }
+                return
+            }
+            PHPhotoLibrary.shared().performChanges({
+                PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
+            }) { ok, _ in
+                DispatchQueue.main.async { completion(ok) }
+            }
+        }
+    }
 }
 
-/// 预览用：URL 不是 Identifiable，包一层
-struct PreviewItem: Identifiable {
-    let id = UUID()
-    let url: URL
+/// 多选操作条（截图册与录像库共用）
+struct SelectionBar: View {
+    let count: Int
+    let total: Int
+    let onAll: () -> Void
+    let onDelete: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button(count == total ? "取消全选" : "全选", action: onAll)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                .liquidCapsule()
+
+            Button(action: onDelete) {
+                Text("删除所选（\(count)）")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 18).padding(.vertical, 10)
+                    .background(count > 0 ? Theme.accent : Color.white.opacity(0.12), in: Capsule())
+            }
+            .disabled(count == 0)
+        }
+        .padding(.bottom, 100)
+    }
 }
 
 // MARK: - 截图册
+
+struct PreviewItem: Identifiable {
+    let url: URL
+    var id: String { url.path }
+}
 
 struct ShotsView: View {
     @ObservedObject private var store = CaptureStore.shared
     @State private var toast: String?
     @State private var preview: PreviewItem?
+    @State private var selecting = false
+    @State private var picked: Set<URL> = []
+    @State private var confirmClear = false
 
-    private let cols = [GridItem(.flexible(), spacing: 4),
-                        GridItem(.flexible(), spacing: 4),
-                        GridItem(.flexible(), spacing: 4)]
+    private let cols = Array(repeating: GridItem(.flexible(), spacing: 4), count: 3)
 
     var body: some View {
         ZStack(alignment: .top) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("截图册")
-                        .font(.largeTitle.weight(.bold))
-                        .foregroundStyle(Theme.textPrimary)
-                        .padding(.horizontal, 20)
-                        .padding(.top, 14)
+                VStack(alignment: .leading, spacing: 12) {
+                    header
 
                     if store.shots.isEmpty {
                         emptyBlock
                     } else {
                         LazyVGrid(columns: cols, spacing: 4) {
                             ForEach(store.shots, id: \.self) { url in
-                                shotCell(url)
+                                cell(url)
                             }
                         }
                         .padding(.horizontal, 16)
@@ -204,89 +269,140 @@ struct ShotsView: View {
             .scrollIndicators(.hidden)
             .onAppear { store.reload() }
 
+            if selecting {
+                VStack {
+                    Spacer()
+                    SelectionBar(
+                        count: picked.count,
+                        total: store.shots.count,
+                        onAll: { picked = picked.count == store.shots.count ? [] : Set(store.shots) },
+                        onDelete: {
+                            store.delete(Array(picked))
+                            picked.removeAll()
+                            selecting = false
+                            flash("已删除")
+                        }
+                    )
+                }
+            }
+
             if let t = toast { toastView(t) }
         }
         .fullScreenCover(item: $preview) { p in
             ShotPreview(url: p.url, all: store.shots, onToast: { flash($0) })
         }
+        .alert("清空全部截图？", isPresented: $confirmClear) {
+            Button("清空", role: .destructive) {
+                store.deleteAll(.shots)
+                flash("已清空")
+            }
+            Button("取消", role: .cancel) {}
+        }
     }
 
-    /// 正方形格子：Color.clear 定尺寸，overlay 填图，clipShape 裁剪
-    private func shotCell(_ url: URL) -> some View {
-        Color.black.opacity(0.9)
-            .aspectRatio(1, contentMode: .fit)
-            .overlay {
+    private var header: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text("截图册")
+                .font(.largeTitle.weight(.bold))
+                .foregroundStyle(Theme.textPrimary)
+            Spacer()
+            Text(store.totalText(.shots))
+                .font(.caption).foregroundStyle(Theme.textTertiary)
+            if !store.shots.isEmpty {
+                Button(selecting ? "完成" : "选择") {
+                    selecting.toggle()
+                    if !selecting { picked.removeAll() }
+                }
+                .font(.subheadline)
+                .foregroundStyle(Theme.accent)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 14)
+    }
+
+    private func cell(_ url: URL) -> some View {
+        ZStack(alignment: .topTrailing) {
+            Group {
                 if let img = UIImage(contentsOfFile: url.path) {
-                    // 按图片自身比例完整显示，只留黑边，绝不拉伸
                     Image(uiImage: img)
                         .resizable()
-                        .scaledToFit()
+                        .scaledToFill()
                 } else {
-                    Image(systemName: "photo")
-                        .font(.system(size: Theme.iconInline))
-                        .foregroundStyle(.white.opacity(0.3))
+                    Color.white.opacity(0.06)
                 }
             }
-            .overlay(alignment: .bottomLeading) {
-                Text(store.dateText(url))
-                    .font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.9))
-                    .padding(.horizontal, 4).padding(.vertical, 2)
-                    .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 3))
-                    .padding(4)
+            .aspectRatio(1, contentMode: .fill)
+            .frame(maxWidth: .infinity)
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay {
+                if selecting && picked.contains(url) {
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(Theme.accent, lineWidth: 3)
+                }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .contentShape(Rectangle())
-            .onTapGesture { preview = PreviewItem(url: url) }
-            .contextMenu {
-                Button {
-                    store.saveToAlbum(url) { ok in flash(ok ? "已存入相册" : "保存失败") }
-                } label: { Label("保存到相册", systemImage: "square.and.arrow.down") }
-                Button(role: .destructive) {
-                    store.delete(url)
-                    flash("已删除")
-                } label: { Label("删除", systemImage: "trash") }
+
+            if selecting {
+                Image(systemName: picked.contains(url) ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 18))
+                    .foregroundStyle(picked.contains(url) ? Theme.accent : .white.opacity(0.8))
+                    .padding(6)
             }
+        }
+        .onTapGesture {
+            if selecting {
+                if picked.contains(url) { picked.remove(url) } else { picked.insert(url) }
+            } else {
+                preview = PreviewItem(url: url)
+            }
+        }
+        .contextMenu {
+            Button {
+                if let img = UIImage(contentsOfFile: url.path) {
+                    CaptureStore.shared.saveImageToAlbum(img) { ok in
+                        flash(ok ? "已存入相册" : "存相册失败")
+                    }
+                }
+            } label: { Label("存入相册", systemImage: "square.and.arrow.down") }
+
+            Button(role: .destructive) {
+                store.delete(url)
+            } label: { Label("删除", systemImage: "trash") }
+        }
     }
 
     private var emptyBlock: some View {
-        VStack(spacing: 13) {
-            Image(systemName: "photo.on.rectangle")
-                .font(.system(size: Theme.iconHero, weight: .ultraLight))
-                .foregroundStyle(Color.white.opacity(0.25))
-            Text("暂无截图")
-                .font(.headline).foregroundStyle(Theme.textPrimary)
-            Text("播放时点底部的相机按钮，截图会存在这里\n点缩略图可以放大查看")
-                .font(.footnote).foregroundStyle(Theme.textSecondary)
-                .multilineTextAlignment(.center)
+        VStack(spacing: 10) {
+            Image(systemName: "photo.on.rectangle.angled")
+                .font(.system(size: 34, weight: .light))
+                .foregroundStyle(Theme.textTertiary)
+            Text("播放时点截图按钮，画面会存到这里")
+                .font(.footnote)
+                .foregroundStyle(Theme.textTertiary)
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 110)
-        .padding(.horizontal, 40)
+        .padding(.top, 120)
     }
 
     private func toastView(_ t: String) -> some View {
         VStack {
             Spacer()
-            Text(t)
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(.white)
+            Text(t).font(.footnote.weight(.medium)).foregroundStyle(.white)
                 .padding(.horizontal, 16).padding(.vertical, 10)
                 .liquidCapsule()
-                .padding(.bottom, 96)
+                .padding(.bottom, 120)
         }
         .allowsHitTesting(false)
     }
 
     private func flash(_ s: String) {
-        withAnimation { toast = s }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            withAnimation { toast = nil }
-        }
+        toast = s
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { toast = nil }
     }
 }
 
-// MARK: - 截图预览
+// MARK: - 单图预览
 
 struct ShotPreview: View {
     let url: URL
@@ -294,21 +410,15 @@ struct ShotPreview: View {
     var onToast: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var scale: CGFloat = 1
-    @State private var lastScale: CGFloat = 1
-    @State private var offset: CGSize = .zero
-    @State private var lastOffset: CGSize = .zero
     @State private var index: Int = 0
-
-    private var currentURL: URL {
-        all.isEmpty ? url : all[min(max(index, 0), all.count - 1)]
-    }
+    @State private var scale: CGFloat = 1
+    @State private var offset: CGSize = .zero
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            if let img = UIImage(contentsOfFile: currentURL.path) {
+            if let img = UIImage(contentsOfFile: current.path) {
                 Image(uiImage: img)
                     .resizable()
                     .scaledToFit()
@@ -316,97 +426,69 @@ struct ShotPreview: View {
                     .offset(offset)
                     .gesture(
                         MagnificationGesture()
-                            .onChanged { v in
-                                scale = min(6, max(1, lastScale * v))
-                            }
-                            .onEnded { _ in
-                                lastScale = scale
-                                if scale <= 1 {
-                                    withAnimation {
-                                        offset = .zero
-                                        lastOffset = .zero
-                                    }
+                            .onChanged { v in scale = min(4, max(1, v)) }
+                            .onEnded { _ in if scale <= 1 { offset = .zero } }
+                    )
+                    .gesture(
+                        DragGesture()
+                            .onEnded { v in
+                                guard scale <= 1 else { return }
+                                if abs(v.translation.width) > 60 {
+                                    swipe(v.translation.width < 0 ? 1 : -1)
                                 }
                             }
                     )
-                    .simultaneousGesture(
-                        DragGesture()
-                            .onChanged { v in
-                                guard scale > 1 else { return }
-                                offset = CGSize(width: lastOffset.width + v.translation.width,
-                                                height: lastOffset.height + v.translation.height)
-                            }
-                            .onEnded { _ in lastOffset = offset }
-                    )
-                    .onTapGesture(count: 2) {
-                        withAnimation {
-                            if scale > 1 {
-                                scale = 1; lastScale = 1
-                                offset = .zero; lastOffset = .zero
-                            } else {
-                                scale = 2.5; lastScale = 2.5
-                            }
-                        }
-                    }
             }
 
             VStack {
                 HStack {
                     Button { dismiss() } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 17, weight: .semibold))
+                            .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(.white)
-                            .frame(width: 40, height: 40)
+                            .frame(width: 36, height: 36)
                             .liquidCircle()
                     }
-                    .accessibilityLabel("关闭")
-
                     Spacer()
-
-                    if all.count > 1 {
-                        Text("\(index + 1) / \(all.count)")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.white.opacity(0.85))
-                            .padding(.horizontal, 14).padding(.vertical, 8)
-                            .liquidCapsule()
-                    }
-
+                    Text("\(index + 1) / \(all.count)")
+                        .font(.caption).foregroundStyle(.white.opacity(0.7))
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .liquidCapsule()
                     Spacer()
-
                     Button {
-                        CaptureStore.shared.saveToAlbum(currentURL) { ok in
-                            onToast(ok ? "已存入相册" : "保存失败")
+                        if let img = UIImage(contentsOfFile: current.path) {
+                            CaptureStore.shared.saveImageToAlbum(img) { ok in
+                                onToast(ok ? "已存入相册" : "存相册失败")
+                            }
                         }
                     } label: {
                         Image(systemName: "square.and.arrow.down")
-                            .font(.system(size: 17, weight: .semibold))
+                            .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(.white)
-                            .frame(width: 40, height: 40)
+                            .frame(width: 36, height: 36)
                             .liquidCircle()
                     }
-                    .accessibilityLabel("保存到相册")
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-
+                .padding(.horizontal, 16).padding(.top, 8)
                 Spacer()
             }
         }
+        .statusBarHidden(true)
         .onAppear {
             index = all.firstIndex(of: url) ?? 0
         }
-        .gesture(
-            DragGesture(minimumDistance: 30)
-                .onEnded { v in
-                    guard scale <= 1, all.count > 1 else { return }
-                    if v.translation.width < -60 {
-                        withAnimation { index = min(index + 1, all.count - 1) }
-                    } else if v.translation.width > 60 {
-                        withAnimation { index = max(index - 1, 0) }
-                    }
-                }
-        )
-        .statusBarHidden(true)
+    }
+
+    private var current: URL {
+        all.indices.contains(index) ? all[index] : url
+    }
+
+    private func swipe(_ delta: Int) {
+        let next = index + delta
+        guard all.indices.contains(next) else { return }
+        index = next
+        scale = 1
+        offset = .zero
     }
 }
 
@@ -415,23 +497,23 @@ struct ShotPreview: View {
 struct RecordsView: View {
     @ObservedObject private var store = CaptureStore.shared
     @State private var toast: String?
+    @State private var playing: PreviewItem?
+    @State private var selecting = false
+    @State private var picked: Set<URL> = []
+    @State private var confirmClear = false
 
     var body: some View {
         ZStack(alignment: .top) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("录像库")
-                        .font(.largeTitle.weight(.bold))
-                        .foregroundStyle(Theme.textPrimary)
-                        .padding(.horizontal, 20)
-                        .padding(.top, 14)
+                VStack(alignment: .leading, spacing: 12) {
+                    header
 
                     if store.records.isEmpty {
                         emptyBlock
                     } else {
-                        VStack(spacing: 8) {
+                        LazyVStack(spacing: 10) {
                             ForEach(store.records, id: \.self) { url in
-                                recordRow(url)
+                                row(url)
                             }
                         }
                         .padding(.horizontal, 16)
@@ -442,103 +524,237 @@ struct RecordsView: View {
             .scrollIndicators(.hidden)
             .onAppear { store.reload() }
 
+            if selecting {
+                VStack {
+                    Spacer()
+                    SelectionBar(
+                        count: picked.count,
+                        total: store.records.count,
+                        onAll: { picked = picked.count == store.records.count ? [] : Set(store.records) },
+                        onDelete: {
+                            store.delete(Array(picked))
+                            picked.removeAll()
+                            selecting = false
+                            flash("已删除")
+                        }
+                    )
+                }
+            }
+
             if let t = toast { toastView(t) }
+        }
+        .fullScreenCover(item: $playing) { p in
+            RecordPlayerView(url: p.url, onToast: { flash($0) })
+        }
+        .alert("清空全部录像？", isPresented: $confirmClear) {
+            Button("清空", role: .destructive) {
+                store.deleteAll(.records)
+                flash("已清空")
+            }
+            Button("取消", role: .cancel) {}
         }
     }
 
-    private func recordRow(_ url: URL) -> some View {
+    private var header: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text("录像库")
+                .font(.largeTitle.weight(.bold))
+                .foregroundStyle(Theme.textPrimary)
+            Spacer()
+            Text(store.totalText(.records))
+                .font(.caption).foregroundStyle(Theme.textTertiary)
+            if !store.records.isEmpty {
+                Button(selecting ? "完成" : "选择") {
+                    selecting.toggle()
+                    if !selecting { picked.removeAll() }
+                }
+                .font(.subheadline)
+                .foregroundStyle(Theme.accent)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 14)
+    }
+
+    private func row(_ url: URL) -> some View {
         HStack(spacing: 12) {
-            // 16:9 缩略图，同样用 overlay + clip 的写法
-            Color.white.opacity(0.06)
-                .frame(width: 88, height: 50)
-                .overlay {
-                    if let thumb = store.thumbnail(for: url) {
-                        Image(uiImage: thumb).resizable().scaledToFill()
-                    } else {
-                        Image(systemName: "video.fill")
-                            .font(.system(size: Theme.iconInline))
-                            .foregroundStyle(.white.opacity(0.3))
-                    }
+            ZStack {
+                if let img = store.thumbnail(for: url) {
+                    Image(uiImage: img).resizable().scaledToFill()
+                } else {
+                    Color.white.opacity(0.06)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                Image(systemName: "play.circle.fill")
+                    .font(.system(size: 22))
+                    .foregroundStyle(.white.opacity(0.85))
+            }
+            .frame(width: 96, height: 64)
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: 8))
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(store.dateText(url))
-                    .font(.footnote.weight(.medium))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(url.lastPathComponent)
+                    .font(.subheadline.weight(.medium))
                     .foregroundStyle(Theme.textPrimary)
-                Text("\(store.sizeText(url)) · \(url.pathExtension.uppercased())")
-                    .font(.caption2)
-                    .foregroundStyle(Theme.textSecondary)
-            }
-            Spacer(minLength: 4)
-
-            Button {
-                store.exportRecord(url, progress: { msg in flash(msg) }) { ok, msg in
-                    flash(msg)
+                    .lineLimit(1)
+                HStack(spacing: 8) {
+                    Text(store.dateText(url))
+                    Text(store.sizeText(url))
+                    Text(durationText(store.duration(of: url)))
                 }
-            } label: {
-                Image(systemName: "square.and.arrow.down")
-                    .font(.system(size: Theme.iconTiny))
-                    .foregroundStyle(Theme.accent)
-                    .frame(width: 44, height: 44)
+                .font(.caption2)
+                .foregroundStyle(Theme.textTertiary)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("保存到相册")
 
-            Button {
-                store.delete(url)
-                flash("已删除")
-            } label: {
-                Image(systemName: "trash")
-                    .font(.system(size: Theme.iconTiny))
-                    .foregroundStyle(.white.opacity(0.4))
-                    .frame(width: 44, height: 44)
+            Spacer(minLength: 0)
+
+            if selecting {
+                Image(systemName: picked.contains(url) ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(picked.contains(url) ? Theme.accent : .white.opacity(0.5))
+                    .font(.system(size: 20))
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("删除")
         }
         .padding(10)
-        .background(Color.white.opacity(0.05),
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.06), lineWidth: 0.5)
-        )
+        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+        .onTapGesture {
+            if selecting {
+                if picked.contains(url) { picked.remove(url) } else { picked.insert(url) }
+            } else {
+                playing = PreviewItem(url: url)
+            }
+        }
+        .contextMenu {
+            Button {
+                store.exportRecord(url) { out in
+                    guard let out = out else { flash("导出失败（可能不是可转封装的格式）"); return }
+                    store.saveVideoToAlbum(out) { ok in
+                        flash(ok ? "已存入相册（\(out.lastPathComponent)）" : "存相册失败")
+                    }
+                }
+            } label: { Label("转换 MP4 并存入相册", systemImage: "square.and.arrow.down") }
+
+            Button(role: .destructive) {
+                store.delete(url)
+            } label: { Label("删除", systemImage: "trash") }
+        }
     }
 
     private var emptyBlock: some View {
-        VStack(spacing: 13) {
-            Image(systemName: "video")
-                .font(.system(size: Theme.iconHero, weight: .ultraLight))
-                .foregroundStyle(Color.white.opacity(0.25))
-            Text("暂无录像")
-                .font(.headline).foregroundStyle(Theme.textPrimary)
-            Text("播放时点底部的录制按钮\n录像存在这里，需要时再手动导出到相册")
-                .font(.footnote).foregroundStyle(Theme.textSecondary)
-                .multilineTextAlignment(.center)
+        VStack(spacing: 10) {
+            Image(systemName: "film.stack")
+                .font(.system(size: 34, weight: .light))
+                .foregroundStyle(Theme.textTertiary)
+            Text("播放时点录制按钮，文件会存到这里")
+                .font(.footnote)
+                .foregroundStyle(Theme.textTertiary)
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 110)
-        .padding(.horizontal, 40)
+        .padding(.top, 120)
+    }
+
+    private func durationText(_ s: Double) -> String {
+        guard s.isFinite, s > 0 else { return "--:--" }
+        let t = Int(s)
+        return String(format: "%02d:%02d", t / 60, t % 60)
     }
 
     private func toastView(_ t: String) -> some View {
         VStack {
             Spacer()
-            Text(t)
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(.white)
+            Text(t).font(.footnote.weight(.medium)).foregroundStyle(.white)
                 .padding(.horizontal, 16).padding(.vertical, 10)
                 .liquidCapsule()
-                .padding(.bottom, 96)
+                .padding(.bottom, 120)
         }
         .allowsHitTesting(false)
     }
 
     private func flash(_ s: String) {
-        withAnimation { toast = s }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            withAnimation { toast = nil }
+        toast = s
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { toast = nil }
+    }
+}
+
+// MARK: - 录像回放
+
+struct RecordPlayerView: View {
+    let url: URL
+    var onToast: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var player = AVPlayer()
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            VideoLayerHost(player: player).ignoresSafeArea()
+
+            VStack {
+                HStack {
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .liquidCircle()
+                    }
+                    Spacer()
+                    Button {
+                        CaptureStore.shared.exportRecord(url) { out in
+                            guard let out = out else { onToast("导出失败"); return }
+                            CaptureStore.shared.saveVideoToAlbum(out) { ok in
+                                onToast(ok ? "已存入相册" : "存相册失败")
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "square.and.arrow.down")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .liquidCircle()
+                    }
+                }
+                .padding(.horizontal, 16).padding(.top, 8)
+                Spacer()
+            }
         }
+        .onAppear {
+            player.replaceCurrentItem(with: AVPlayerItem(url: url))
+            player.play()
+        }
+        .onDisappear { player.pause() }
+    }
+}
+
+struct VideoLayerHost: UIViewRepresentable {
+    let player: AVPlayer
+
+    func makeUIView(context: Context) -> UIView {
+        let v = PlayerLayerUIView()
+        v.attach(player)
+        return v
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        (uiView as? PlayerLayerUIView)?.attach(player)
+    }
+}
+
+final class PlayerLayerUIView: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .black
+        (layer as? AVPlayerLayer)?.videoGravity = .resizeAspect
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        backgroundColor = .black
+    }
+
+    func attach(_ player: AVPlayer) {
+        (layer as? AVPlayerLayer)?.player = player
     }
 }

@@ -138,32 +138,10 @@ struct GlassCapsule: ViewModifier {
     }
 }
 
-struct GlassRounded: ViewModifier {
-    var radius: CGFloat = 16
-    func body(content: Content) -> some View {
-        content
-            .background(.ultraThinMaterial,
-                        in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.28), Color.white.opacity(0.05)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 0.8
-                    )
-            )
-            .shadow(color: .black.opacity(0.32), radius: 14, y: 5)
-    }
-}
-
 extension View {
     func glassCircle() -> some View { modifier(GlassCircle()) }
     func glassCapsule() -> some View { modifier(GlassCapsule()) }
-    func glassRounded(_ radius: CGFloat = 16) -> some View { modifier(GlassRounded(radius: radius)) }
-}
+    }
 
 // MARK: - 系统 Liquid Glass（iOS 26+）
 //

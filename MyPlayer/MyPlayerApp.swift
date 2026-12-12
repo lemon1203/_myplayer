@@ -31,6 +31,10 @@ struct MyPlayerApp: App {
         requestNotificationPermission()
     }
 
+    init() {
+        Notifier.requestIfNeeded()
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()
@@ -55,7 +59,6 @@ struct MyPlayerApp: App {
             let items = try URLImport.parse(url)
             guard !items.isEmpty else { return }
             let r = store.addBatch(items)
-            for it in items { ThumbnailProvider.shared.enqueue(it.url) }
             UINotificationFeedbackGenerator().notificationOccurred(.success)
 
             var msg = ""

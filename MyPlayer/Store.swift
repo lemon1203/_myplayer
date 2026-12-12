@@ -9,6 +9,12 @@ final class StreamStore: ObservableObject {
 
     @Published var items: [StreamItem] = []
 
+    // 消息中心（导入、录制完成、连接失败等）
+    @Published var messages: [AppMessage] = []
+
+    /// 未隐藏的项（列表与矩阵选择器共用）
+    var visibleItems: [StreamItem] { items.filter { !$0.isHidden } }
+
     /// 最近一次导入的结果文案。前台由界面内 toast 显示（HIG：反馈放在界面里，不要用弹窗）
     @Published var importMessage: String?
 
@@ -29,10 +35,43 @@ final class StreamStore: ObservableObject {
 
     // MARK: - 读写
 
+    // MARK: 消息
+
+    func addMessage(_ text: String) {
+        messages.insert(AppMessage(text: text), at: 0)
+        if messages.count > 200 { messages.removeLast(messages.count - 200) }
+        saveMessages()
+    }
+
+    func clearMessages() {
+        messages.removeAll()
+        saveMessages()
+    }
+
+    private var messagesURL: URL { docs.appendingPathComponent("messages.json") }
+
+    private func saveMessages() {
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        if let d = try? enc.encode(messages) { try? d.write(to: messagesURL) }
+    }
+
+    private func loadMessages() {
+        guard let d = try? Data(contentsOf: messagesURL) else { return }
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        messages = (try? dec.decode([AppMessage].self, from: d)) ?? []
+    }
+
+    private var docs: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    }
+
     func load() {
         guard let data = try? Data(contentsOf: fileURL) else { return }
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .iso8601
+        loadMessages()
         do {
             items = try dec.decode([StreamItem].self, from: data)
         } catch {
@@ -123,6 +162,24 @@ final class StreamStore: ObservableObject {
         save()
     }
 
+    /// 三态探测：http(s) 走 HTTP 插件，rtmp/rtsp 走 TCP 插件，其它 unsupported
+    private func probeOnline() {
+        let snapshot = items
+        for item in snapshot {
+            StreamProbe.onlineStatus(item.url) { [weak self] result in
+                guard let self = self else { return }
+                switch result {
+                case .online:
+                    self.setOnline(item.url, true)
+                case .offline:
+                    self.setOnline(item.url, false)
+                case .unsupported:
+                    break        // 未知协议不猜测，保持原状态
+                }
+            }
+        }
+    }
+
     // MARK: - 定时任务
 
     private var coverTimer: Timer?
@@ -139,7 +196,8 @@ final class StreamStore: ObservableObject {
                 guard let self else { return }
                 // 每轮最多刷新 4 条：每条要拉一路流抓帧，太多会发热耗电
                 for item in self.items.prefix(4) where !item.isHidden {
-                    ThumbnailProvider.shared.enqueue(item.url, force: true)
+                    // 封面改为播放时自动抓取（CoverStore），这里只触发界面刷新
+                coverTick += 1
                 }
             }
         }
@@ -159,76 +217,10 @@ final class StreamStore: ObservableObject {
     }
 
     /// http(s) 用 HEAD；rtmp/rtsp 用 TCP 端口连通性探测
-    private func probeOnline() {
-        let snapshot = Array(items.prefix(20))
-        for item in snapshot {
-            guard let u = URL(string: item.url),
-                  let scheme = u.scheme?.lowercased() else { continue }
-            switch scheme {
-            case "http", "https":
-                var req = URLRequest(url: u)
-                req.httpMethod = "HEAD"
-                req.timeoutInterval = 6
-                URLSession.shared.dataTask(with: req) { [weak self] _, resp, _ in
-                    let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-                    let ok = code > 0 && code < 500
-                    DispatchQueue.main.async { self?.setOnline(item.url, ok) }
-                }.resume()
-            case "rtmp", "rtsp", "rtmps":
-                let host = u.host ?? ""
-                let port = u.port ?? (scheme == "rtsp" ? 554 : 1935)
-                guard !host.isEmpty else { continue }
-                tcpProbe(host: host, port: UInt16(port)) { [weak self] ok in
-                    DispatchQueue.main.async { self?.setOnline(item.url, ok) }
-                }
-            default:
-                continue
-            }
-        }
-    }
+    
 
     /// TCP 连接测试：能连上就算在线
-    private func tcpProbe(host: String, port: UInt16, completion: @escaping (Bool) -> Void) {
-        DispatchQueue.global(qos: .utility).async {
-            var hints = addrinfo()
-            hints.ai_family = AF_UNSPEC
-            hints.ai_socktype = SOCK_STREAM
-            hints.ai_protocol = IPPROTO_TCP
-            hints.ai_flags = 0
-            var res: UnsafeMutablePointer<addrinfo>?
-            guard getaddrinfo(host, String(port), &hints, &res) == 0, let info = res else {
-                completion(false)
-                return
-            }
-            defer { freeaddrinfo(res) }
-
-            let fd = socket(info.pointee.ai_family, info.pointee.ai_socktype, info.pointee.ai_protocol)
-            guard fd >= 0 else { completion(false); return }
-            defer { close(fd) }
-
-            // 阻塞 connect 上设 SO_SNDTIMEO 在 Darwin 不生效，会卡几十秒。
-            // 正确做法：改成非阻塞，用 select 等可写，再读 SO_ERROR 判断结果。
-            let flags = fcntl(fd, F_GETFL, 0)
-            _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
-
-            var ok = false
-            if connect(fd, info.pointee.ai_addr, info.pointee.ai_addrlen) == 0 {
-                ok = true
-            } else if errno == EINPROGRESS {
-                // poll 比 select 好写：pollfd 是普通结构体，能直接构造
-                var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
-                let n = poll(&pfd, 1, 4000)          // 4 秒超时
-                if n > 0 {
-                    var err: Int32 = 0
-                    var len = socklen_t(MemoryLayout<Int32>.size)
-                    if getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 {
-                        ok = (err == 0)
-                    }
-                }
-            }
-            completion(ok)
-        }
-    }
+    
 
     func clearAll() {
         items.removeAll()

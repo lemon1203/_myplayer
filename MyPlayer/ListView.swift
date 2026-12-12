@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// 平台分组
 struct PlatformGroup: Identifiable {
@@ -19,12 +20,13 @@ enum SortMode: String, CaseIterable {
 struct MediaView: View {
     @EnvironmentObject var store: StreamStore
 
-    @State private var playing: StreamItem?
     @State private var showAdd = false
+    @State private var showFilePicker = false
     @State private var toast: String?
     @State private var gridColumns = 3
-    @State private var showMatrix = false
-    @State private var playingIJK: StreamItem?
+    @State private var showNativeMatrix = false
+    @State private var playingNative: StreamItem?
+    @State private var playingAV: StreamItem?
     @State private var showHidden = false
     @State private var editMode = false
     @State private var groupByPlatform = false
@@ -75,6 +77,8 @@ struct MediaView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     header
 
+                    recentStrip
+
                     if visibleItems.isEmpty {
                         emptyState
                             .padding(.top, 90)
@@ -111,9 +115,6 @@ struct MediaView: View {
             if let t = toast { toastView(t) }
         }
         .onAppear {
-            ThumbnailProvider.shared.onFinished = { [weak store] in
-                store?.coverTick &+= 1
-            }
             store.startTimers()
         }
         .onDisappear { store.stopTimers() }
@@ -129,7 +130,6 @@ struct MediaView: View {
                     it.remark = "来自剪贴板"
                     let added = store.add(it)
                     flash(added ? "已添加" : "已存在")
-                    ThumbnailProvider.shared.enqueue(s)
                 }
                 store.pendingURL = nil
             }
@@ -137,20 +137,45 @@ struct MediaView: View {
         } message: {
             Text(store.pendingURL ?? "")
         }
+        .onReceive(NotificationCenter.default.publisher(for: .playerMessage)) { n in
+            if let s = n.object as? String { store.addMessage(s) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .coverUpdated)) { _ in
+            withAnimation { store.coverTick += 1 }
+        }
         .onReceive(store.$importMessage) { msg in
             // 前台从 URL Scheme 导入时，用界面内提示反馈（后台才发系统通知）
             guard let msg, !msg.isEmpty else { return }
             flash(msg)
             store.importMessage = nil
         }
-        .fullScreenCover(isPresented: $showMatrix) {
-            MatrixView().environmentObject(store)
+        .fileImporter(isPresented: $showFilePicker,
+                      allowedContentTypes: [.movie, .video, .audio, .mpeg4Movie, .quickTimeMovie],
+                      allowsMultipleSelection: true) { result in
+            guard case let .success(urls) = result else { return }
+            var added = 0
+            for u in urls {
+                let ok = u.startAccessingSecurityScopedResource()
+                defer { if ok { u.stopAccessingSecurityScopedResource() } }
+                var item = StreamItem(url: u.absoluteString)
+                item.platform = "本地文件"
+                item.remark = u.lastPathComponent
+                if store.add(item) { added += 1 }
+            }
+            if added > 0 { flash("已导入 \(added) 个本地文件") }
         }
-        .fullScreenCover(item: $playingIJK) { item in
-            IJKPlayerView(item: item).environmentObject(store)
+        .fullScreenCover(isPresented: $showNativeMatrix) {
+            NativeMatrixView(columns: {
+                let n = UserDefaults.standard.object(forKey: "matrixColumns") == nil
+                    ? 2 : UserDefaults.standard.integer(forKey: "matrixColumns")
+                return max(2, min(3, n))
+            }()).environmentObject(store)
         }
-        .fullScreenCover(item: $playing) { item in
-            PlayerView(item: item).environmentObject(store)
+        .fullScreenCover(item: $playingNative) { item in
+            LiveStreamView(item: item).environmentObject(store)
+        }
+        .fullScreenCover(item: $playingAV) { item in
+            AVStreamView(item: item).environmentObject(store)
         }
         .sheet(isPresented: $showAdd) {
             AddStreamView { url, name, anchor, cover, platform, remark, key in
@@ -163,7 +188,66 @@ struct MediaView: View {
                 if !key.isEmpty { it.aesKey = key }
                 let added = store.add(it)
                 flash(added ? "已添加" : "已存在，已更新")
-                ThumbnailProvider.shared.enqueue(url)
+            }
+        }
+    }
+
+    // MARK: - 最近播放
+
+    private var recentItems: [StreamItem] {
+        store.items
+            .filter { $0.lastPlayedAt != nil }
+            .sorted { ($0.lastPlayedAt ?? .distantPast) > ($1.lastPlayedAt ?? .distantPast) }
+            .prefix(8)
+            .map { $0 }
+    }
+
+    @ViewBuilder
+    private var recentStrip: some View {
+        if !recentItems.isEmpty && !editMode {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("最近播放")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.textSecondary)
+                    .padding(.horizontal, 22)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(recentItems) { item in
+                            Button {
+                                store.markPlayed(item)
+                                if item.url.lowercased().hasPrefix("rtmp") {
+                                    playingNative = item
+                                } else {
+                                    playingAV = item
+                                }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    ZStack {
+                                        RoundedRectangle(cornerRadius: 10)
+                                            .fill(Color.white.opacity(0.06))
+                                            .frame(width: 132, height: 74)
+                                        CoverImage(item: item)
+                                            .frame(width: 132, height: 74)
+                                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    }
+                                    Text(item.displayName)
+                                        .font(.caption2)
+                                        .foregroundStyle(Theme.textSecondary)
+                                        .lineLimit(1)
+                                        .frame(width: 132, alignment: .leading)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                Button(role: .destructive) {
+                                    store.remove(item)
+                                } label: { Label("移除", systemImage: "trash") }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 22)
+                }
             }
         }
     }
@@ -180,7 +264,7 @@ struct MediaView: View {
 
             HStack(spacing: 0) {
                 headerButton("plus", label: "添加") { showAdd = true }
-                headerButton("square.grid.2x2", label: "矩阵播放") { showMatrix = true }
+                headerButton("square.grid.2x2", label: "矩阵播放") { showNativeMatrix = true }
                 Menu {
                     Button {
                         withAnimation { showHidden.toggle() }
@@ -193,6 +277,16 @@ struct MediaView: View {
                     } label: {
                         Label(editMode ? "完成编辑" : "编辑",
                               systemImage: editMode ? "checkmark.circle.fill" : "checkmark.circle")
+                    }
+                    Button {
+                        showFilePicker = true
+                    } label: {
+                        Label("从文件导入", systemImage: "folder")
+                    }
+                    Button {
+                        showNativeMatrix = true
+                    } label: {
+                        Label("原生矩阵播放", systemImage: "square.grid.3x3")
                     }
                     Menu {
                         ForEach(SortMode.allCases, id: \.self) { m in
@@ -262,7 +356,20 @@ struct MediaView: View {
             }
             .opacity(item.isHidden ? 0.45 : 1)
             .onTapGesture {
-                if !editMode { playing = item }
+                if !editMode {
+                    playingNative = nil
+                    playingAV = nil
+                    store.markPlayed(item)
+                    let isRTMP = item.url.lowercased().hasPrefix("rtmp")
+                    StreamProbe.probe(item.url) { ok in
+                        if !ok { flash("地址暂时连不上，仍尝试播放") }
+                        if isRTMP {
+                            playingNative = item
+                        } else {
+                            playingAV = item
+                        }
+                    }
+                }
             }
             .contextMenu {
                 Button {
@@ -282,9 +389,16 @@ struct MediaView: View {
                     Label(item.isHidden ? "取消隐藏" : "隐藏", systemImage: "eye.slash")
                 }
                 Button {
-                    playingIJK = item
+                    playing = nil
+                    playingNative = item
                 } label: {
-                    Label("用 FFmpeg 内核播放", systemImage: "cpu")
+                    Label("用原生内核播放", systemImage: "bolt.horizontal")
+                }
+                Button {
+                    CoverStore.remove(for: item.url)
+                    withAnimation { store.coverTick += 1 }
+                } label: {
+                    Label("清除封面", systemImage: "photo.badge.minus")
                 }
                 Button(role: .destructive) {
                     withAnimation { store.remove(item) }

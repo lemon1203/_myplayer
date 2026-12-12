@@ -1,16 +1,14 @@
-platform :ios, '16.0'
+﻿platform :ios, '16.0'
 use_frameworks!
 
 install! 'cocoapods', :deterministic_uuids => false
 
 target 'MyPlayer' do
-  # 内核一：libVLC（默认）
-  pod 'MobileVLCKit', '~> 3.6'
-
-  # 内核二：FFmpeg（bilibili/ijkplayer 的预编译 framework）
-  # VLC 播不稳的 RTMP 直播源改由它播。
-  # 两者都是动态 framework，可共存，不会像静态库那样 duplicate symbol。
-  pod 'ijkplayer', '1.1.3'
+  # 已移除第三方播放库（MobileVLCKit / ijkplayer）。
+  # 播放全部使用系统框架：
+  #   RTMP/FLV 直播 → LivePlayer（RTMP 解析 + VideoToolbox + AVSampleBufferDisplayLayer）
+  #   HLS/点播/本地 → AVStreamView（AVPlayer）
+  # 保留这个 Podfile 与空 target，是为了继续生成 xcworkspace（CI 用 workspace 构建）。
 end
 
 post_install do |installer|

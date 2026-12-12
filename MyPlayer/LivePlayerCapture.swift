@@ -1,0 +1,215 @@
+import Foundation
+import AVKit
+import AVFoundation
+import CoreImage
+import UIKit
+import MediaPlayer
+
+/// 原生内核的截图 / 录制 / 画中画。
+/// 这些能力挂在 LivePlayer 上，不需要改播放本体。
+extension LivePlayer {
+
+    // MARK: 截图
+
+    /// 从最近一帧解码结果生成图片（原分辨率，不缩放）
+    func snapshotImage() -> UIImage? {
+        guard let pb = lastPixel else { return nil }
+        let ci = CIImage(cvPixelBuffer: pb)
+        let ctx = LiveCaptureSupport.context
+        guard let cg = ctx.createCGImage(ci, from: ci.extent) else { return nil }
+        return UIImage(cgImage: cg)
+    }
+
+    /// 截图并存进截图册；返回是否成功
+    @discardableResult
+    func captureSnapshot() -> Bool {
+        guard let img = snapshotImage() else { return false }
+        return CaptureStore.shared.addShot(img) != nil
+    }
+
+    // MARK: 录制
+
+    var isRecordingNow: Bool { recorder.isRecording }
+
+    /// 开始录制到指定路径；尺寸取当前画面尺寸
+    @discardableResult
+    func startRecording(to path: URL, bitrate: Int? = nil) -> Bool {
+        let stored = UserDefaults.standard.object(forKey: "recordBitrate") == nil
+            ? 4_000_000 : UserDefaults.standard.integer(forKey: "recordBitrate")
+        let bitrate = bitrate ?? stored
+        guard !recorder.isRecording else { return false }
+        var size = pictureSize
+        if size.width < 16 || size.height < 16 {
+            size = CGSize(width: 720, height: 1280)
+        }
+        recordURL = path
+        let ok = recorder.start(path: path, size: size,
+                                audioFormat: currentAudioFormat, bitrate: bitrate)
+        if ok { recordStartedAt = Date() }
+        return ok
+    }
+
+    /// 录到默认目录，返回生成的文件地址
+    @discardableResult
+    func startRecordingDefault() -> URL? {
+        // AVAssetWriter 只认 .mp4（VLC 那条路录的是 .ts）
+        let ms = Int(Date().timeIntervalSince1970 * 1000)
+        let rnd = Int.random(in: 1000...9999)
+        let path = CaptureStore.shared.recordsDir
+            .appendingPathComponent("rec_\(ms)_\(rnd).mp4")
+        return startRecording(to: path) ? path : nil
+    }
+
+    /// 画面填充方式：适应 / 填充 / 拉伸
+    func setFillMode(_ index: Int) {
+        guard let layer = displayView.layer as? AVSampleBufferDisplayLayer else { return }
+        switch index {
+        case 1: layer.videoGravity = .resizeAspectFill
+        case 2: layer.videoGravity = .resize
+        default: layer.videoGravity = .resizeAspect
+        }
+    }
+
+    /// 矩阵里非首格要静音
+    func setVolume(_ v: Float) {
+        // AVAudioPlayerNode 的音量
+        audioMixerVolume?(v)
+    }
+
+    func stopRecording() {
+        recorder.stop()
+    }
+
+    // MARK: 画中画
+
+    var pipSupported: Bool {
+        AVPictureInPictureController.isPictureInPictureSupported()
+    }
+
+    /// 建立画中画控制器（复用显示层，和 iPlayer 的
+    /// initWithSampleBufferDisplayLayer:playbackDelegate: 是同一套）
+    @discardableResult
+    func preparePictureInPicture() -> Bool {
+        guard pipSupported else { return false }
+        if pipController != nil { return true }
+        guard let layer = displayView.layer as? AVSampleBufferDisplayLayer else { return false }
+
+        let delegate = PiPDelegate(player: self)
+        let source = AVPictureInPictureController.ContentSource(
+            sampleBufferDisplayLayer: layer,
+            playbackDelegate: delegate)
+        let controller = AVPictureInPictureController(contentSource: source)
+        controller.delegate = delegate
+
+        pipController = controller
+        pipDelegate = delegate
+        return true
+    }
+
+    func startPictureInPicture() {
+        if pipController == nil { _ = preparePictureInPicture() }
+        guard let c = pipController else { return }
+        if !c.isPictureInPictureActive {
+            c.startPictureInPicture()
+        }
+    }
+
+    func stopPictureInPicture() {
+        pipController?.stopPictureInPicture()
+    }
+
+    // MARK: 锁屏信息与耳机按键
+
+    func enableNowPlaying(title: String) {
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = [
+            MPMediaItemPropertyTitle: title,
+            MPNowPlayingInfoPropertyIsLiveStream: true,
+            MPNowPlayingInfoPropertyPlaybackRate: 1.0
+        ]
+        let c = MPRemoteCommandCenter.shared()
+        c.playCommand.removeTarget(nil)
+        c.pauseCommand.removeTarget(nil)
+        c.togglePlayPauseCommand.removeTarget(nil)
+        _ = c.playCommand.addTarget { [weak self] _ in
+            self?.setVolume(1)
+            return .success
+        }
+        _ = c.pauseCommand.addTarget { [weak self] _ in
+            self?.setVolume(0)
+            return .success
+        }
+        _ = c.togglePlayPauseCommand.addTarget { [weak self] _ in
+            self?.setVolume(0)
+            return .success
+        }
+    }
+
+    func disableNowPlaying() {
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        let c = MPRemoteCommandCenter.shared()
+        c.playCommand.removeTarget(nil)
+        c.pauseCommand.removeTarget(nil)
+        c.togglePlayPauseCommand.removeTarget(nil)
+    }
+}
+
+enum LiveCaptureSupport {
+    /// CIContext 创建代价高，全局复用一个
+    static let context: CIContext = CIContext(options: [.useSoftwareRenderer: false])
+}
+
+/// 画中画代理：把播放器状态反馈给系统
+final class PiPDelegate: NSObject,
+                         AVPictureInPictureControllerDelegate,
+                         AVPictureInPictureSampleBufferPlaybackDelegate {
+
+    private weak var player: LivePlayer?
+
+    init(player: LivePlayer) {
+        self.player = player
+        super.init()
+    }
+
+    // MARK: AVPictureInPictureSampleBufferPlaybackDelegate
+
+    func pictureInPictureController(_ controller: AVPictureInPictureController,
+                                    setPlaying playing: Bool) {
+        // 直播没有"暂停"语义，这里只记录，画面继续走
+    }
+
+    func pictureInPictureControllerTimeRangeForPlayback(
+        _ controller: AVPictureInPictureController) -> CMTimeRange {
+        // 直播：无限区间
+        CMTimeRange(start: .zero, duration: .positiveInfinity)
+    }
+
+    func pictureInPictureControllerIsPlaybackPaused(
+        _ controller: AVPictureInPictureController) -> Bool {
+        false
+    }
+
+    func pictureInPictureController(_ controller: AVPictureInPictureController,
+                                    didTransitionToRenderSize newRenderSize: CMVideoDimensions) {
+    }
+
+    func pictureInPictureController(_ controller: AVPictureInPictureController,
+                                    skipByInterval skipInterval: CMTime,
+                                    completion completionHandler: @escaping () -> Void) {
+        // 直播不可跳过
+        completionHandler()
+    }
+
+    // MARK: AVPictureInPictureControllerDelegate
+
+    func pictureInPictureControllerDidStartPictureInPicture(
+        _ controller: AVPictureInPictureController) {
+    }
+
+    func pictureInPictureControllerDidStopPictureInPicture(
+        _ controller: AVPictureInPictureController) {
+    }
+
+    func pictureInPictureController(_ controller: AVPictureInPictureController,
+                                    failedToStartPictureInPictureWithError error: Error) {
+    }
+}
