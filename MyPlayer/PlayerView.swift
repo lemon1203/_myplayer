@@ -685,8 +685,15 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         isStalled = false
         stallRetries = 0
         stallHint = ""
+        // 注意：重连也用 start()，这里如果每次都 loadProfile，
+        // 会把刚升上去的档位读回 0，导致"升档→重连→复位→再升档"的死循环。
+        let isNewStream = (currentURL != urlString)
         currentURL = urlString
-        loadProfile(urlString)
+        if isNewStream {
+            loadProfile(urlString)
+            autoEscalations = 0
+            lastAutoAt = nil
+        }
         VLCMonitor.shared.log("开播 host=\(VLCMonitor.shared.masked(urlString)) 档位=\(profileLevel)")
         activateAudioSession()
         errorText = nil
@@ -799,6 +806,8 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     }
 
     private var restartPending = false
+    private var autoEscalations = 0
+    private var lastAutoAt: Date?
 
     func restart(urlString: String) {
         if restartPending { return }      // 防止连点叠加多次重连
@@ -1094,10 +1103,17 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         if hits > 0 { VLCMonitor.shared.log("迟到帧日志 \(hits) 条") }
         guard profileLevel == 0, !pausedByUser, let s = currentURL else { return }
         guard hits >= 3 else { return }
+        // 每次开播最多自动切一次；两次自动动作至少间隔 10 秒，避免连刷
+        guard autoEscalations < 1 else { return }
+        if let last = lastAutoAt, Date().timeIntervalSince(last) < 10 { return }
+        autoEscalations += 1
+        lastAutoAt = Date()
+
         profileLevel = 1        // 关时钟同步 + 不丢晚到帧
         isStalled = false
         lastTimeEvent = Date()
         stableSince = nil
+        VLCMonitor.shared.log("自动切档：迟到帧 \(hits) 条 → 档位 1")
         stallHint = "检测到画面帧持续晚于时钟，已切到档位 1 重连"
         restart(urlString: s)
     }
