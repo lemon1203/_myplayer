@@ -295,8 +295,11 @@ final class RTMPClient {
         header.append(csid)                                   // 基本头 fmt=0
         let ts = Data([0, 0, 0])                              // 时间戳 0
         header.append(ts)
-        var len = UInt32(payload.count).bigEndian
-        withUnsafeBytes(of: &len) { header.append(contentsOf: $0) }
+        // RTMP fmt=0 头的消息长度是 3 字节（大端），不是 4 字节
+        let n = UInt32(payload.count)
+        header.append(UInt8((n >> 16) & 0xFF))
+        header.append(UInt8((n >> 8) & 0xFF))
+        header.append(UInt8(n & 0xFF))
         header.append(type)
         var sid = streamId.littleEndian
         withUnsafeBytes(of: &sid) { header.append(contentsOf: $0) }
