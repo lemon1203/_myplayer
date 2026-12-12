@@ -39,14 +39,16 @@ enum Theme {
     static let textSecondary = Color(hex: 0x9E9EA6)
     /// 对 #0B0B0D：约 4.9:1 —— 仅用于装饰性文字（版本号、计数），不承载必须读到的信息
     static let textDecorative = Color(hex: 0x86868C)
+    /// 别名（旧代码沿用）
+    static let textTertiary = Color(hex: 0x86868C)
 
     // MARK: 强调
-    /// 主操作用系统 tint（跟随用户设置的系统强调色），不自造品牌色
-    static let accent = Color.accentColor
-    static let accentSoft = Color.accentColor.opacity(0.16)
+    /// 强调色由用户在设置里选（默认玫红），改 ThemeManager.accentHex 全局生效
+    static var accent: Color { ThemeManager.shared.accent }
+    static var accentSoft: Color { ThemeManager.shared.accentSoft }
 
     /// 唯一的"有彩色"：直播中状态。琥珀色，表达 ON AIR，只出现在一处
-    static let live = Color(hex: 0xE8A33D)
+    static let live = Color(hex: 0x34C759)
 
     // MARK: 图标（统一灰度，与相邻文字同重量）
     static let iconBg     = Color.white.opacity(0.07)

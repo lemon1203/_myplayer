@@ -1,248 +1,236 @@
 import SwiftUI
 
-struct ListView: View {
+/// 媒体库：大标题 + 网格卡片
+struct MediaView: View {
     @EnvironmentObject var store: StreamStore
 
     @State private var playing: StreamItem?
     @State private var showAdd = false
-    @State private var showSettings = false
-    @State private var addURL = ""
-    @State private var addName = ""
     @State private var toast: String?
+    @State private var gridColumns = 3
+    @State private var showMatrix = false
+
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 10), count: gridColumns)
+    }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                Theme.bgGradient.ignoresSafeArea()
-
-                if store.items.isEmpty {
-                    emptyState
-                } else {
-                    content
-                }
-
-                if let t = toast { toastView(t) }
-            }
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .principal) {
+        ZStack(alignment: .top) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
                     header
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button { showSettings = true } label: {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.title3.weight(.medium))
-                            .foregroundStyle(Theme.textSecondary)
+
+                    if store.items.isEmpty {
+                        emptyState
+                            .padding(.top, 90)
+                    } else {
+                        LazyVGrid(columns: columns, spacing: 10) {
+                            ForEach(store.items) { item in
+                                card(item)
+                                    .onTapGesture { playing = item }
+                                    .contextMenu {
+                                        Button {
+                                            if let link = URLImport.makeLink(for: item) {
+                                                UIPasteboard.general.string = link
+                                                flash("导入链接已复制")
+                                            }
+                                        } label: { Label("复制导入链接", systemImage: "doc.on.doc") }
+                                        Button {
+                                            UIPasteboard.general.string = item.url
+                                            flash("地址已复制")
+                                        } label: { Label("复制播放地址", systemImage: "link") }
+                                        Button(role: .destructive) {
+                                            withAnimation { store.remove(item) }
+                                        } label: { Label("删除", systemImage: "trash") }
+                                    }
+                            }
+                        }
+                        .padding(.horizontal, 20)
                     }
-                    .frame(width: 44, height: 44)
-                    .accessibilityLabel("设置")
                 }
+                .padding(.bottom, 110)
             }
-            .toolbarBackground(.hidden, for: .navigationBar)
-            .sheet(isPresented: $showAdd) { addSheet }
-            .sheet(isPresented: $showSettings) { SettingsView() }
-            .onReceive(store.$importMessage) { msg in
-                guard let msg, !msg.isEmpty else { return }
-                flash(msg)
-                store.importMessage = nil
-            }
-            .fullScreenCover(item: $playing) { item in
-                PlayerView(item: item).environmentObject(store)
+            .scrollIndicators(.hidden)
+
+            if let t = toast { toastView(t) }
+        }
+        .fullScreenCover(isPresented: $showMatrix) {
+            MatrixView().environmentObject(store)
+        }
+        .fullScreenCover(item: $playing) { item in
+            PlayerView(item: item).environmentObject(store)
+        }
+        .sheet(isPresented: $showAdd) {
+            AddStreamView { url, name, anchor, cover, platform, remark, key in
+                var it = StreamItem(url: url)
+                if !name.isEmpty { it.roomName = name }
+                if !anchor.isEmpty { it.anchorName = anchor }
+                if !cover.isEmpty { it.coverImage = cover }
+                if !platform.isEmpty { it.platform = platform }
+                if !remark.isEmpty { it.remark = remark }
+                if !key.isEmpty { it.aesKey = key }
+                let added = store.add(it)
+                flash(added ? "已添加" : "已存在，已更新")
             }
         }
-        .preferredColorScheme(.dark)
     }
 
-    // MARK: - 顶部
+    // MARK: - 头部
 
     private var header: some View {
-        VStack(spacing: 1) {
-            Text("播放列表")
-                .font(.headline)
+        HStack(alignment: .center) {
+            Text("媒体库")
+                .font(.largeTitle.weight(.bold))
                 .foregroundStyle(Theme.textPrimary)
-            if !store.items.isEmpty {
-                Text("\(store.items.count) 条")
-                    .font(.caption2)
-                    .foregroundStyle(Theme.textDecorative)
+
+            Spacer()
+
+            HStack(spacing: 0) {
+                headerButton("plus", label: "添加") { showAdd = true }
+                headerButton("square.grid.2x2", label: "矩阵播放") { showMatrix = true }
+                Menu {
+                    Button { } label: { Label("查看隐藏项", systemImage: "eye") }
+                    Button { } label: { Label("编辑", systemImage: "checkmark.circle") }
+                    Menu {
+                        Button("按添加时间") { }
+                        Button("按名称") { }
+                        Button("按最近播放") { }
+                    } label: { Label("排列方式", systemImage: "arrow.up.arrow.down") }
+                    Button { } label: { Label("分组显示", systemImage: "square.grid.2x2") }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                        .frame(width: 38, height: 38)
+                }
+                .accessibilityLabel("更多")
             }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 3)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.07), lineWidth: 0.5))
         }
+        .padding(.horizontal, 20)
+        .padding(.top, 10)
     }
 
-    // MARK: - 列表
-
-    private var content: some View {
-        List {
-            ForEach(store.items) { item in
-                PressableCard(radius: Theme.cardRadius) {
-                    playing = item
-                } content: {
-                    cardBody(item)
-                }
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-                .listRowInsets(EdgeInsets(top: Theme.cardGap / 2,
-                                          leading: Theme.hPad,
-                                          bottom: Theme.cardGap / 2,
-                                          trailing: Theme.hPad))
-                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                    Button(role: .destructive) {
-                        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
-                            store.remove(item)
-                        }
-                        flash("已删除")
-                    } label: { Label("删除", systemImage: "trash") }
-                }
-                .swipeActions(edge: .leading) {
-                    Button {
-                        if let link = URLImport.makeLink(for: item) {
-                            UIPasteboard.general.string = link
-                            flash("导入链接已复制")
-                        }
-                    } label: { Label("复制", systemImage: "doc.on.doc") }
-                    .tint(Theme.accent)
-                }
-                .contextMenu {
-                    Button {
-                        if let link = URLImport.makeLink(for: item) {
-                            UIPasteboard.general.string = link
-                            flash("导入链接已复制")
-                        }
-                    } label: { Label("复制导入链接", systemImage: "doc.on.doc") }
-                    Button(role: .destructive) {
-                        withAnimation { store.remove(item) }
-                    } label: { Label("删除", systemImage: "trash") }
-                }
-            }
-
-            // 底部添加按钮
-            Button { showAdd = true } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "plus")
-                        .font(.subheadline.weight(.semibold))
-                    Text("添加播放流")
-                        .font(.subheadline.weight(.medium))
-                }
+    private func headerButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(Theme.accent)
-                .frame(maxWidth: .infinity)
-                .frame(height: 48)
-                .background(Theme.accentSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-            .listRowInsets(EdgeInsets(top: 14, leading: Theme.hPad, bottom: 40, trailing: Theme.hPad))
+                .frame(width: 38, height: 38)
+                .contentShape(Rectangle())
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .background(Color.clear)
-        .refreshable { store.load(); flash("已刷新") }
+        .accessibilityLabel(label)
     }
 
-    private func cardBody(_ item: StreamItem) -> some View {
-        HStack(spacing: 13) {
-            cover(item)
+    // MARK: - 卡片
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text(item.displayName)
-                    .font(.headline)
-                    .foregroundStyle(Theme.textPrimary)
-                    .lineLimit(1)
+    private func card(_ item: StreamItem) -> some View {
+        ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.white.opacity(0.06))
 
-                Text(item.subtitle)
-                    .font(.footnote)
-                    .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1)
-
-                if hasTags(item) {
-                    HStack(spacing: 5) { tags(item) }
-                        .padding(.top, 1)
-                }
-            }
-
-            Spacer(minLength: 4)
-
-            Image(systemName: "chevron.right")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(Theme.textDecorative)
-        }
-        .padding(13)
-    }
-
-    private func cover(_ item: StreamItem) -> some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: Theme.innerRadius, style: .continuous)
-                .fill(Color.white.opacity(0.05))
             if let u = item.coverURL {
                 AsyncImage(url: u) { phase in
                     switch phase {
                     case .success(let img):
                         img.resizable().aspectRatio(contentMode: .fill)
                     case .failure:
-                        Image(systemName: "photo")
-                            .font(.title3)
-                            .foregroundStyle(Theme.textDecorative)
+                        placeholderArt(item)
                     default:
-                        ProgressView().scaleEffect(0.5).tint(Theme.textDecorative)
+                        placeholderArt(item)
                     }
                 }
             } else {
-                Image(systemName: "waveform")
-                    .font(.title3.weight(.light))
-                    .foregroundStyle(Theme.textDecorative)
+                placeholderArt(item)
+            }
+
+            // 底部渐变 + 名称
+            VStack {
+                Spacer()
+                LinearGradient(colors: [.clear, .black.opacity(0.72)],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: 46)
+                    .overlay(alignment: .bottomLeading) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            if let p = item.platform, !p.isEmpty {
+                                Text(p)
+                                    .font(.system(size: 9, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.7))
+                            }
+                            Text(item.displayName)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.bottom, 6)
+                    }
+            }
+
+            // 右上角在线点
+            if item.lastPlayedAt != nil {
+                Circle()
+                    .fill(Theme.live)
+                    .frame(width: 7, height: 7)
+                    .padding(7)
+                    .frame(maxWidth: .infinity, alignment: .topTrailing)
             }
         }
-        .frame(width: 88, height: 56)
-        .clipShape(RoundedRectangle(cornerRadius: Theme.innerRadius, style: .continuous))
+        .aspectRatio(0.82, contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: Theme.innerRadius, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.06), lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.07), lineWidth: 0.5)
         )
+        .contentShape(Rectangle())
     }
 
-    private func hasTags(_ item: StreamItem) -> Bool {
-        item.roomNumber != nil || (item.platform?.isEmpty == false) || (item.hot?.isEmpty == false)
-    }
-
-    @ViewBuilder
-    private func tags(_ item: StreamItem) -> some View {
-        if let r = item.roomNumber { chip("房间 \(r)", Theme.textDecorative) }
-        if let p = item.platform, !p.isEmpty { chip(p, Theme.accent) }
-        if let h = item.hot, !h.isEmpty { chip("热度 \(h)", Theme.textSecondary) }
-    }
-
-    private func chip(_ s: String, _ c: Color) -> some View {
-        Text(s)
-            .font(.caption2.weight(.medium))
-            .padding(.horizontal, 6).padding(.vertical, 2.5)
-            .background(c.opacity(0.13), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-            .foregroundStyle(c)
+    private func placeholderArt(_ item: StreamItem) -> some View {
+        ZStack {
+            LinearGradient(colors: [Color(hex: 0x24242A), Color(hex: 0x16161A)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+            Image(systemName: "play.rectangle")
+                .font(.system(size: 22, weight: .light))
+                .foregroundStyle(Color.white.opacity(0.22))
+        }
     }
 
     // MARK: - 空状态
 
     private var emptyState: some View {
-        VStack(spacing: 18) {
-            EmptyGlyph(symbol: "waveform")
+        VStack(spacing: 16) {
+            Image(systemName: "play.slash")
+                .font(.system(size: 52, weight: .ultraLight))
+                .foregroundStyle(Color.white.opacity(0.28))
+
             VStack(spacing: 7) {
-                Text("还没有播放流")
+                Text("媒体库空空如也")
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(Theme.textPrimary)
-                Text("支持 URL Scheme 自动导入\n也可以手动粘贴地址")
+                Text("点击下方按钮或右上角 + 添加新的播放流")
                     .font(.footnote)
                     .foregroundStyle(Theme.textSecondary)
                     .multilineTextAlignment(.center)
-                    .lineSpacing(2)
             }
+
             Button { showAdd = true } label: {
-                Text("添加播放流")
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 26).padding(.vertical, 12)
-                    .background(Theme.accent, in: Capsule())
-                    .foregroundStyle(.white)
+                HStack(spacing: 6) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text("添加数据")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .padding(.horizontal, 24).padding(.vertical, 13)
+                .background(Color.white.opacity(0.1), in: Capsule())
+                .foregroundStyle(Theme.textPrimary)
             }
-            .padding(.top, 4)
+            .padding(.top, 6)
         }
-        .padding(30)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 40)
     }
 
     // MARK: - 提示
@@ -250,108 +238,193 @@ struct ListView: View {
     private func toastView(_ t: String) -> some View {
         VStack {
             Spacer()
-            HStack(spacing: 8) {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(Theme.accent)
-                Text(t)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(Theme.textPrimary)
-            }
-            .padding(.horizontal, 16).padding(.vertical, 11)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(Theme.cardStroke, lineWidth: 0.5))
-            .padding(.bottom, 30)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
+            Text(t)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                .background(.ultraThinMaterial, in: Capsule())
+                .padding(.bottom, 96)
         }
+        .allowsHitTesting(false)
+        .transition(.opacity)
     }
 
     private func flash(_ s: String) {
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { toast = s }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.7) {
-            withAnimation(.easeIn(duration: 0.2)) { toast = nil }
+        withAnimation { toast = s }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+            withAnimation { toast = nil }
         }
     }
+}
 
-    // MARK: - 添加
+// MARK: - 添加地址
 
-    private var addSheet: some View {
-        NavigationStack {
-            ZStack {
-                Theme.bgGradient.ignoresSafeArea()
+struct AddStreamView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var name = ""
+    @State private var anchor = ""
+    @State private var cover = ""
+    @State private var platform = "MyPlayer"
+    @State private var url = ""
+    @State private var remark = ""
+    @State private var key = ""
+
+    let onSave: (String, String, String, String, String, String, String) -> Void
+
+    var body: some View {
+        ZStack {
+            Theme.bg.ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                // 顶部
+                HStack {
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Theme.accent)
+                            .frame(width: 40, height: 40)
+                            .background(.ultraThinMaterial, in: Circle())
+                    }
+                    .accessibilityLabel("关闭")
+
+                    Spacer()
+                    Text("添加地址")
+                        .font(.headline)
+                        .foregroundStyle(Theme.textPrimary)
+                    Spacer()
+
+                    Button { save() } label: {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(canSave ? .white : Color.white.opacity(0.3))
+                            .frame(width: 40, height: 40)
+                            .background(canSave ? Theme.accent : Color.white.opacity(0.08), in: Circle())
+                    }
+                    .disabled(!canSave)
+                    .accessibilityLabel("保存")
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+
                 ScrollView {
-                    VStack(spacing: 22) {
-                        VStack(alignment: .leading, spacing: 0) {
-                            GroupHeader(text: "播放地址")
-                            GlassCard(radius: Theme.cardRadius) {
-                                TextField("rtmp://  或  http://…flv  或  .m3u8",
-                                          text: $addURL, axis: .vertical)
+                    VStack(spacing: 16) {
+                        // 基本信息
+                        fieldGroup {
+                            formRow("名称", text: $name, placeholder: "输入房间或频道名称")
+                            rowDivider
+                            formRow("主播", text: $anchor, placeholder: "输入主播名称")
+                            rowDivider
+                            formRow("封面", text: $cover, placeholder: "输入视频封面链接")
+                            rowDivider
+                            formRow("平台", text: $platform, placeholder: "平台名称")
+                        }
+
+                        // 解析地址
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "link")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(Theme.textSecondary)
+                                Text("解析地址")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(Theme.textPrimary)
+                            }
+                            .padding(.horizontal, 16)
+
+                            ZStack(alignment: .topLeading) {
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(Color.white.opacity(0.06))
+                                if url.isEmpty {
+                                    Text("请输入流媒体 URL…\n支持 http(s)、rtmp、rtsp、m3u8")
+                                        .font(.system(.footnote, design: .monospaced))
+                                        .foregroundStyle(Theme.textDecorative)
+                                        .padding(.horizontal, 13)
+                                        .padding(.vertical, 13)
+                                        .allowsHitTesting(false)
+                                }
+                                TextEditor(text: $url)
+                                    .font(.system(.footnote, design: .monospaced))
+                                    .foregroundStyle(Theme.textPrimary)
+                                    .scrollContentBackground(.hidden)
+                                    .background(Color.clear)
+                                    .frame(minHeight: 96)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 7)
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
                                     .keyboardType(.URL)
-                                    .font(.system(.subheadline, design: .monospaced))
-                                    .foregroundStyle(Theme.textPrimary)
-                                    .padding(.horizontal, 15)
-                                    .padding(.vertical, 15)
-                                    .frame(minHeight: 52)
                             }
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.07), lineWidth: 0.5)
+                            )
+                            .padding(.horizontal, 16)
                         }
 
-                        VStack(alignment: .leading, spacing: 0) {
-                            GroupHeader(text: "名称（可选）")
-                            GlassCard(radius: Theme.cardRadius) {
-                                TextField("房间名 / 备注", text: $addName)
-                                    .font(Theme.rowTitle)
-                                    .foregroundStyle(Theme.textPrimary)
-                                    .padding(.horizontal, 15)
-                                    .padding(.vertical, 15)
-                                    .frame(minHeight: 52)
-                            }
+                        // 备注
+                        fieldGroup {
+                            formRow("备注", text: $remark, placeholder: "添加自定义备注信息")
+                            rowDivider
+                            formRow("Key", text: $key, placeholder: "解密密钥（若有）")
                         }
-
-                        Button {
-                            submitAdd()
-                        } label: {
-                            Text("添加")
-                                .font(.headline)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 15)
-                                .background(
-                                    canSubmit ? Theme.accent : Color.white.opacity(0.08),
-                                    in: RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                )
-                                .foregroundStyle(canSubmit ? Color(hex: 0x0A0A0F) : Theme.textDecorative)
-                        }
-                        .disabled(!canSubmit)
                     }
-                    .padding(.horizontal, Theme.hPad)
-                    .padding(.top, 10)
-                }
-            }
-            .navigationTitle("添加播放流")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { showAdd = false }
-                        .foregroundStyle(Theme.textSecondary)
+                    .padding(.top, 18)
+                    .padding(.bottom, 40)
                 }
             }
         }
         .preferredColorScheme(.dark)
     }
 
-    private var canSubmit: Bool {
-        !addURL.trimmingCharacters(in: .whitespaces).isEmpty
+    private var canSave: Bool {
+        !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private func submitAdd() {
-        let u = addURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func save() {
+        let u = url.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !u.isEmpty else { return }
-        var it = StreamItem(url: u)
-        let n = addName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !n.isEmpty { it.roomName = n }
-        let added = store.add(it)
-        flash(added ? "已添加" : "已存在，已更新")
-        addURL = ""; addName = ""
-        showAdd = false
+        onSave(u,
+               name.trimmingCharacters(in: .whitespaces),
+               anchor.trimmingCharacters(in: .whitespaces),
+               cover.trimmingCharacters(in: .whitespaces),
+               platform.trimmingCharacters(in: .whitespaces),
+               remark.trimmingCharacters(in: .whitespaces),
+               key.trimmingCharacters(in: .whitespaces))
+        dismiss()
+    }
+
+    private var rowDivider: some View {
+        Rectangle()
+            .fill(Color.white.opacity(0.06))
+            .frame(height: 0.5)
+            .padding(.leading, 76)
+    }
+
+    private func fieldGroup<C: View>(@ViewBuilder content: () -> C) -> some View {
+        VStack(spacing: 0) { content() }
+            .background(Color.white.opacity(0.06),
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.07), lineWidth: 0.5)
+            )
+            .padding(.horizontal, 16)
+    }
+
+    private func formRow(_ label: String, text: Binding<String>, placeholder: String) -> some View {
+        HStack(spacing: 12) {
+            Text(label)
+                .font(.subheadline)
+                .foregroundStyle(Theme.textPrimary)
+                .frame(width: 52, alignment: .leading)
+            TextField(placeholder, text: text)
+                .font(.subheadline)
+                .foregroundStyle(Theme.textPrimary)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+        }
+        .frame(minHeight: 48)
+        .padding(.horizontal, 14)
     }
 }

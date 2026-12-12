@@ -15,7 +15,7 @@ struct MyPlayerApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ListView()
+            RootView()
                 .environmentObject(store)
                 .onOpenURL { url in
                     handleIncoming(url)
