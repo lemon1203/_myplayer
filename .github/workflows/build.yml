@@ -7,7 +7,7 @@ on:
 jobs:
   build:
     runs-on: macos-26
-    timeout-minutes: 90
+    timeout-minutes: 120
 
     steps:
       - uses: actions/checkout@v4
@@ -23,9 +23,11 @@ jobs:
           path: |
             ~/Library/Caches/Homebrew
             ~/Library/Caches/CocoaPods
+            ~/.cocoapods
             Pods
-          key: ${{ runner.os }}-pods-${{ hashFiles('Podfile', 'Podfile.lock') }}
+          key: ${{ runner.os }}-pods-v2-${{ hashFiles('Podfile', 'Podfile.lock') }}
           restore-keys: |
+            ${{ runner.os }}-pods-v2-
             ${{ runner.os }}-pods-
 
       - name: Install XcodeGen and CocoaPods
@@ -38,15 +40,38 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      - name: Pod install
+      - name: Pod install (with retries)
         run: |
-          if [ -d "Pods" ] && [ -f "Podfile.lock" ]; then
-            echo "Pods restored from cache"
-            pod install
-          else
-            echo "No cache, full install"
-            pod install --repo-update
-          fi
+          set -o pipefail
+
+          # CI 拉 spec 索引时偶发 DNS 抖动（cdn.jsdelivr.net 解析失败），
+          # 这里重试 5 次；只有明确提示 spec 过期时才做 --repo-update。
+          for i in 1 2 3 4 5; do
+            echo "=== pod install 第 $i 次 ==="
+            if pod install 2>&1 | tee /tmp/pod.log; then
+              echo "pod install 成功"
+              exit 0
+            fi
+
+            if grep -qi "out-of-date source repos\|repo update" /tmp/pod.log; then
+              echo "spec 索引过期，执行 --repo-update"
+              if pod install --repo-update 2>&1 | tee /tmp/pod.log; then
+                exit 0
+              fi
+            fi
+
+            if grep -qi "resolve host name\|Could not resolve\|timeout\|timed out" /tmp/pod.log; then
+              echo "网络抖动，20 秒后重试"
+              sleep 20
+              continue
+            fi
+
+            echo "非网络错误，直接失败"
+            exit 1
+          done
+
+          echo "重试 5 次仍失败"
+          exit 1
 
       - name: Build
         run: |
