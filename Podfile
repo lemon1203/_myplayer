@@ -4,7 +4,10 @@ use_frameworks!
 install! 'cocoapods', :deterministic_uuids => false
 
 target 'MyPlayer' do
-  # 播放内核：VLCKit 内置 ffmpeg，支持 RTMP / RTSP / HTTP-FLV / HLS
+  # 播放内核：libVLC
+  # 注意：不要在这里再加 ffmpeg-kit —— MobileVLCKit 内部已静态链接一份 ffmpeg，
+  # 两份同时存在会在链接阶段报 duplicate symbol。
+  # 若要走 FFmpeg 自建管线，必须整体移除 MobileVLCKit，二选一。
   pod 'MobileVLCKit', '~> 3.6'
 end
 

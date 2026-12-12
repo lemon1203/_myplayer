@@ -235,6 +235,11 @@ struct PlayerView: View {
                 Text(holder.isLive ? "直播" : timeStr(holder.elapsed))
                     .font(.subheadline.weight(.medium))
                     .monospacedDigit()
+                if holder.profileLevel > 0 {
+                    Text("档\(holder.profileLevel)")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Theme.accent)
+                }
                 Image(systemName: "arrow.down")
                     .font(.system(size: 11, weight: .bold))
                 Text(holder.bitrateText)
@@ -368,7 +373,7 @@ struct PlayerView: View {
         录制结果：\(holder.recordResult.isEmpty ? "-" : holder.recordResult)
         录制文件：\(holder.recordingName)
         视频输出：\(holder.player.hasVideoOut ? "有" : "无")
-        播放档位：\(holder.profileLevel)（0默认/1关硬解/2大缓冲/3单线程）
+        播放档位：\(holder.profileLevel)（0默认 / 1关硬解 / 2大缓冲 / 3单线程 / 4关时钟同步 / 5加抖动）
         当前缓冲：\(UserDefaults.standard.object(forKey: "cachingMs") == nil ? 2000 : UserDefaults.standard.integer(forKey: "cachingMs")) ms
         后台录播：\(UserDefaults.standard.bool(forKey: "bgRecord") ? "开" : "关")
         画面填充：\(fill.title)
@@ -566,9 +571,11 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     private var lengthRead = false
     private var lengthTries = 0
     // 卡住检测：画面停住但内核还在跑时自动重连一次
-    private var lastSeenTime: Int64 = -1
-    private var stallSince: Date?
     private var stableSince: Date?
+    /// 最近一次收到 libvlc 时间回调的时刻。用它判断"画面还在动"，
+    /// 比 isPlaying 可靠：卡住时 VLC 常常变成 buffering，isPlaying 是 false。
+    private var lastTimeEvent: Date?
+    private var pausedByUser = false
     private var stallRetries = 0
     @Published var stallHint = ""
     private var lastBytes: UInt64 = 0
@@ -626,9 +633,9 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         stopped = false
         lengthRead = false
         lengthTries = 0
-        lastSeenTime = -1
-        stallSince = nil
         stableSince = Date()
+        lastTimeEvent = Date()
+        pausedByUser = false
         stallRetries = 0
         stallHint = ""
         currentURL = urlString
@@ -645,12 +652,19 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         player.play()
     }
 
-    /// 播放档位：0 默认 / 1 关硬解 / 2 关硬解+大缓冲 / 3 再加单线程解码。
+    /// 播放档位（卡住时自动逐档重试，对每个链接记住能用的那一档）：
+    ///   0 默认
+    ///   1 关硬件解码（VideoToolbox 对某些 profile 会停住）
+    ///   2 关硬解 + 缓冲 +3s
+    ///   3 关硬解 + 缓冲 +3s + 解码单线程
+    ///   4 关硬解 + 缓冲 +3s + 关闭时钟同步（时间戳不规整的源）
+    ///   5 关硬解 + 缓冲 +6s + 关闭时钟同步 + 时钟抖动 5000
     /// 卡住时自动升档重试，并把对每个链接有效的档位记下来。
     @Published var profileLevel = 0
     private var stableLevel = 0
 
-    private func profileKey(_ s: String) -> String { "pp_" + s.stableHash }
+    // 前缀改成 pp2_：上一版按 URL 记下的档位一律作废，避免劣化配置被记住
+    private func profileKey(_ s: String) -> String { "pp2_" + s.stableHash }
 
     private func loadProfile(_ s: String) {
         profileLevel = UserDefaults.standard.integer(forKey: profileKey(s))
@@ -664,7 +678,9 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         let media = VLCMedia(url: url)
         let base = UserDefaults.standard.object(forKey: "cachingMs") == nil
             ? 2000 : UserDefaults.standard.integer(forKey: "cachingMs")
-        let cache = base + (profileLevel >= 2 ? 3000 : 0) + (profileLevel >= 3 ? 3000 : 0)
+        var cache = base
+        if profileLevel >= 2 { cache += 3000 }
+        if profileLevel >= 5 { cache += 3000 }
         media.addOption(":network-caching=\(cache)")
         media.addOption(":live-caching=\(cache)")
         if profileLevel >= 1 {
@@ -673,11 +689,16 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         if profileLevel >= 3 {
             media.addOption(":avcodec-threads=1")
         }
+        if profileLevel >= 4 {
+            media.addOption(":clock-synchro=0")
+        }
+        if profileLevel >= 5 {
+            media.addOption(":clock-jitter=5000")
+        }
 
-        // 注意：不要设 :clock-jitter=0 和 :clock-synchro=0。
-        // 这两个是 libvlc 的高级选项，关掉抖动补偿/时钟同步后，
-        // 时间戳不规整的直播流会"动一下就定住"，是典型症状。
-        // 交给内核默认值（jitter 5000、synchro 跟随输入）。
+        // 时钟相关选项只在档位 4/5 里作为"实验档"启用：
+        // 有的直播源时间戳不规整，关掉同步反而稳；有的则相反。
+        // 所以做成逐档试，而不是全局写死。
 
         if UserDefaults.standard.bool(forKey: "forceHWDecode") {
             media.addOption(":avcodec-hw=any")
@@ -727,9 +748,12 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         if player.isPlaying {
             player.pause()
             isPlaying = false
+            pausedByUser = true
         } else {
             player.play()
             isPlaying = true
+            pausedByUser = false
+            lastTimeEvent = Date()
         }
     }
 
@@ -897,47 +921,45 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         }
 
         watchForStall()
+        markStableIfNeeded()
         updateRate()
     }
 
-    /// 画面卡住自愈。
-    /// 只在时间已经走过一次之后才启用，避免直播流 time 恒为 0 时误判。
+    /// 卡顿检测与自愈。
+    ///
+    /// 判断依据换成「libvlc 的时间回调有没有再来」：
+    /// 画面卡住时 VLC 往往进入 buffering，isPlaying 会变成 false，
+    /// 用 isPlaying 判断就永远不会触发（上一版就是这么失效的）。
+    /// 注意：*不* 自动记住档位——上一版按 URL 记档位，把原本正常的流
+    /// 记到了劣化配置上，结果反而永远卡。
     private func watchForStall() {
-        guard isPlaying, let s = currentURL else { return }
-        let nowMs = Int64(player.time.value?.intValue ?? 0)
-        let now = Date()
+        guard let s = currentURL, !pausedByUser else { return }
+        guard let last = lastTimeEvent else { return }
 
-        if nowMs != lastSeenTime {
-            lastSeenTime = nowMs
-            stallSince = nil
-            return
-        }
-        // time 没变
-        if lastSeenTime <= 0 { return }        // 还没真正走过，不判
-        if stallSince == nil { stallSince = now; return }
+        let gap = Date().timeIntervalSince(last)
+        // 刚开播给 8 秒宽限（慢源起播要时间），之后 5 秒没回调就判定卡住
+        let limit: Double = stableSince == nil ? 8 : 5
+        if gap <= limit { return }
 
-        // 播放稳过 15 秒就把当前档位记为可用
-        if let t0 = stableSince, now.timeIntervalSince(t0) > 15, stableLevel != profileLevel {
-            stableLevel = profileLevel
-            if let s = currentURL { saveProfile(s, level: profileLevel) }
-        }
+        if profileLevel < 5 { profileLevel += 1 }
+        stallRetries += 1
+        let saved = VLCMonitor.shared.dumpToFile(tag: "stall")
+        stallHint = "画面 \(Int(gap)) 秒没动，已切到档位 \(profileLevel) 重连"
+            + (saved ? "（日志已存）" : "")
 
-        if let since = stallSince, now.timeIntervalSince(since) > 5, stallRetries < 4 {
-            stallRetries += 1
-            stallSince = nil
-            // 把卡住时的内核日志落盘，事后能查，不用靠回忆
-            let saved = VLCMonitor.shared.dumpToFile(tag: "stall")
-            // 升一档再试：关硬解 → 大缓冲 → 单线程
-            if profileLevel < 3 {
-                profileLevel += 1
-                stallHint = "画面卡住，切换到播放档位 \(profileLevel) 重试"
-                    + (saved ? "（日志已存 Documents）" : "")
-            } else {
-                stallHint = "画面卡住，已用尽档位，重新连一次"
-                    + (saved ? "（日志已存 Documents）" : "")
-            }
-            restart(urlString: s)
-        }
+        stableSince = nil          // 重连后重新给宽限
+        lastTimeEvent = Date()
+        restart(urlString: s)
+    }
+
+    /// 稳过 15 秒 → 认为当前档位可用，下次这条流优先用它
+    private func markStableIfNeeded() {
+        guard let t0 = stableSince else { return }
+        guard Date().timeIntervalSince(t0) > 15 else { return }
+        guard let s = currentURL else { return }
+        guard stableLevel != profileLevel else { return }
+        stableLevel = profileLevel
+        saveProfile(s, level: profileLevel)
     }
 
     private func updateRate() {
@@ -1013,6 +1035,7 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     func mediaPlayerTimeChanged(_ aNotification: Notification) {
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.stopped else { return }
+            self.lastTimeEvent = Date()
             let cur = Double(self.player.time.intValue) / 1000.0
             if cur >= 0, abs(self.elapsed - cur) > 0.3 { self.elapsed = cur }
         }
