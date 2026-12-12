@@ -9,13 +9,11 @@ import Darwin
 /// VLCPlaybackService.m 的 applyAspectRatio 实现。
 enum FillMode: String, CaseIterable {
     case fit          // 默认：完整显示，留黑边
-    case fillScreen   // 填充屏幕：裁切边缘
     case r4x3, r5x4, r16x9, r16x10, r221x100, r235x100, r239x100
 
     var title: String {
         switch self {
         case .fit: return "默认"
-        case .fillScreen: return "填充屏幕"
         case .r4x3: return "4:3"
         case .r5x4: return "5:4"
         case .r16x9: return "16:9"
@@ -29,7 +27,7 @@ enum FillMode: String, CaseIterable {
     /// 传给 videoAspectRatio 的字符串（默认/填充屏幕传 nil）
     var aspectValue: String? {
         switch self {
-        case .fit, .fillScreen: return nil
+        case .fit: return nil
         case .r4x3: return "4:3"
         case .r5x4: return "5:4"
         case .r16x9: return "16:9"
@@ -81,15 +79,15 @@ final class VLCHostViewController: UIViewController {
     }
 }
 
-/// 渲染目标交给 MPPiPDrawable（ObJC），它同时实现 VLCDrawable 与画中画协议，
-/// 这是 VLCKit 官方示例 Examples/iOS/VLCPictureInPicture 的做法。
+/// MobileVLCKit 3.7.5 没有 VLCDrawable / PiP 协议，
+/// 所以渲染目标仍然是普通 UIView（player.drawable = view）。
 struct VLCPlayerSurface: UIViewControllerRepresentable {
-    let holder: PlayerHolder
+    let player: VLCMediaPlayer
 
     func makeUIViewController(context: Context) -> VLCHostViewController {
         let vc = VLCHostViewController()
-        vc.onReady = { [weak holder] view in
-            holder?.attachDrawable(to: view)
+        vc.onReady = { [weak player] view in
+            player?.drawable = view
         }
         return vc
     }
@@ -121,7 +119,7 @@ struct PlayerView: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            VLCPlayerSurface(holder: holder)
+            VLCPlayerSurface(player: holder.player)
                 .ignoresSafeArea()
 
             if holder.buffering && holder.errorText == nil {
@@ -318,11 +316,7 @@ struct PlayerView: View {
                 barButton(holder.isPlaying ? "pause.fill" : "play.fill",
                           label: holder.isPlaying ? "暂停" : "播放") { holder.togglePlay() }
                 barButton("pip", label: "画中画") {
-                    if holder.startPiP() {
-                        flash("已进入画中画")
-                    } else {
-                        flash(holder.pipReady ? "当前流不支持画中画" : "画中画尚未就绪")
-                    }
+                    flash("当前内核版本不支持画中画")
                 }
                 barButton("arrow.up.left.and.arrow.down.right", label: "全屏") { toggleFullscreen() }
             }
@@ -528,7 +522,6 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     @Published var recordResult = ""
 
     private var pollTimer: Timer?
-    private var pipDrawable: MPPiPDrawable?
     private var backgroundPlayer: VLCMediaPlayer?
     private var currentURL: String?
     private var recordURL: URL?
@@ -563,38 +556,10 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
 
     // MARK: - 播放
 
-    /// 把渲染目标交给 PiP drawable（只做一次）
-    func attachDrawable(to container: UIView) {
-        guard pipDrawable == nil else { return }
-        let d = MPPiPDrawable(container: container, player: player)
-        player.drawable = d
-        pipDrawable = d
-    }
-
-    /// 进入画中画；返回 NO 表示系统还没准备好
-    func startPiP() -> Bool {
-        guard let d = pipDrawable else { return false }
-        return d.startPictureInPicture()
-    }
-
-    func stopPiP() {
-        pipDrawable?.stopPictureInPicture()
-    }
-
-    var pipReady: Bool { pipDrawable?.isReady() ?? false }
-
-    /// 画面填充：完全照 VLCKit 官方做法
-    /// 默认 = videoFitMode. Smaller + aspectRatio nil
-    /// 填充屏幕 = videoFitMode. Larger + aspectRatio nil
-    /// 指定比例 = videoFitMode. Smaller + aspectRatio "16:9" 之类
+    /// 设画面比例。MobileVLCKit 3.7.5 只有 videoAspectRatio（char *），
+    /// 没有 videoFitMode，所以「拉伸铺满」这类做不到，只提供比例选择。
     func applyFill(_ mode: FillMode) {
-        if mode == .fillScreen {
-            player.videoAspectRatio = nil
-            player.videoFitMode = .larger
-        } else {
-            player.videoFitMode = .smaller
-            player.videoAspectRatio = mode.aspectValue
-        }
+        VLCSetAspectRatio(player, mode.aspectValue)
     }
 
     func start(urlString: String) {
@@ -687,8 +652,9 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
 
     func seek(by seconds: Double) {
         guard !isLive else { return }
-        // 官方 API：libvlc_media_player_jump 的相对跳转，内部处理边界
-        _ = player.jump(withOffset: Int32(seconds * 1000), completion: nil)
+        // 3.7.5 没有 jumpWithOffset:，只能按绝对时间设置
+        let ms = Double(player.time.intValue)
+        player.time = VLCTime(int: Int32(max(0, ms + seconds * 1000)))
     }
 
     func seek(toFraction f: Float) {
@@ -716,7 +682,7 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         guard isRecording else { return }
         isRecording = false
         player.stopRecording()          // libvlc_media_player_record(player, NO, nil)
-        // 真实文件路径由 delegate mediaPlayer:recordingStoppedAtURL: 回调给出
+        // 真实文件路径由 delegate mediaPlayer:recordingStoppedAtPath: 回调给出
         recordURL = nil
         recordingName = "-"
     }
@@ -735,10 +701,6 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
             startBackgroundKeepAlive()
         }
 
-        // 后台自动画中画
-        if UserDefaults.standard.bool(forKey: "autoPipBg"), player.isPlaying {
-            _ = startPiP()
-        }
     }
 
     @objc private func onForeground() {
@@ -861,31 +823,25 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
 
     // 用显式 ObjC selector，避免 Swift 自动改名导致回调收不到
     /// VLCKit 在快照真正写好后会回调这里（VLCMediaPlayer.h 的 mediaPlayerSnapshot:）
-    @objc(mediaPlayerSnapshot:)
-    func onSnapshot(_ aNotification: Notification) {
+    func mediaPlayerSnapshot(_ aNotification: Notification) {
         DispatchQueue.main.async {
             CaptureStore.shared.reload()
         }
     }
 
-    @objc(mediaPlayerStartedRecording:)
-    func onStartedRecording(_ player: VLCMediaPlayer) {
+    func mediaPlayerStartedRecording(_ player: VLCMediaPlayer) {
         DispatchQueue.main.async {
             self.isRecording = true
         }
     }
 
-    @objc(mediaPlayer:recordingStoppedAtURL:)
-    func onRecordingStopped(_ player: VLCMediaPlayer, url: URL?) {
+    /// 3.7.5 的回调名是 recordingStoppedAtPath:（VLCMediaPlayer.h:180）
+    func mediaPlayer(_ player: VLCMediaPlayer, recordingStoppedAtPath path: String) {
         DispatchQueue.main.async {
             self.isRecording = false
             CaptureStore.shared.reload()
-            guard let f = url else {
-                self.recordResult = "录制失败：未生成文件"
-                return
-            }
-            let size = (try? FileManager.default.attributesOfItem(atPath: f.path)[.size] as? Int) ?? 0
-            let bytes = size ?? 0
+            let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0
+            let bytes = size
             self.recordResult = bytes > 1024
                 ? String(format: "已保存 %.1f MB", Double(bytes) / 1048576.0)
                 : "录制失败：没有写入数据"

@@ -134,7 +134,7 @@ struct MatrixView: View {
                 .fill(Color.white.opacity(0.045))
 
             if let slot = board.slot(idx), let item = slot.item {
-                VLCPlayerSurface(holder: slot.holder)
+                VLCPlayerSurface(player: slot.holder.player)
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .onTapGesture { pickIndex = idx; showPicker = true }
 

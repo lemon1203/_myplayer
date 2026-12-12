@@ -10,7 +10,6 @@ struct SettingsView: View {
     @AppStorage("forceHWDecode")  private var forceHWDecode: Bool = false
     @AppStorage("autoRotate")     private var autoRotate: Bool = true
     @AppStorage("bgRecord")       private var bgRecord: Bool = false
-    @AppStorage("autoPipBg")      private var autoPipBg: Bool = false
 
     @State private var showAppearance = false
     @State private var showMatrix = false
@@ -118,14 +117,6 @@ struct SettingsView: View {
                         }
                         RowDivider()
 
-                        SettingRow(symbol: "pip",
-                                   title: "后台自动画中画",
-                                   subtitle: autoPipBg ? "切到后台时自动进入画中画" : "关闭") {
-                            Toggle("", isOn: $autoPipBg)
-                                .labelsHidden()
-                                .tint(tm.accent)
-                                .accessibilityLabel("后台自动画中画")
-                        }
                         RowDivider()
 
                         Button { showMatrix = true } label: {

@@ -1,11 +1,10 @@
 import UIKit
 import MobileVLCKit
 
-/// 封面缩略图。用 VLCKit 官方的 VLCMediaThumbnailer
-/// （Headers/Public/Tools/VLCMediaThumbnailer.h，示例 Examples/iOS/VLCThumbnailer）。
+/// 封面缩略图，使用 VLCKit 官方的 VLCMediaThumbnailer
+/// （Headers/Public/VLCMediaThumbnailer.h，示例 Examples/iOS/VLCThumbnailer）。
 ///
-/// 它自己会打开并解析媒体去取一帧，不需要播放器、不需要 drawable、
-/// 也不需要我原来那套"隐藏窗口 + saveVideoSnapshot"的做法。
+/// 它自己会打开并解析媒体取一帧，不需要播放器、不需要 drawable。
 final class ThumbnailProvider: NSObject, VLCMediaThumbnailerDelegate {
     static let shared = ThumbnailProvider()
 
@@ -49,12 +48,14 @@ final class ThumbnailProvider: NSObject, VLCMediaThumbnailerDelegate {
         currentURL = url
 
         let media = VLCMedia(url: u)
-        let thumbnailer = VLCMediaThumbnailer(media: media, delegate: self)
+        // 3.7.5 只有一个带 library 参数的构造器
+        let thumbnailer = VLCMediaThumbnailer(media: media,
+                                              delegate: self,
+                                              andVLCLibrary: nil)
         thumbnailer.thumbnailWidth = 640
         thumbnailer.thumbnailHeight = 360
-        thumbnailer.cropsToFit = true
-        thumbnailer.preciseSeek = false
-        thumbnailer.hardwareDecodingEnabled = false
+        // cropsToFit / preciseSeek / hardwareDecodingEnabled 只有 VLCKit master 有，
+        // MobileVLCKit 3.7.5 没有这三个属性，不能写
 
         current = thumbnailer
         thumbnailer.fetchThumbnail()
@@ -69,7 +70,7 @@ final class ThumbnailProvider: NSObject, VLCMediaThumbnailerDelegate {
     // MARK: - 完成
 
     private func next() {
-        current?.cancel()
+        // 3.7.5 的 VLCMediaThumbnailer 没有 cancel()，直接放掉引用即可
         current = nil
         currentURL = ""
         onFinished?()
@@ -79,10 +80,10 @@ final class ThumbnailProvider: NSObject, VLCMediaThumbnailerDelegate {
     }
 
     // MARK: - VLCMediaThumbnailerDelegate
-    // 显式写 selector，避免 Swift 自动改名后收不到回调
+    // 方法名必须和协议要求一致，不能用 @objc 改名，否则会报
+    // "conflicts with optional requirement method"
 
-    @objc(mediaThumbnailer:didFinishThumbnail:)
-    func mediaThumbnailer(_ thumbnailer: VLCMediaThumbnailer,
+    func mediaThumbnailer(_ mediaThumbnailer: VLCMediaThumbnailer,
                           didFinishThumbnail thumbnail: CGImage) {
         let target = coverURL(for: currentURL)
         try? FileManager.default.createDirectory(at: target.deletingLastPathComponent(),
@@ -94,8 +95,7 @@ final class ThumbnailProvider: NSObject, VLCMediaThumbnailerDelegate {
         next()
     }
 
-    @objc(mediaThumbnailerDidTimeOut:)
-    func mediaThumbnailerDidTimeOut(_ thumbnailer: VLCMediaThumbnailer) {
+    func mediaThumbnailerDidTimeOut(_ mediaThumbnailer: VLCMediaThumbnailer) {
         next()
     }
 }

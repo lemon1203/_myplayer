@@ -1,5 +1,4 @@
 //
-// 桥接头：让 Swift 能调用这里的 ObjC 代码
+// 桥接头：让 Swift 调用 SafeVLC.m 里的 ObjC 函数
 //
 #import "SafeVLC.h"
-#import "PiPDrawable.h"
