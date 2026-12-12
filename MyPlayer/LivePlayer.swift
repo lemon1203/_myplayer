@@ -8,7 +8,7 @@ import QuartzCore
 import AudioToolbox
 
 /// 原生内核播放器（iPlayer 的 PXFPManager 那一路）：
-///   RTMP/FLV 拉流 → H.264 解析 → VideoToolbox 解码 → AVSampleBufferDisplayLayer
+///   RTMP 拉流 → H.264 解析 → VideoToolbox 解码 → AVSampleBufferDisplayLayer
 ///   每帧呈现时间戳取 CACurrentMediaTime（反编译 FUN_10000ac1c 的结论），
 ///   duration / DTS 填 invalid —— 这样系统不会把帧判成"迟到"而丢弃。
 final class LivePlayer: NSObject {
@@ -91,17 +91,6 @@ final class LivePlayer: NSObject {
     private var playStartedAt: Date?
     /// 是否已试过"token 挂 app 上"这种连法
     private var triedQueryApp = false
-    /// FLV 拉流客户端（优先）
-    private var flvClient: FLVClient?
-    /// FLV 失败后是否已回退到 RTMP
-    private var rtmpFallbackUsed = false
-    /// 传输优先级：true = 先试 HTTP-FLV（同源同 token，失败自动回退 RTMP）
-    ///             false = 直接走 RTMP
-    /// 只读 UserDefaults，键名 preferFLV；没有 UI，改一处默认值即可切换
-    private var preferFLV: Bool {
-        UserDefaults.standard.object(forKey: "preferFLV") == nil
-            ? true : UserDefaults.standard.bool(forKey: "preferFLV")
-    }
     /// 是否允许抓封面（由界面按"自动更新封面 / 是否已有自定义封面"设置）
     var allowCoverCapture = true
 
@@ -118,9 +107,6 @@ final class LivePlayer: NSObject {
         client?.onEvent = nil
         client?.stop()
         client = nil
-        flvClient?.onEvent = nil
-        flvClient?.stop()
-        flvClient = nil
         if let c = converter { AudioConverterDispose(c) }
         converter = nil
 
@@ -184,17 +170,6 @@ final class LivePlayer: NSObject {
 
         startWatchdog()
 
-        // 优先走 HTTP-FLV：同一家源站 /live/<id>.flv 可直接拉，
-        // 没有握手/分块/确认，稳定性远高于手写 RTMP
-        if preferFLV, !rtmpFallbackUsed, let flvURL = Self.flvURL(from: url) {
-            let f = FLVClient(url: flvURL)
-            f.onEvent = { [weak self] e in self?.handle(e) }
-            flvClient = f
-            AppLog.shared.log("优先走 HTTP-FLV：\(flvURL.absoluteString)")
-            f.start()
-            return
-        }
-
         // 同一个地址只保留一条连接：先让同址的旧实例退场，
         // 否则两条连接抢同一 token，服务端会关掉其中一条
         LivePlayer.preemptOtherPlayer(urlString: url.absoluteString, keep: self)
@@ -231,9 +206,6 @@ final class LivePlayer: NSObject {
         client?.onEvent = nil
         client?.stop()
         client = nil
-        flvClient?.onEvent = nil
-        flvClient?.stop()
-        flvClient = nil
         if recorder.isRecording { recorder.stop() }
         recordStartedAt = nil
         pipController?.stopPictureInPicture()
@@ -285,8 +257,7 @@ final class LivePlayer: NSObject {
         case .video(let bytes, _):
             bytesReceived += bytes.count
             lastVideoAt = Date()
-            // FLV 通道不发 onStatus，靠第一帧把状态推进到 playing，
-            // 否则界面一直转圈、切系统解码的计时也起不来
+            // onStatus 没来时靠第一帧推进到 playing，避免界面一直转圈
             if state != .playing {
                 if playStartedAt == nil { playStartedAt = Date() }
                 setState(.playing, nil)
@@ -298,13 +269,6 @@ final class LivePlayer: NSObject {
             ingestAudio(bytes)
 
         case .failed(let msg):
-            // FLV 不通就回退 RTMP（只回退一次）
-            if flvClient != nil, !rtmpFallbackUsed, let u = URL(string: currentURL ?? "") {
-                rtmpFallbackUsed = true
-                AppLog.shared.log("FLV 不可用（\(msg)），回退 RTMP")
-                start(url: u)
-                return
-            }
             running = false
             setState(.failed, msg)
             AppLog.shared.post("播放失败：\(msg)")
@@ -339,21 +303,6 @@ final class LivePlayer: NSObject {
     }
 
     // MARK: 看门狗（断流 / 卡顿 / 分段录制 / 静音保活）
-
-    /// rtmp://host/live/<id>?q  →  http://host/live/<id>.flv?q
-    static func flvURL(from u: URL) -> URL? {
-        let scheme = (u.scheme ?? "").lowercased()
-        if scheme == "http" || scheme == "https" {
-            return u.path.lowercased().hasSuffix(".flv") ? u : nil
-        }
-        guard scheme.hasPrefix("rtmp") else { return nil }
-        var comps = URLComponents(url: u, resolvingAgainstBaseURL: false)
-        comps?.scheme = "http"
-        var path = comps?.path ?? ""
-        if !path.lowercased().hasSuffix(".flv") { path += ".flv" }
-        comps?.path = path
-        return comps?.url
-    }
 
     private func startWatchdog() {
         watchdog?.cancel()
@@ -633,6 +582,8 @@ final class LivePlayer: NSObject {
     private func makeBlockBuffer(_ avcc: Data) -> CMBlockBuffer? {
         var bb: CMBlockBuffer?
         let n = avcc.count
+        // dataLength 必须是本帧实际长度；之前传 0，CreateWithMemoryBlock 直接失败，
+        // VT 一帧都没收到 —— 这就是一切正常却不出画面的根因
         let st = CMBlockBufferCreateWithMemoryBlock(
             allocator: kCFAllocatorDefault,
             memoryBlock: nil,
@@ -640,25 +591,20 @@ final class LivePlayer: NSObject {
             blockAllocator: kCFAllocatorDefault,
             customBlockSource: nil,
             offsetToData: 0,
-            dataLength: 0,
-            flags: 0,
+            dataLength: n,
+            flags: kCMBlockBufferAssureMemoryNowFlag,
             blockBufferOut: &bb)
-        guard st == kCMBlockBufferNoErr, let buffer = bb else { return nil }
-
-        // 必须先分配块内存，ReplaceDataBytes 才能写入（顺序反了会一律失败）
-        let stA = CMBlockBufferAssureBlockMemory(buffer)
-        guard stA == kCMBlockBufferNoErr else {
-            if decodeErrors < 3 { decodeErrors += 1; AppLog.shared.log("块内存分配失败 st=\(stA)") }
+        guard st == kCMBlockBufferNoErr, let buffer = bb else {
+            AppLog.shared.log("块缓冲创建失败 st=\(st) 长度=\(n)")
             return nil
         }
-
         let st2 = avcc.withUnsafeBytes { raw -> OSStatus in
             guard let base = raw.baseAddress else { return -1 }
             return CMBlockBufferReplaceDataBytes(
                 with: base, blockBuffer: buffer, offsetIntoDestination: 0, dataLength: n)
         }
         guard st2 == kCMBlockBufferNoErr else {
-            if decodeErrors < 3 { decodeErrors += 1; AppLog.shared.log("块数据写入失败 st=\(st2)") }
+            AppLog.shared.log("块数据写入失败 st=\(st2) 长度=\(n)")
             return nil
         }
         return buffer

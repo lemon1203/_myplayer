@@ -282,6 +282,19 @@ final class RTMPClient {
         send(type: 0x14, streamId: 0, payload: body)
     }
 
+    /// 用户控制消息 Event 3：设置播放缓冲（很多 CDN 等这个才推流）
+    private func sendSetBufferLength(_ ms: UInt32) {
+        var d = Data()
+        var ev = UInt16(3).bigEndian
+        withUnsafeBytes(of: &ev) { d.append(contentsOf: ) }
+        var sid = streamId.bigEndian
+        withUnsafeBytes(of: &sid) { d.append(contentsOf: ) }
+        var len = ms.bigEndian
+        withUnsafeBytes(of: &len) { d.append(contentsOf: ) }
+        sendRaw(type: 0x04, streamId: 0, payload: d)
+        AppLog.shared.log("已发送 SetBufferLength \(ms)ms streamId=\(streamId)")
+    }
+
     private func sendPlay() {
         var body = Data()
         body.append(AMF0.string("play"))
