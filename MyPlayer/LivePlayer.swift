@@ -85,6 +85,17 @@ final class LivePlayer: NSObject {
     private var presentedCount = 0
     /// 是否已试过"token 挂 app 上"这种连法
     private var triedQueryApp = false
+    /// FLV 拉流客户端（优先）
+    private var flvClient: FLVClient?
+    /// FLV 失败后是否已回退到 RTMP
+    private var rtmpFallbackUsed = false
+    /// 传输优先级：true = 先试 HTTP-FLV（同源同 token，失败自动回退 RTMP）
+    ///             false = 直接走 RTMP
+    /// 只读 UserDefaults，键名 preferFLV；没有 UI，改一处默认值即可切换
+    private var preferFLV: Bool {
+        UserDefaults.standard.object(forKey: "preferFLV") == nil
+            ? false : UserDefaults.standard.bool(forKey: "preferFLV")
+    }
     /// 是否允许抓封面（由界面按"自动更新封面 / 是否已有自定义封面"设置）
     var allowCoverCapture = true
 
@@ -139,6 +150,17 @@ final class LivePlayer: NSObject {
 
         startWatchdog()
 
+        // 优先走 HTTP-FLV：同一家源站 /live/<id>.flv 可直接拉，
+        // 没有握手/分块/确认，稳定性远高于手写 RTMP
+        if preferFLV, !rtmpFallbackUsed, let flvURL = Self.flvURL(from: url) {
+            let f = FLVClient(url: flvURL)
+            f.onEvent = { [weak self] e in self?.handle(e) }
+            flvClient = f
+            AppLog.shared.log("优先走 HTTP-FLV：\(flvURL.absoluteString)")
+            f.start()
+            return
+        }
+
         let c = RTMPClient(url: url)
         c.appIncludesQuery = triedQueryApp
         c.onEvent = { [weak self] e in self?.handle(e) }
@@ -171,6 +193,9 @@ final class LivePlayer: NSObject {
         client?.onEvent = nil
         client?.stop()
         client = nil
+        flvClient?.onEvent = nil
+        flvClient?.stop()
+        flvClient = nil
         if recorder.isRecording { recorder.stop() }
         recordStartedAt = nil
         pipController?.stopPictureInPicture()
@@ -228,6 +253,13 @@ final class LivePlayer: NSObject {
             ingestAudio(bytes)
 
         case .failed(let msg):
+            // FLV 不通就回退 RTMP（只回退一次）
+            if flvClient != nil, !rtmpFallbackUsed, let u = URL(string: currentURL ?? "") {
+                rtmpFallbackUsed = true
+                AppLog.shared.log("FLV 不可用（\(msg)），回退 RTMP")
+                start(url: u)
+                return
+            }
             running = false
             setState(.failed, msg)
             AppLog.shared.post("播放失败：\(msg)")
@@ -269,6 +301,21 @@ final class LivePlayer: NSObject {
     }
 
     // MARK: 看门狗（断流 / 卡顿 / 分段录制 / 静音保活）
+
+    /// rtmp://host/live/<id>?q  →  http://host/live/<id>.flv?q
+    static func flvURL(from u: URL) -> URL? {
+        let scheme = (u.scheme ?? "").lowercased()
+        if scheme == "http" || scheme == "https" {
+            return u.path.lowercased().hasSuffix(".flv") ? u : nil
+        }
+        guard scheme.hasPrefix("rtmp") else { return nil }
+        var comps = URLComponents(url: u, resolvingAgainstBaseURL: false)
+        comps?.scheme = "http"
+        var path = comps?.path ?? ""
+        if !path.lowercased().hasSuffix(".flv") { path += ".flv" }
+        comps?.path = path
+        return comps?.url
+    }
 
     private func startWatchdog() {
         watchdog?.cancel()
@@ -413,6 +460,7 @@ final class LivePlayer: NSObject {
     }
 
     private func createSession() {
+        AppLog.shared.log("建解码会话…")
         if let s = session {
             VTDecompressionSessionWaitForAsynchronousFrames(s)
             VTDecompressionSessionInvalidate(s)
@@ -455,6 +503,7 @@ final class LivePlayer: NSObject {
                 decompressionSessionOut: &s)
         }
 
+        AppLog.shared.log("解码会话结果 st=\(st) 有会话=\(s != nil)")
         guard st == noErr, let created = s else {
             AppLog.shared.log("解码器创建失败 status=\(st)")
             setState(.failed, "解码器创建失败 (\(st))")
@@ -471,7 +520,10 @@ final class LivePlayer: NSObject {
             }
             return
         }
-        guard let bb = makeBlockBuffer(avcc) else { return }
+        guard let bb = makeBlockBuffer(avcc) else {
+            if decodeErrors < 3 { decodeErrors += 1; AppLog.shared.log("块缓冲创建失败（\(avcc.count) 字节）") }
+            return
+        }
 
         var sampleSize = avcc.count
         var timing = CMSampleTimingInfo(
@@ -491,8 +543,14 @@ final class LivePlayer: NSObject {
             sampleSizeArray: &sampleSize,
             sampleBufferOut: &sample)
 
-        guard st == noErr, let sb = sample else { return }
+        guard st == noErr, let sb = sample else {
+            if decodeErrors < 3 { decodeErrors += 1; AppLog.shared.log("样本缓冲创建失败 st=\(st)") }
+            return
+        }
 
+        if decodeErrors == 0, presentedCount == 0 {
+            AppLog.shared.log("开始解码 第一帧 \(avcc.count) 字节")
+        }
         let st2 = VTDecompressionSessionDecodeFrame(
             s, sampleBuffer: sb, flags: [], infoFlagsOut: nil
         ) { [weak self] status, _, imageBuffer, _, _ in
@@ -513,6 +571,7 @@ final class LivePlayer: NSObject {
         }
 
         if st2 != noErr {
+            AppLog.shared.log("VT 解码调用失败 st=\(st2)")
             setState(.stalled, "解码失败 (\(st2))")
         }
     }
@@ -568,7 +627,10 @@ final class LivePlayer: NSObject {
         if recorder.isRecording { recorder.append(pixelBuffer: imageBuffer) }
 
         guard !paused else { return }
-        guard let layer = displayView.layer as? AVSampleBufferDisplayLayer else { return }
+        guard let layer = displayView.layer as? AVSampleBufferDisplayLayer else {
+            if presentedCount < 1 { AppLog.shared.log("displayView.layer 不是 AVSampleBufferDisplayLayer") }
+            return
+        }
 
         var fd: CMVideoFormatDescription?
         CMVideoFormatDescriptionCreateForImageBuffer(
@@ -588,7 +650,10 @@ final class LivePlayer: NSObject {
             formatDescription: desc,
             sampleTiming: &timing,
             sampleBufferOut: &sb)
-        guard st == noErr, let sample = sb else { return }
+        guard st == noErr, let sample = sb else {
+            if presentedCount < 1 { AppLog.shared.log("上屏样本创建失败 st=\(st)") }
+            return
+        }
 
         if layer.status == .failed || layer.requiresFlushToResumeDecoding {
             layer.flush()
@@ -660,9 +725,10 @@ final class LivePlayer: NSObject {
         guard asc.count >= 2 else { return }
         let freqTable: [Int] = [96000, 88200, 64000, 48000, 44100, 32000, 24000,
                                 22050, 16000, 12000, 11025, 8000, 7350]
-        let idx = Int((asc[0] >> 2) & 0x0F)
+        // ASC: 5 位 objectType | 4 位 samplingFrequencyIndex | 4 位 channelConfig
+        let idx = Int(((asc[0] & 0x07) << 1) | ((asc[1] & 0x80) >> 7))
         let rate = idx < freqTable.count ? freqTable[idx] : 44100
-        var ch = Int(((asc[0] & 0x01) << 2) | ((asc[1] >> 6) & 0x03))
+        var ch = Int((asc[1] & 0x78) >> 3)
         if ch <= 0 { ch = 1 }
         sampleRate = Double(rate)
         channels = UInt32(ch)
@@ -718,7 +784,8 @@ final class LivePlayer: NSObject {
             p.play()
             engine = e
             node = p
-            audioReady = true
+            AppLog.shared.log("音频就绪 采样率=\(rate) 声道=\(ch)")
+        audioReady = true
             audioMixerVolume = { [weak p] v in p?.volume = v }
         } catch {
             setState(.failed, "音频引擎启动失败")
