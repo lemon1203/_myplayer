@@ -5,13 +5,38 @@ import Darwin
 
 // MARK: - 画面填充
 
+/// 画面填充。选项与取值照 VLC for iOS 的 AspectRatio.swift +
+/// VLCPlaybackService.m 的 applyAspectRatio 实现。
 enum FillMode: String, CaseIterable {
-    case fit, fill, stretch
+    case fit          // 默认：完整显示，留黑边
+    case fillScreen   // 填充屏幕：裁切边缘
+    case r4x3, r5x4, r16x9, r16x10, r221x100, r235x100, r239x100
+
     var title: String {
         switch self {
-        case .fit: return "适应"
-        case .fill: return "填充"
-        case .stretch: return "拉伸"
+        case .fit: return "默认"
+        case .fillScreen: return "填充屏幕"
+        case .r4x3: return "4:3"
+        case .r5x4: return "5:4"
+        case .r16x9: return "16:9"
+        case .r16x10: return "16:10"
+        case .r221x100: return "2.21:1"
+        case .r235x100: return "2.35:1"
+        case .r239x100: return "2.39:1"
+        }
+    }
+
+    /// 传给 videoAspectRatio 的字符串（默认/填充屏幕传 nil）
+    var aspectValue: String? {
+        switch self {
+        case .fit, .fillScreen: return nil
+        case .r4x3: return "4:3"
+        case .r5x4: return "5:4"
+        case .r16x9: return "16:9"
+        case .r16x10: return "16:10"
+        case .r221x100: return "221:100"
+        case .r235x100: return "235:100"
+        case .r239x100: return "239:100"
         }
     }
 }
@@ -25,8 +50,8 @@ func systemNetworkBytes() -> UInt64 {
     var ptr: UnsafeMutablePointer<ifaddrs>? = first
     while let cur = ptr {
         let flags = Int32(cur.pointee.ifa_flags)
-        if let addr = cur.pointee.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET),
-           (flags & IFF_UP) != 0, (flags & IFF_LOOPBACK) == 0,
+        // 只要 up 且非 loopback，IPv4/IPv6 都统计；ifa_data 为 nil 的跳过
+        if (flags & IFF_UP) != 0, (flags & IFF_LOOPBACK) == 0,
            let data = cur.pointee.ifa_data {
             let d = data.assumingMemoryBound(to: if_data.self).pointee
             down &+= UInt64(d.ifi_ibytes)
@@ -38,16 +63,9 @@ func systemNetworkBytes() -> UInt64 {
 
 // MARK: - 渲染层
 
-final class VLCViewController: UIViewController {
-    private let player: VLCMediaPlayer
-    private var attached = false
-
-    init(player: VLCMediaPlayer) {
-        self.player = player
-        super.init(nibName: nil, bundle: nil)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
+final class VLCHostViewController: UIViewController {
+    var onReady: ((UIView) -> Void)?
+    private var ready = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -57,18 +75,26 @@ final class VLCViewController: UIViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        guard !attached, view.bounds.width > 1, view.bounds.height > 1 else { return }
-        player.drawable = view
-        attached = true
+        guard !ready, view.bounds.width > 1, view.bounds.height > 1 else { return }
+        ready = true
+        onReady?(view)
     }
 }
 
+/// 渲染目标交给 MPPiPDrawable（ObJC），它同时实现 VLCDrawable 与画中画协议，
+/// 这是 VLCKit 官方示例 Examples/iOS/VLCPictureInPicture 的做法。
 struct VLCPlayerSurface: UIViewControllerRepresentable {
-    let player: VLCMediaPlayer
-    func makeUIViewController(context: Context) -> VLCViewController {
-        VLCViewController(player: player)
+    let holder: PlayerHolder
+
+    func makeUIViewController(context: Context) -> VLCHostViewController {
+        let vc = VLCHostViewController()
+        vc.onReady = { [weak holder] view in
+            holder?.attachDrawable(to: view)
+        }
+        return vc
     }
-    func updateUIViewController(_ vc: VLCViewController, context: Context) {}
+
+    func updateUIViewController(_ vc: VLCHostViewController, context: Context) {}
 }
 
 // MARK: - 播放页
@@ -95,7 +121,7 @@ struct PlayerView: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            VLCPlayerSurface(player: holder.player)
+            VLCPlayerSurface(holder: holder)
                 .ignoresSafeArea()
 
             if holder.buffering && holder.errorText == nil {
@@ -107,7 +133,18 @@ struct PlayerView: View {
 
             if let e = holder.errorText { errorView(e) }
 
-            if showControls && holder.errorText == nil { chrome }
+            // 全屏点击层：任何状态都响应，负责显示/隐藏控制层。
+            // 放在控制层下面，所以按钮优先拿到点击。
+            if holder.errorText == nil {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .ignoresSafeArea()
+                    .onTapGesture { handleTap() }
+            }
+
+            if showControls && holder.errorText == nil {
+                if locked { lockOnly } else { bars }
+            }
 
             if let t = toast { toastView(t) }
         }
@@ -117,6 +154,7 @@ struct PlayerView: View {
             UIApplication.shared.isIdleTimerDisabled = true
             store.markPlayed(item)
             holder.start(urlString: item.url)
+            holder.applyFill(fill)      // 按上次选的画面填充
             scheduleHide()
         }
         .onDisappear {
@@ -124,43 +162,51 @@ struct PlayerView: View {
             holder.shutdown()
             store.coverTick &+= 1
         }
-        .onTapGesture {
-            guard !locked else { return }
-            withAnimation(.easeInOut(duration: 0.22)) { showControls.toggle() }
-            if showControls { scheduleHide() }
-        }
     }
 
     // MARK: - 控制层
 
-    private var chrome: some View {
-        ZStack {
-            if !locked {
-                VStack(spacing: 0) {
-                    topRow
-                    Spacer()
-                    bottomBar
-                }
-                .transition(.opacity)
-            }
+    private func handleTap() {
+        withAnimation(.easeInOut(duration: 0.2)) { showControls.toggle() }
+        if showControls { scheduleHide() }
+    }
 
-            HStack {
-                lockButton
-                Spacer()
-            }
-            .padding(.leading, 18)
+    private func toggleLock() {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            locked.toggle()
+            // 锁上立刻清屏，只留画面；解锁才把控制层叫回来
+            showControls = !locked
         }
+        if showControls { scheduleHide() }
+    }
+
+    /// 锁定时只露出左侧一个锁按钮
+    private var lockOnly: some View {
+        HStack {
+            lockButton
+            Spacer()
+        }
+        .padding(.leading, 18)
+        .transition(.opacity)
+    }
+
+    private var bars: some View {
+        VStack(spacing: 0) {
+            topRow
+            Spacer()
+            bottomBar
+        }
+        .transition(.opacity)
     }
 
     private var lockButton: some View {
-        Button {
-            withAnimation(.easeInOut(duration: 0.2)) { locked.toggle() }
-        } label: {
+        Button { toggleLock() } label: {
             Image(systemName: locked ? "lock.fill" : "lock.open")
                 .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(.white.opacity(locked ? 0.95 : 0.72))
+                .foregroundStyle(.white)
                 .frame(width: 40, height: 40)
-                .liquidCircle()
+                .background(.black.opacity(0.45), in: Circle())
+                .overlay(Circle().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
         }
         .accessibilityLabel(locked ? "解锁控制" : "锁定控制")
     }
@@ -202,7 +248,10 @@ struct PlayerView: View {
                 }
                 Menu("画面填充（\(fill.title)）") {
                     ForEach(FillMode.allCases, id: \.self) { m in
-                        Button(m.title) { fill = m }
+                        Button(m.title) {
+                            fill = m
+                            holder.applyFill(m)
+                        }
                     }
                 }
                 Button(holder.isRecording ? "停止录制" : "开始录制") {
@@ -268,7 +317,13 @@ struct PlayerView: View {
                           label: holder.isRecording ? "停止录制" : "录制") { toggleRecord() }
                 barButton(holder.isPlaying ? "pause.fill" : "play.fill",
                           label: holder.isPlaying ? "暂停" : "播放") { holder.togglePlay() }
-                barButton("pip", label: "画中画") { flash("当前播放内核不支持画中画") }
+                barButton("pip", label: "画中画") {
+                    if holder.startPiP() {
+                        flash("已进入画中画")
+                    } else {
+                        flash(holder.pipReady ? "当前流不支持画中画" : "画中画尚未就绪")
+                    }
+                }
                 barButton("arrow.up.left.and.arrow.down.right", label: "全屏") { toggleFullscreen() }
             }
             .padding(.horizontal, 6)
@@ -300,11 +355,12 @@ struct PlayerView: View {
         总时长：\(holder.duration > 0 ? timeStr(holder.duration) : "直播流")
         是否直播：\(holder.isLive ? "是" : "否")
         正在录制：\(holder.isRecording ? "是" : "否")
+        录制结果：\(holder.recordResult.isEmpty ? "-" : holder.recordResult)
+        录制文件：\(holder.recordingName)
+        视频输出：\(holder.player.hasVideoOut ? "有" : "无")
         后台录播：\(UserDefaults.standard.bool(forKey: "bgRecord") ? "开" : "关")
         画面填充：\(fill.title)
         播放倍速：\(rateLabel)
-        视频尺寸：\(Int(holder.player.videoSize.width)) × \(Int(holder.player.videoSize.height))
-        录制文件：\(holder.recordingName)
         流地址：\(item.url)
         """
     }
@@ -374,9 +430,12 @@ struct PlayerView: View {
     private func toggleRecord() {
         if holder.isRecording {
             holder.stopRecording()
-            flash("已停止录制，文件在「录像库」")
+            flash("正在收尾…")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+                flash(holder.recordResult.isEmpty ? "已停止录制" : holder.recordResult)
+            }
         } else if holder.startRecording() {
-            flash("开始录制")
+            flash("开始录制…")
         } else {
             flash("录制启动失败")
         }
@@ -389,20 +448,31 @@ struct PlayerView: View {
     }
 
     private func snapshot() {
+        let ms = Int(Date().timeIntervalSince1970 * 1000)
         let path = CaptureStore.shared.shotsDir
-            .appendingPathComponent("shot_\(Int(Date().timeIntervalSince1970)).jpg").path
-        // 走 ObjC 包装：saveVideoSnapshot 在没有视频输出时会抛 ObjC 异常，
-        // Swift 接不住会直接闪退。
-        guard VLCSaveSnapshotSafe(holder.player, path, 1280, 720) else {
-            flash("画面未就绪，稍后再试")
-            return
+            .appendingPathComponent("shot_\(ms)_\(Int.random(in: 1000...9999)).jpg").path
+
+        // 首帧刚出来时 vout 可能还没稳定，失败就再试一次
+        if holder.player.hasVideoOut, VLCSaveSnapshotSafe(holder.player, path, 1280, 720) {
+            afterSnapshot(path)
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
+                if VLCSaveSnapshotSafe(holder.player, path, 1280, 720) {
+                    afterSnapshot(path)
+                } else {
+                    flash("这个流不支持截图")
+                }
+            }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+    }
+
+    private func afterSnapshot(_ path: String) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             if FileManager.default.fileExists(atPath: path) {
                 CaptureStore.shared.reload()
                 flash("已存入截图册")
             } else {
-                flash("截图失败")
+                flash("这个流不支持截图")
             }
         }
     }
@@ -422,12 +492,13 @@ struct PlayerView: View {
 
     private func scheduleHide() {
         hideTask?.cancel()
-        guard !locked else { return }
+        // 锁定时露出的只有锁按钮，2.5 秒就收回去；正常控制层留 5 秒
+        let delay: Double = locked ? 2.5 : 5.0
         let t = DispatchWorkItem {
             withAnimation(.easeInOut(duration: 0.3)) { showControls = false }
         }
         hideTask = t
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5.0, execute: t)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: t)
     }
 
     private func timeStr(_ s: Double) -> String {
@@ -453,8 +524,12 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     @Published var bitrateText = "--"
     @Published var isRecording = false
     @Published var recordingName = "-"
+    /// 停止录制后的结果说明（文件大小 / 失败原因），给界面提示用
+    @Published var recordResult = ""
 
     private var pollTimer: Timer?
+    private var pipDrawable: MPPiPDrawable?
+    private var backgroundPlayer: VLCMediaPlayer?
     private var currentURL: String?
     private var recordURL: URL?
     private var lengthRead = false
@@ -488,6 +563,40 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
 
     // MARK: - 播放
 
+    /// 把渲染目标交给 PiP drawable（只做一次）
+    func attachDrawable(to container: UIView) {
+        guard pipDrawable == nil else { return }
+        let d = MPPiPDrawable(container: container, player: player)
+        player.drawable = d
+        pipDrawable = d
+    }
+
+    /// 进入画中画；返回 NO 表示系统还没准备好
+    func startPiP() -> Bool {
+        guard let d = pipDrawable else { return false }
+        return d.startPictureInPicture()
+    }
+
+    func stopPiP() {
+        pipDrawable?.stopPictureInPicture()
+    }
+
+    var pipReady: Bool { pipDrawable?.isReady() ?? false }
+
+    /// 画面填充：完全照 VLCKit 官方做法
+    /// 默认 = videoFitMode. Smaller + aspectRatio nil
+    /// 填充屏幕 = videoFitMode. Larger + aspectRatio nil
+    /// 指定比例 = videoFitMode. Smaller + aspectRatio "16:9" 之类
+    func applyFill(_ mode: FillMode) {
+        if mode == .fillScreen {
+            player.videoAspectRatio = nil
+            player.videoFitMode = .larger
+        } else {
+            player.videoFitMode = .smaller
+            player.videoAspectRatio = mode.aspectValue
+        }
+    }
+
     func start(urlString: String) {
         guard let u = URL(string: urlString) else {
             errorText = "地址不合法"
@@ -506,12 +615,12 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         elapsed = 0
         isLive = true
 
-        player.media = makeMedia(url: u, recordTo: nil)
+        player.media = makeMedia(url: u)
         player.play()
         scheduleCoverCapture(for: urlString)
     }
 
-    private func makeMedia(url: URL, recordTo path: String?) -> VLCMedia {
+    private func makeMedia(url: URL) -> VLCMedia {
         let media = VLCMedia(url: url)
         media.addOption(":network-caching=1000")
         media.addOption(":live-caching=1000")
@@ -522,39 +631,23 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         } else {
             media.addOption(":avcodec-hw=none")
         }
-        if let path = path {
-            // 格式取自 VLCKit 官方 Sources/sout/VLCStreamOutput.m：
-            //   非转码时内层是 #std{...}，且 dst 的值必须加引号，
-            //   否则 libvlc 的 sout 解析器会静默失败（录不出文件）。
-            let escaped = path.replacingOccurrences(of: "\"", with: "\\\"")
-            let sout = "#duplicate{dst=display,dst=\"#std{mux=ts,dst=\(escaped),access=file}\"}"
-            media.addOption(":sout=\(sout)")
-            media.addOption(":sout-keep")
-        }
         return media
     }
 
     private func scheduleCoverCapture(for urlString: String) {
+        // 交给官方 VLCMediaThumbnailer：它自己打开媒体取帧，
+        // 不需要隐藏窗口，也不会触发 saveVideoSnapshot 的异常。
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
             guard let self, !self.stopped, self.player.isPlaying else { return }
-            let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            let coverDir = dir.appendingPathComponent("covers")
-            try? FileManager.default.createDirectory(at: coverDir, withIntermediateDirectories: true)
-            let path = coverDir.appendingPathComponent(urlString.stableHash + ".jpg").path
-            if FileManager.default.fileExists(atPath: path) { return }
-            // 已经在播了，直接从当前播放器抓，省掉一次重复拉流
-            if !VLCSaveSnapshotSafe(self.player, path, 640, 360) {
-                CoverProbe.shared.enqueue(urlString)
-            }
+            ThumbnailProvider.shared.enqueue(urlString)
         }
     }
 
     func restart(urlString: String) {
-        // 重连会丢掉 sout，录制状态也要跟着清掉，不然界面还在显示"录制中"
+        // 重连前先把录制正常收尾，让 libvlc 把文件写完
         if isRecording {
             isRecording = false
-            recordURL = nil
-            recordingName = "-"
+            player.stopRecording()
         }
         player.stop()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
@@ -564,15 +657,17 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     }
 
     func shutdown() {
-        // 顺序要紧：先停录制（不重新开播），再停播放器
+        // 顺序要紧：先让 libvlc 收尾录制，再停播放器
         if isRecording {
             isRecording = false
-            recordURL = nil
-            recordingName = "-"
+            player.stopRecording()
         }
+        recordURL = nil
+        recordingName = "-"
         stopped = true
         pollTimer?.invalidate()
         pollTimer = nil
+        stopBackgroundKeepAlive()
         player.stop()
         deactivateAudioSession()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
@@ -592,8 +687,8 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
 
     func seek(by seconds: Double) {
         guard !isLive else { return }
-        let ms = Double(player.time.intValue)
-        player.time = VLCTime(int: Int32(max(0, ms + seconds * 1000)))
+        // 官方 API：libvlc_media_player_jump 的相对跳转，内部处理边界
+        _ = player.jump(withOffset: Int32(seconds * 1000), completion: nil)
     }
 
     func seek(toFraction f: Float) {
@@ -604,48 +699,66 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     // MARK: - 录制
 
     func startRecording() -> Bool {
-        guard let s = currentURL, let u = URL(string: s), !isRecording else { return false }
+        guard currentURL != nil, !isRecording else { return false }
         let url = CaptureStore.shared.newRecordPath()
         recordURL = url
         recordingName = url.lastPathComponent
+        recordResult = ""
         isRecording = true
 
-        // 挂 sout 需要重载媒体
-        player.media = makeMedia(url: u, recordTo: url.path)
-        player.play()
+        // VLCKit 自带录制接口：libvlc_media_player_record(player, YES, path)
+        // 不需要重载媒体、不需要拼 sout，所以点击录制时画面不会闪。
+        player.startRecording(atPath: url.path)
         return true
     }
 
     func stopRecording() {
         guard isRecording else { return }
         isRecording = false
+        player.stopRecording()          // libvlc_media_player_record(player, NO, nil)
+        // 真实文件路径由 delegate mediaPlayer:recordingStoppedAtURL: 回调给出
         recordURL = nil
         recordingName = "-"
-        // 停 sout 也要重载
-        if let s = currentURL {
-            player.media = makeMedia(url: URL(string: s) ?? URL(string: "about:blank")!, recordTo: nil)
-            player.play()
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-            CaptureStore.shared.reload()
-        }
     }
 
     // MARK: - 前后台
 
     @objc private func onBackground() {
         inBackground = true
-        // 后台只在「后台录播」开启且正在录制时保留会话；
-        // 否则让系统正常挂起，省电。
+
+        // VLC 官方 iOS 客户端用一路「静音假播放器」把进程钉在后台：
+        //   VLCMediaPlayer(options: ["--demux=rawaud"]) + /dev/zero
+        // 后台录播靠的就是这个，仅靠 AVAudioSession 不够。
         let keep = UserDefaults.standard.bool(forKey: "bgRecord") && isRecording
         if keep {
             activateAudioSession()
+            startBackgroundKeepAlive()
+        }
+
+        // 后台自动画中画
+        if UserDefaults.standard.bool(forKey: "autoPipBg"), player.isPlaying {
+            _ = startPiP()
         }
     }
 
     @objc private func onForeground() {
         inBackground = false
         activateAudioSession()
+        stopBackgroundKeepAlive()
+    }
+
+    private func startBackgroundKeepAlive() {
+        if backgroundPlayer == nil {
+            let p = VLCMediaPlayer(options: ["--demux=rawaud"])
+            p.media = VLCMedia(path: "/dev/zero")
+            backgroundPlayer = p
+        }
+        backgroundPlayer?.play()
+    }
+
+    private func stopBackgroundKeepAlive() {
+        backgroundPlayer?.stop()
+        backgroundPlayer = nil
     }
 
     // MARK: - 状态同步
@@ -745,6 +858,39 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     }
 
     // MARK: delegate
+
+    // 用显式 ObjC selector，避免 Swift 自动改名导致回调收不到
+    /// VLCKit 在快照真正写好后会回调这里（VLCMediaPlayer.h 的 mediaPlayerSnapshot:）
+    @objc(mediaPlayerSnapshot:)
+    func onSnapshot(_ aNotification: Notification) {
+        DispatchQueue.main.async {
+            CaptureStore.shared.reload()
+        }
+    }
+
+    @objc(mediaPlayerStartedRecording:)
+    func onStartedRecording(_ player: VLCMediaPlayer) {
+        DispatchQueue.main.async {
+            self.isRecording = true
+        }
+    }
+
+    @objc(mediaPlayer:recordingStoppedAtURL:)
+    func onRecordingStopped(_ player: VLCMediaPlayer, url: URL?) {
+        DispatchQueue.main.async {
+            self.isRecording = false
+            CaptureStore.shared.reload()
+            guard let f = url else {
+                self.recordResult = "录制失败：未生成文件"
+                return
+            }
+            let size = (try? FileManager.default.attributesOfItem(atPath: f.path)[.size] as? Int) ?? 0
+            let bytes = size ?? 0
+            self.recordResult = bytes > 1024
+                ? String(format: "已保存 %.1f MB", Double(bytes) / 1048576.0)
+                : "录制失败：没有写入数据"
+        }
+    }
 
     func mediaPlayerStateChanged(_ aNotification: Notification) {
         DispatchQueue.main.async { [weak self] in self?.sync() }

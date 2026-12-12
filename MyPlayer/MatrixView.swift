@@ -134,7 +134,7 @@ struct MatrixView: View {
                 .fill(Color.white.opacity(0.045))
 
             if let slot = board.slot(idx), let item = slot.item {
-                VLCPlayerSurface(player: slot.holder.player)
+                VLCPlayerSurface(holder: slot.holder)
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .onTapGesture { pickIndex = idx; showPicker = true }
 
@@ -290,7 +290,6 @@ final class MatrixSlot: ObservableObject, Identifiable {
     @Published var isRecording = false
     let holder = PlayerHolder()
 
-    private var recordPath: String?
     private var muted = false
 
     func start(url: String, muted: Bool) {
@@ -299,39 +298,24 @@ final class MatrixSlot: ObservableObject, Identifiable {
         holder.player.audio?.isMuted = muted
     }
 
+    /// 复用 PlayerHolder 的录制实现，避免这里再维护一份 sout 语法
     func toggleRecord() {
-        guard let s = item?.url else { return }
         if isRecording {
+            holder.stopRecording()
             isRecording = false
-            recordPath = nil
-            holder.player.stop()
-            holder.start(urlString: s)
-            holder.player.audio?.isMuted = muted
         } else {
-            let url = CaptureStore.shared.newRecordPath()
-            recordPath = url.path
-            isRecording = true
-            holder.player.stop()
-            let media = VLCMedia(url: URL(string: s) ?? URL(string: "about:blank")!)
-            media.addOption(":network-caching=1000")
-            media.addOption(":live-caching=1000")
-            media.addOption(":avcodec-hw=none")
-            let escaped = url.path.replacingOccurrences(of: "\"", with: "\\\"")
-            let sout = "#duplicate{dst=display,dst=\"#std{mux=ts,dst=\(escaped),access=file}\"}"
-            media.addOption(":sout=\(sout)")
-            media.addOption(":sout-keep")
-            holder.player.media = media
-            holder.player.play()
-            holder.player.audio?.isMuted = muted
+            if holder.startRecording() {
+                isRecording = true
+            }
         }
+        // 重载媒体后静音状态可能丢失，补一次
+        holder.player.audio?.isMuted = muted
+        CaptureStore.shared.reload()
     }
 
     func stop() {
         holder.shutdown()
-        if isRecording {
-            isRecording = false
-            recordPath = nil
-        }
+        isRecording = false
         item = nil
     }
 }

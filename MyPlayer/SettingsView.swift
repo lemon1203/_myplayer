@@ -7,11 +7,9 @@ struct SettingsView: View {
     @AppStorage("readClipboard")  private var readClipboard: Bool = false
     @AppStorage("coverRefresh")   private var coverRefresh: Int = 60
     @AppStorage("onlineCheck")    private var onlineCheck: Int = 60
-    @AppStorage("iCloudSync")     private var iCloudSync: Bool = false
     @AppStorage("forceHWDecode")  private var forceHWDecode: Bool = false
     @AppStorage("autoRotate")     private var autoRotate: Bool = true
     @AppStorage("bgRecord")       private var bgRecord: Bool = false
-    @AppStorage("autoPipExit")    private var autoPipExit: Bool = false
     @AppStorage("autoPipBg")      private var autoPipBg: Bool = false
 
     @State private var showAppearance = false
@@ -91,17 +89,6 @@ struct SettingsView: View {
                         .buttonStyle(.plain)
                         RowDivider()
 
-                        // 自签安装没有 CloudKit 容器权限，这里如实标注并禁用，
-                        // 不做成点了没反应的空开关。
-                        SettingRow(symbol: "icloud.fill",
-                                   title: "iCloud 同步",
-                                   subtitle: "需要 CloudKit 容器，自签安装不可用") {
-                            Toggle("", isOn: $iCloudSync)
-                                .labelsHidden()
-                                .tint(tm.accent)
-                                .disabled(true)
-                                .accessibilityLabel("iCloud 同步（不可用）")
-                        }
                     }
 
                     // 播放设置
@@ -131,27 +118,13 @@ struct SettingsView: View {
                         }
                         RowDivider()
 
-                        // VLCKit 拿不到 CMSampleBuffer，做不了系统画中画，
-                        // 这两项如实标注为不可用，而不是留个点了没反应的开关。
-                        SettingRow(symbol: "pip.exit",
-                                   title: "退出自动画中画",
-                                   subtitle: "当前播放内核不支持画中画") {
-                            Toggle("", isOn: $autoPipExit)
-                                .labelsHidden()
-                                .tint(tm.accent)
-                                .disabled(true)
-                                .accessibilityLabel("退出自动画中画（不可用）")
-                        }
-                        RowDivider()
-
                         SettingRow(symbol: "pip",
                                    title: "后台自动画中画",
-                                   subtitle: "当前播放内核不支持画中画") {
+                                   subtitle: autoPipBg ? "切到后台时自动进入画中画" : "关闭") {
                             Toggle("", isOn: $autoPipBg)
                                 .labelsHidden()
                                 .tint(tm.accent)
-                                .disabled(true)
-                                .accessibilityLabel("后台自动画中画（不可用）")
+                                .accessibilityLabel("后台自动画中画")
                         }
                         RowDivider()
 

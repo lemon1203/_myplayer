@@ -133,7 +133,7 @@ final class StreamStore: ObservableObject {
                 guard let self else { return }
                 // 每轮最多刷新 4 条：每条要拉一路流抓帧，太多会发热耗电
                 for item in self.items.prefix(4) where !item.isHidden {
-                    CoverProbe.shared.enqueue(item.url, force: true)
+                    ThumbnailProvider.shared.enqueue(item.url, force: true)
                 }
             }
         }

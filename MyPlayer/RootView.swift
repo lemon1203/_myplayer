@@ -71,7 +71,10 @@ struct RootView: View {
         .padding(.vertical, 5)
         .liquidCapsule()
         .padding(.horizontal, 28)
-        .padding(.bottom, 8)
+        // 浮动胶囊压进底部安全区：实测参考 App 距屏幕底 ≈ 19.5pt，
+        // 若只在安全区内（34pt + 8pt = 42pt）会明显偏高。
+        .padding(.bottom, 19)
+        .ignoresSafeArea(.container, edges: .bottom)
     }
 }
 

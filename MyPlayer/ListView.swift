@@ -110,7 +110,7 @@ struct MediaView: View {
             if let t = toast { toastView(t) }
         }
         .onAppear {
-            CoverProbe.shared.onCaptured = { [weak store] in
+            ThumbnailProvider.shared.onFinished = { [weak store] in
                 store?.coverTick &+= 1
             }
             store.startTimers()
@@ -128,7 +128,7 @@ struct MediaView: View {
                     it.remark = "来自剪贴板"
                     let added = store.add(it)
                     flash(added ? "已添加" : "已存在")
-                    CoverProbe.shared.enqueue(s)
+                    ThumbnailProvider.shared.enqueue(s)
                 }
                 store.pendingURL = nil
             }
@@ -153,7 +153,7 @@ struct MediaView: View {
                 if !key.isEmpty { it.aesKey = key }
                 let added = store.add(it)
                 flash(added ? "已添加" : "已存在，已更新")
-                CoverProbe.shared.enqueue(url)
+                ThumbnailProvider.shared.enqueue(url)
             }
         }
     }
