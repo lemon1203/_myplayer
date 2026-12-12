@@ -407,7 +407,7 @@ struct PlayerView: View {
         录制结果：\(holder.recordResult.isEmpty ? "-" : holder.recordResult)
         录制文件：\(holder.recordingName)
         视频输出：\(holder.player.hasVideoOut ? "有" : "无")
-        播放档位：\(holder.profileLevel)（0默认 / 1关硬解 / 2大缓冲 / 3单线程 / 4关时钟同步 / 5加抖动）
+        播放档位：\(holder.profileLevel)（0默认 / 1关时钟同步 / 2不跳帧 / 3抗抖动 / 4关硬解 / 5保守）
         当前缓冲：\(UserDefaults.standard.object(forKey: "cachingMs") == nil ? 2000 : UserDefaults.standard.integer(forKey: "cachingMs")) ms
         后台录播：\(UserDefaults.standard.bool(forKey: "bgRecord") ? "开" : "关")
         画面填充：\(fill.title)
@@ -690,11 +690,11 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
 
     /// 播放档位（卡住时自动逐档重试，对每个链接记住能用的那一档）：
     ///   0 默认
-    ///   1 关硬件解码（VideoToolbox 对某些 profile 会停住）
-    ///   2 关硬解 + 缓冲 +3s
-    ///   3 关硬解 + 缓冲 +3s + 解码单线程
-    ///   4 关硬解 + 缓冲 +3s + 关闭时钟同步（时间戳不规整的源）
-    ///   5 关硬解 + 缓冲 +6s + 关闭时钟同步 + 时钟抖动 5000
+    ///   1 关时钟同步 + 不丢晚到帧（实测：picture is too late 的流）
+    ///   2 上面 + 不跳帧 + 缓冲 +3s
+    ///   3 上面 + 时钟抖动容忍 10s
+    ///   4 上面 + 关硬件解码
+    ///   5 最保守：软解 + 单线程 + 大缓冲
     /// 卡住时自动升档重试，并把对每个链接有效的档位记下来。
     @Published var profileLevel = 0
     private var stableLevel = 0
@@ -712,37 +712,73 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
 
     private func makeMedia(url: URL) -> VLCMedia {
         let media = VLCMedia(url: url)
+
         let base = UserDefaults.standard.object(forKey: "cachingMs") == nil
             ? 2000 : UserDefaults.standard.integer(forKey: "cachingMs")
-        var cache = base
-        if profileLevel >= 2 { cache += 3000 }
-        if profileLevel >= 5 { cache += 3000 }
-        media.addOption(":network-caching=\(cache)")
-        media.addOption(":live-caching=\(cache)")
-        if profileLevel >= 1 {
-            media.addOption(":avcodec-hw=none")
-        }
-        if profileLevel >= 3 {
+
+        // 档位依据实测日志排定：
+        //  · 卡住的流持续输出 "picture is too late to be displayed (missing N ms)"，
+        //    N 单调增长 → 视频时间戳始终落后主时钟，libvlc 丢帧 → 画面冻住。
+        //  · 另一条原本能播的流，在我把默认解码从"软件"改成"自动(走 VideoToolbox)"
+        //    之后开始只卡不回 → 默认必须回到软解，硬解单列为档位 4。
+        switch profileLevel {
+        case 0:
+            // 实测两个"卡住"的流都在刷 "picture is too late"，
+            // 所以默认就关时钟同步、不丢晚到帧，不用用户手动切档。
+            media.addOption(":network-caching=\(base)")
+            media.addOption(":live-caching=\(base)")
+            media.addOption(":clock-synchro=0")
+            media.addOption(":drop-late-frames=0")
+
+        case 1:
+            media.addOption(":network-caching=\(base)")
+            media.addOption(":live-caching=\(base)")
+            media.addOption(":clock-synchro=0")
+            media.addOption(":drop-late-frames=0")
+
+        case 2:
+            media.addOption(":network-caching=\(base + 3000)")
+            media.addOption(":live-caching=\(base + 3000)")
+            media.addOption(":clock-synchro=0")
+            media.addOption(":drop-late-frames=0")
+            media.addOption(":skip-frames=0")
+
+        case 3:
+            media.addOption(":network-caching=\(base + 3000)")
+            media.addOption(":live-caching=\(base + 3000)")
+            media.addOption(":clock-synchro=0")
+            media.addOption(":drop-late-frames=0")
+            media.addOption(":skip-frames=0")
+            media.addOption(":clock-jitter=10000")
+
+        case 4:
+            // 反过来试硬件解码（VT）
+            media.addOption(":network-caching=\(base + 3000)")
+            media.addOption(":live-caching=\(base + 3000)")
+            media.addOption(":clock-synchro=0")
+            media.addOption(":drop-late-frames=0")
+            media.addOption(":avcodec-hw=any")
+
+        default:
+            // 最保守：软解 + 单线程 + 大缓冲
+            media.addOption(":network-caching=\(base + 6000)")
+            media.addOption(":live-caching=\(base + 6000)")
+            media.addOption(":clock-synchro=0")
+            media.addOption(":drop-late-frames=0")
             media.addOption(":avcodec-threads=1")
         }
-        if profileLevel >= 4 {
-            media.addOption(":clock-synchro=0")
-        }
-        if profileLevel >= 5 {
-            media.addOption(":clock-jitter=5000")
-        }
 
-        // 时钟相关选项只在档位 4/5 里作为"实验档"启用：
-        // 有的直播源时间戳不规整，关掉同步反而稳；有的则相反。
-        // 所以做成逐档试，而不是全局写死。
-
-        if UserDefaults.standard.bool(forKey: "forceHWDecode") {
+        // 解码方式：默认软解（这是"一个正常一个卡"那版的配置）；
+        // 档位 4 或用户显式打开「强制硬件解码」时才用 VT。
+        let wantHW = UserDefaults.standard.bool(forKey: "forceHWDecode") || profileLevel == 4
+        if wantHW {
             media.addOption(":avcodec-hw=any")
+        } else {
+            media.addOption(":avcodec-hw=none")
         }
+
         return media
     }
-
-
 
     private var restartPending = false
 
@@ -755,7 +791,9 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
             player.stopRecording()
         }
         player.stop()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+        // 服务端对"刚断就重连"常常直接拒绝（Input/output error），
+        // 给 1.5 秒让连接真正释放
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             guard let self else { return }
             self.restartPending = false
             guard !self.stopped else { return }
@@ -969,6 +1007,7 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         }
 
         watchForStall()
+        autoEscalateOnLateFrames()
         markStableIfNeeded()
         updateRate()
     }
@@ -991,6 +1030,12 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
             if !isStalled {
                 isStalled = true
                 VLCMonitor.shared.dumpToFile(tag: "stall")
+                // 播放状态已经不在播（多半是连接断了），文案要区分开
+                if player.state == .error || player.state == .stopped {
+                    stallHint = "连接可能已断开"
+                } else {
+                    stallHint = "画面停住"
+                }
             }
         } else if isStalled {
             isStalled = false
@@ -1014,6 +1059,20 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         isStalled = false
         lastTimeEvent = Date()
         stableSince = nil
+        restart(urlString: s)
+    }
+
+    /// 只在日志明确出现 "picture is too late" 时才自动切档。
+    /// 依据是实测日志：卡住的流会持续刷这条，且 missing 值不断增长。
+    private func autoEscalateOnLateFrames() {
+        let hits = VLCMonitor.shared.takeLateHits()
+        guard profileLevel == 0, !pausedByUser, let s = currentURL else { return }
+        guard hits >= 3 else { return }
+        profileLevel = 1        // 关时钟同步 + 不丢晚到帧
+        isStalled = false
+        lastTimeEvent = Date()
+        stableSince = nil
+        stallHint = "检测到画面帧持续晚于时钟，已切到档位 1 重连"
         restart(urlString: s)
     }
 
