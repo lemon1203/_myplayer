@@ -160,8 +160,6 @@ enum CoverStore {
         try? FileManager.default.removeItem(at: fileURL(for: urlString))
     }
 
-    /// 播放稳定后自动抓一张作为封面（2 秒后、有画面时）
-    static 
 }
 
 extension Notification.Name {
