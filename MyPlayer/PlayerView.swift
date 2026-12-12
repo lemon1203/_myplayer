@@ -115,6 +115,7 @@ struct PlayerView: View {
     @State private var locked = false
     @State private var fill: FillMode = .fit
     @State private var showDebug = false
+    @State private var debugVerbose = false
 
     var body: some View {
         ZStack {
@@ -414,8 +415,11 @@ struct PlayerView: View {
         播放倍速：\(rateLabel)
         流地址：\(item.url)
 
-        —— 内核日志（最近）——
-        \(VLCMonitor.shared.recent(14))
+        —— 应用日志 ——
+        \(VLCMonitor.shared.appTrace(24))
+
+        —— 内核日志（最近 24 条）——
+        \(VLCMonitor.shared.recentKernel(24))
         """
     }
 
@@ -430,10 +434,17 @@ struct PlayerView: View {
                             .foregroundStyle(Theme.textPrimary)
                         Spacer()
                         Button {
-                            UIPasteboard.general.string = VLCMonitor.shared.recent(60)
+                            UIPasteboard.general.string = VLCMonitor.shared.combinedDump()
                             flash("日志已复制到剪贴板")
                         } label: {
-                            Text("复制日志")
+                            Toggle("详细", isOn: $debugVerbose)
+                            .font(.footnote)
+                            .tint(Theme.accent)
+                            .labelsHidden()
+                            .onChange(of: debugVerbose) { v in
+                                VLCMonitor.shared.level = VLCLogLevel(rawValue: v ? 3 : 2)!
+                            }
+                        Text("复制日志")
                                 .font(.footnote.weight(.semibold))
                                 .padding(.horizontal, 12).padding(.vertical, 6)
                                 .background(Theme.accent, in: Capsule())
@@ -676,6 +687,7 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         stallHint = ""
         currentURL = urlString
         loadProfile(urlString)
+        VLCMonitor.shared.log("开播 host=\(VLCMonitor.shared.masked(urlString)) 档位=\(profileLevel)")
         activateAudioSession()
         errorText = nil
         buffering = true
@@ -777,6 +789,12 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
             media.addOption(":avcodec-hw=none")
         }
 
+        // 记录实际生效的参数，事后比对用
+        VLCMonitor.shared.log("档位=\(profileLevel) 解码=\(wantHW ? "硬解" : "软解") 缓存=\(base)ms"
+            + (profileLevel >= 1 ? " +关时钟同步 +不丢晚到帧" : "")
+            + (profileLevel >= 2 ? " +不跳帧" : "")
+            + (profileLevel >= 3 ? " +抗抖动" : ""))
+
         return media
     }
 
@@ -785,6 +803,7 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     func restart(urlString: String) {
         if restartPending { return }      // 防止连点叠加多次重连
         restartPending = true
+        VLCMonitor.shared.log("重连（档位 \(profileLevel)）当前状态=\(player.state.rawValue)")
         // 重连前先把录制正常收尾，让 libvlc 把文件写完
         if isRecording {
             isRecording = false
@@ -956,9 +975,15 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         pollTimer = t
     }
 
+    private var lastLoggedState: VLCMediaPlayerState?
+
     private func sync() {
         guard !stopped else { return }
         let st = player.state
+        if lastLoggedState != st {
+            lastLoggedState = st
+            VLCMonitor.shared.log("状态 → \(st.rawValue)（playing=\(player.isPlaying)）")
+        }
         let playing = player.isPlaying
         if isPlaying != playing { isPlaying = playing }
 
@@ -1066,6 +1091,7 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     /// 依据是实测日志：卡住的流会持续刷这条，且 missing 值不断增长。
     private func autoEscalateOnLateFrames() {
         let hits = VLCMonitor.shared.takeLateHits()
+        if hits > 0 { VLCMonitor.shared.log("迟到帧日志 \(hits) 条") }
         guard profileLevel == 0, !pausedByUser, let s = currentURL else { return }
         guard hits >= 3 else { return }
         profileLevel = 1        // 关时钟同步 + 不丢晚到帧
