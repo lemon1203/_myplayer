@@ -289,6 +289,31 @@ final class RTMPClient {
 
     // MARK: 发送 chunk
 
+    /// 发送裸消息体（Acknowledgement / Window Ack Size 用）
+    private func sendRaw(type: UInt8, streamId: UInt32, payload: Data) {
+        let csid: UInt8 = 2
+        var header = Data([csid])
+        header.append(contentsOf: [0, 0, 0])
+        let n = UInt32(payload.count)
+        header.append(UInt8((n >> 16) & 0xFF))
+        header.append(UInt8((n >> 8) & 0xFF))
+        header.append(UInt8(n & 0xFF))
+        header.append(type)
+        var sid = streamId.littleEndian
+        withUnsafeBytes(of: &sid) { header.append(contentsOf: $0) }
+        var out = header
+        var off = 0
+        var first = true
+        while off < payload.count {
+            if !first { out.append(0xC0 | csid) }
+            let k = min(sendChunkSize, payload.count - off)
+            out.append(payload.subdata(in: off..<(off + k)))
+            off += k
+            first = false
+        }
+        write(out)
+    }
+
     private func send(type: UInt8, streamId: UInt32, payload: Data) {
         let csid: UInt8 = (type == 0x14) ? 3 : 4
         var header = Data()
@@ -314,7 +339,7 @@ final class RTMPClient {
                 cont.append(0xC0 | csid)
                 out.append(cont)
             }
-            let n = min(chunkSize, payload.count - offset)
+            let n = min(sendChunkSize, payload.count - offset)
             out.append(payload.subdata(in: offset..<(offset + n)))
             offset += n
             first = false
@@ -331,10 +356,22 @@ final class RTMPClient {
                 return
             }
             buffer.append(chunk)
+            ackBytes += chunk.count
+            bytesReadTotal += chunk.count
+            if ackBytes >= ackWindow {
+                ackBytes = 0
+                var d = Data()
+                var v = UInt32(bytesReadTotal & 0x7FFFFFFF).bigEndian
+                withUnsafeBytes(of: &v) { d.append(contentsOf: $0) }
+                sendRaw(type: 0x03, streamId: 0, payload: d)
+            }
             parseBuffer()
         }
     }
 
+    private var bytesReadTotal = 0
+    private var videoMsgCount = 0
+    private var audioMsgCount = 0
     private var cursor = 0        // 已消费到的位置，避免每次从头部搬数据
 
     private func available() -> Int { buffer.count - cursor }
@@ -485,22 +522,50 @@ final class RTMPClient {
     private var prevType: [UInt32: UInt8] = [:]
     private var prevLen: [UInt32: Int] = [:]
     private var prevExtended: [UInt32: Bool] = [:]
+    /// 我方发送用的 chunk size（协议：未声明前必须是 128）
+    private var sendChunkSize = 128
+    /// 对端声明的窗口确认大小与已读字节数
+    private var ackWindow = 2500000
+    private var ackBytes = 0
     /// 有些 CDN 要求把 token 挂在 app 上：app = "live?token=..."
     var appIncludesQuery = false
     private var partial: [UInt32: PartialMessage] = [:]
 
     private func handleMessage(_ m: PartialMessage) {
         switch m.typeId {
-        case 0x01:  // Set Chunk Size
+        case 0x01:  // Set Chunk Size（只影响对端→我方）
             if m.data.count >= 4 {
                 chunkSize = Int(be32(m.data, 0) & 0x7FFFFFFF)
                 if chunkSize <= 0 { chunkSize = 128 }
+                AppLog.shared.log("对端 chunk size = \(chunkSize)")
             }
+        case 0x05:  // Window Acknowledgement Size
+            if m.data.count >= 4 {
+                ackWindow = max(1, Int(be32(m.data, 0) & 0x7FFFFFFF))
+            }
+        case 0x06:  // Set Peer Bandwidth：回一个窗口大小
+            if m.data.count >= 4 {
+                let w = be32(m.data, 0)
+                var d = Data(); var v = w.bigEndian
+                withUnsafeBytes(of: &v) { d.append(contentsOf: $0) }
+                sendRaw(type: 0x05, streamId: 0, payload: d)
+            }
+        case 0x04:  // User Control
+            break
         case 0x14:  // AMF0 命令
             handleCommand(m.data)
         case 0x08:  // 音频
+            if audioMsgCount < 3 {
+                audioMsgCount += 1
+                AppLog.shared.log("音频包 #\(audioMsgCount) \(m.data.count) 字节 首字节=\(m.data.first ?? 0)")
+            }
             report(.audio(bytes: m.data, timestamp: m.timestamp))
         case 0x09:  // 视频
+            if videoMsgCount < 3 {
+                videoMsgCount += 1
+                let head = m.data.prefix(5).map { String(format: "%02x", $0) }.joined(separator: " ")
+                AppLog.shared.log("视频包 #\(videoMsgCount) \(m.data.count) 字节 头=\(head)")
+            }
             report(.video(bytes: m.data, timestamp: m.timestamp))
         case 0x12:  // onMetaData（AMF0 数据消息）
             if let meta = AMF0.decodeMetadata(m.data) {

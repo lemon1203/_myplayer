@@ -82,6 +82,7 @@ final class LivePlayer: NSObject {
     private var watchdog: DispatchSourceTimer?
     private var currentURL: String?
     private var coverPending = false
+    private var presentedCount = 0
     /// 是否已试过"token 挂 app 上"这种连法
     private var triedQueryApp = false
     /// 是否允许抓封面（由界面按"自动更新封面 / 是否已有自定义封面"设置）
@@ -403,8 +404,11 @@ final class LivePlayer: NSObject {
             return
         }
         videoQueue.async { [weak self] in
-            self?.formatDescription = fd
-            self?.createSession()
+            guard let self = self else { return }
+            self.formatDescription = fd
+            let dims = CMVideoFormatDescriptionGetDimensions(fd)
+            AppLog.shared.log("avcC 已解析 尺寸=\(dims.width)x\(dims.height) nalLength=\(self.nalLengthSize)")
+            self.createSession()
         }
     }
 
@@ -452,6 +456,7 @@ final class LivePlayer: NSObject {
         }
 
         guard st == noErr, let created = s else {
+            AppLog.shared.log("解码器创建失败 status=\(st)")
             setState(.failed, "解码器创建失败 (\(st))")
             return
         }
@@ -459,7 +464,13 @@ final class LivePlayer: NSObject {
     }
 
     private func decodeToPicture(_ avcc: Data) {
-        guard let s = session, let fd = formatDescription else { return }
+        guard let s = session, let fd = formatDescription else {
+            if decodeErrors < 3 {
+                decodeErrors += 1
+                AppLog.shared.log("解码会话尚未建立，丢帧（\(avcc.count) 字节）")
+            }
+            return
+        }
         guard let bb = makeBlockBuffer(avcc) else { return }
 
         var sampleSize = avcc.count
@@ -488,6 +499,9 @@ final class LivePlayer: NSObject {
             guard let self = self else { return }
             if status != noErr || imageBuffer == nil {
                 self.decodeErrors += 1
+                if self.decodeErrors <= 3 {
+                    AppLog.shared.log("解码失败 status=\(status) 有图=\(imageBuffer != nil)")
+                }
                 if self.decodeErrors == 6 {
                     self.videoQueue.async { self.createSession() }
                     self.decodeErrors = 0
@@ -576,10 +590,17 @@ final class LivePlayer: NSObject {
             sampleBufferOut: &sb)
         guard st == noErr, let sample = sb else { return }
 
-        if layer.status == .failed { layer.flush() }
+        if layer.status == .failed || layer.requiresFlushToResumeDecoding {
+            layer.flush()
+            AppLog.shared.log("图层已重置 status=\(layer.status.rawValue) needFlush=\(layer.requiresFlushToResumeDecoding)")
+        }
+        if presentedCount < 3 {
+            AppLog.shared.log("上屏 #\(presentedCount + 1) 尺寸=\(Int(w))x\(Int(h)) ready=\(layer.isReadyForMoreMediaData) lsize=\(Int(displayView.bounds.width))x\(Int(displayView.bounds.height))")
+        }
         if layer.isReadyForMoreMediaData {
             layer.enqueue(sample)
             framesDecoded += 1
+            presentedCount += 1
         } else {
             sampleLock.lock()
             pendingSample = sample
