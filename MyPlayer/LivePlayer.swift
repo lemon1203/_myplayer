@@ -408,6 +408,7 @@ final class LivePlayer: NSObject {
         var s: VTDecompressionSession?
         var st: OSStatus = -1
         if forceHW {
+            // 部署目标 17.0：这两个常量可直接用
             let spec: [String: Any] = [
                 kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder as String: true,
                 kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder as String: false
