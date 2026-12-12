@@ -434,12 +434,7 @@ struct SettingsView: View {
         }
     }
 
-    private func bullet(_ s: String) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Circle().fill(tm.accent).frame(width: 4, height: 4).padding(.top, 6)
-            Text(s).font(.footnote).foregroundStyle(Theme.textSecondary)
-        }
-    }
+
 
     private func line(_ k: String, _ v: String) -> some View {
         HStack {

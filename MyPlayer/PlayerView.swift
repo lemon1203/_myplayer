@@ -1,6 +1,7 @@
 import SwiftUI
 import MobileVLCKit
 import AVKit
+import AVFoundation
 import Darwin
 
 // MARK: - 画面填充
@@ -142,6 +143,39 @@ struct PlayerView: View {
 
             if showControls && holder.errorText == nil {
                 if locked { lockOnly } else { bars }
+            }
+
+            if holder.isStalled && holder.errorText == nil {
+                VStack {
+                    Spacer()
+                    HStack(spacing: 14) {
+                        Button {
+                            holder.retryWithNextProfile()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 13, weight: .semibold))
+                                Text("画面卡住 · 换档重试")
+                                    .font(.footnote.weight(.semibold))
+                            }
+                            .padding(.horizontal, 16).padding(.vertical, 10)
+                            .liquidCapsule()
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            holder.retryWithDefaultProfile()
+                        } label: {
+                            Text("用默认档")
+                                .font(.footnote.weight(.medium))
+                                .padding(.horizontal, 14).padding(.vertical, 10)
+                                .liquidCapsule()
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.bottom, 96)
+                }
             }
 
             if let t = toast { toastView(t) }
@@ -578,6 +612,7 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     private var pausedByUser = false
     private var stallRetries = 0
     @Published var stallHint = ""
+    @Published var isStalled = false
     private var lastBytes: UInt64 = 0
     private var lastSample = Date()
     private var stopped = false
@@ -636,6 +671,7 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         stableSince = Date()
         lastTimeEvent = Date()
         pausedByUser = false
+        isStalled = false
         stallRetries = 0
         stallHint = ""
         currentURL = urlString
@@ -664,7 +700,7 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     private var stableLevel = 0
 
     // 前缀改成 pp2_：上一版按 URL 记下的档位一律作废，避免劣化配置被记住
-    private func profileKey(_ s: String) -> String { "pp2_" + s.stableHash }
+    private func profileKey(_ s: String) -> String { "pp3_" + s.stableHash }
 
     private func loadProfile(_ s: String) {
         profileLevel = UserDefaults.standard.integer(forKey: profileKey(s))
@@ -708,7 +744,11 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
 
 
 
+    private var restartPending = false
+
     func restart(urlString: String) {
+        if restartPending { return }      // 防止连点叠加多次重连
+        restartPending = true
         // 重连前先把录制正常收尾，让 libvlc 把文件写完
         if isRecording {
             isRecording = false
@@ -716,7 +756,9 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         }
         player.stop()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-            guard let self, !self.stopped else { return }
+            guard let self else { return }
+            self.restartPending = false
+            guard !self.stopped else { return }
             self.start(urlString: urlString)
         }
     }
@@ -726,6 +768,7 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     }
 
     func shutdown() {
+        restartPending = false
         // 顺序要紧：先让 libvlc 收尾录制，再停播放器
         if isRecording {
             isRecording = false
@@ -913,7 +956,12 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         }
 
         let cur = Double(player.time.intValue) / 1000.0
-        if cur >= 0, abs(elapsed - cur) > 0.3 { elapsed = cur }
+        if cur >= 0, abs(elapsed - cur) > 0.3 {
+            elapsed = cur
+            // 只要时间在走就刷新"还活着"的时间戳，
+            // 不依赖 mediaPlayerTimeChanged 回调是否送达，避免误判卡住
+            lastTimeEvent = Date()
+        }
 
         if !isLive, duration > 0 {
             let frac = Float(min(1, max(0, cur / duration)))
@@ -932,23 +980,40 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     /// 用 isPlaying 判断就永远不会触发（上一版就是这么失效的）。
     /// 注意：*不* 自动记住档位——上一版按 URL 记档位，把原本正常的流
     /// 记到了劣化配置上，结果反而永远卡。
+    /// 卡住检测：只提示，**不自动重连**。
+    /// 之前版本一检测到卡就自动升档重连，误判时会不停重连，
+    /// 把本来能播的流也打断——所以改成用户点一下才切换。
     private func watchForStall() {
-        guard let s = currentURL, !pausedByUser else { return }
-        guard let last = lastTimeEvent else { return }
-
+        guard let last = lastTimeEvent, !pausedByUser, !stopped else { return }
         let gap = Date().timeIntervalSince(last)
-        // 刚开播给 8 秒宽限（慢源起播要时间），之后 5 秒没回调就判定卡住
-        let limit: Double = stableSince == nil ? 8 : 5
-        if gap <= limit { return }
+        let limit: Double = stableSince == nil ? 10 : 6
+        if gap > limit {
+            if !isStalled {
+                isStalled = true
+                VLCMonitor.shared.dumpToFile(tag: "stall")
+            }
+        } else if isStalled {
+            isStalled = false
+        }
+    }
 
+    /// 用户点「切换档位重试」时调用
+    func retryWithNextProfile() {
+        guard let s = currentURL else { return }
         if profileLevel < 5 { profileLevel += 1 }
-        stallRetries += 1
-        let saved = VLCMonitor.shared.dumpToFile(tag: "stall")
-        stallHint = "画面 \(Int(gap)) 秒没动，已切到档位 \(profileLevel) 重连"
-            + (saved ? "（日志已存）" : "")
-
-        stableSince = nil          // 重连后重新给宽限
+        isStalled = false
         lastTimeEvent = Date()
+        stableSince = nil
+        restart(urlString: s)
+    }
+
+    /// 回到档位 0 重试（用户觉得当前档位更差时用）
+    func retryWithDefaultProfile() {
+        guard let s = currentURL else { return }
+        profileLevel = 0
+        isStalled = false
+        lastTimeEvent = Date()
+        stableSince = nil
         restart(urlString: s)
     }
 

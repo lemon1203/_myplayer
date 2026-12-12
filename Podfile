@@ -4,11 +4,13 @@ use_frameworks!
 install! 'cocoapods', :deterministic_uuids => false
 
 target 'MyPlayer' do
-  # 播放内核：libVLC
-  # 注意：不要在这里再加 ffmpeg-kit —— MobileVLCKit 内部已静态链接一份 ffmpeg，
-  # 两份同时存在会在链接阶段报 duplicate symbol。
-  # 若要走 FFmpeg 自建管线，必须整体移除 MobileVLCKit，二选一。
+  # 内核一：libVLC（默认）
   pod 'MobileVLCKit', '~> 3.6'
+
+  # 内核二：FFmpeg（bilibili/ijkplayer 的预编译 framework）
+  # VLC 播不稳的 RTMP 直播源改由它播。
+  # 两者都是动态 framework，可共存，不会像静态库那样 duplicate symbol。
+  pod 'ijkplayer', '1.1.3'
 end
 
 post_install do |installer|

@@ -24,6 +24,7 @@ struct MediaView: View {
     @State private var toast: String?
     @State private var gridColumns = 3
     @State private var showMatrix = false
+    @State private var playingIJK: StreamItem?
     @State private var showHidden = false
     @State private var editMode = false
     @State private var groupByPlatform = false
@@ -136,8 +137,17 @@ struct MediaView: View {
         } message: {
             Text(store.pendingURL ?? "")
         }
+        .onReceive(store.$importMessage) { msg in
+            // 前台从 URL Scheme 导入时，用界面内提示反馈（后台才发系统通知）
+            guard let msg, !msg.isEmpty else { return }
+            flash(msg)
+            store.importMessage = nil
+        }
         .fullScreenCover(isPresented: $showMatrix) {
             MatrixView().environmentObject(store)
+        }
+        .fullScreenCover(item: $playingIJK) { item in
+            IJKPlayerView(item: item).environmentObject(store)
         }
         .fullScreenCover(item: $playing) { item in
             PlayerView(item: item).environmentObject(store)
@@ -271,6 +281,11 @@ struct MediaView: View {
                 } label: {
                     Label(item.isHidden ? "取消隐藏" : "隐藏", systemImage: "eye.slash")
                 }
+                Button {
+                    playingIJK = item
+                } label: {
+                    Label("用 FFmpeg 内核播放", systemImage: "cpu")
+                }
                 Button(role: .destructive) {
                     withAnimation { store.remove(item) }
                 } label: { Label("删除", systemImage: "trash") }
@@ -323,15 +338,7 @@ struct MediaView: View {
             .contentShape(Rectangle())
     }
 
-    private func placeholderArt(_ item: StreamItem) -> some View {
-        ZStack {
-            LinearGradient(colors: [Color(hex: 0x24242A), Color(hex: 0x16161A)],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
-            Image(systemName: "play.rectangle")
-                .font(.system(size: Theme.iconInline, weight: .light))
-                .foregroundStyle(Color.white.opacity(0.22))
-        }
-    }
+
 
     // MARK: - 空状态
 
@@ -575,7 +582,11 @@ final class CoverCache {
 
     func image(at url: URL?) -> UIImage? {
         guard let url = url, url.isFileURL else { return nil }
-        let key = url.path as NSString
+        // 缓存键带上文件修改时间：封面重新抓取后 mtime 变了，
+        // 旧图自然失效，否则界面永远显示第一次抓到的那张。
+        let mtime = (try? FileManager.default
+            .attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? nil
+        let key = (url.path + "|" + String(mtime?.timeIntervalSince1970 ?? 0)) as NSString
         if let hit = cache.object(forKey: key) { return hit }
         guard let img = UIImage(contentsOfFile: url.path) else { return nil }
         cache.setObject(img, forKey: key)
