@@ -2,6 +2,42 @@ import Foundation
 
 /// 一条播放流。字段名与 iplayer2:// 载荷规范一一对应，
 /// 字段名与导入链接的 JSON 一致，可直接解码。
+extension StreamItem {
+    /// 手写解码：默认值对自动合成的 Decodable 不起作用，
+    /// 缺字段会直接抛 keyNotFound。这里缺什么就用默认值补。
+    ///  · 多彩 payload 里没有 id / addedAt / isHidden
+    ///  · 旧版存档里也没有 isHidden / isOnline
+    /// 不手写的话，导入会失败、旧列表会变空。
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+
+        id = (try? c.decode(UUID.self, forKey: .id)) ?? UUID()
+        url = try c.decode(String.self, forKey: .url)
+
+        platform  = (try? c.decodeIfPresent(String.self, forKey: .platform)) ?? nil
+        remark    = (try? c.decodeIfPresent(String.self, forKey: .remark)) ?? nil
+        aesKey    = (try? c.decodeIfPresent(String.self, forKey: .aesKey)) ?? nil
+
+        roomName   = (try? c.decodeIfPresent(String.self, forKey: .roomName)) ?? nil
+        roomId     = (try? c.decodeIfPresent(String.self, forKey: .roomId)) ?? nil
+        anchorName = (try? c.decodeIfPresent(String.self, forKey: .anchorName)) ?? nil
+        anchorId   = (try? c.decodeIfPresent(String.self, forKey: .anchorId)) ?? nil
+
+        coverImage = (try? c.decodeIfPresent(String.self, forKey: .coverImage)) ?? nil
+        hot        = (try? c.decodeIfPresent(String.self, forKey: .hot)) ?? nil
+        type       = (try? c.decodeIfPresent(String.self, forKey: .type)) ?? nil
+        typeInfo   = (try? c.decodeIfPresent(String.self, forKey: .typeInfo)) ?? nil
+        typeImage  = (try? c.decodeIfPresent(String.self, forKey: .typeImage)) ?? nil
+        typeColor  = (try? c.decodeIfPresent(String.self, forKey: .typeColor)) ?? nil
+        autoUpdateJS = (try? c.decodeIfPresent(Bool.self, forKey: .autoUpdateJS)) ?? nil
+
+        addedAt      = (try? c.decode(Date.self, forKey: .addedAt)) ?? Date()
+        lastPlayedAt = (try? c.decodeIfPresent(Date.self, forKey: .lastPlayedAt)) ?? nil
+        isOnline     = (try? c.decodeIfPresent(Bool.self, forKey: .isOnline)) ?? nil
+        isHidden     = (try? c.decodeIfPresent(Bool.self, forKey: .isHidden)) ?? false
+    }
+}
+
 extension String {
     /// 稳定哈希（djb2），用来做封面文件名
     var stableHash: String {

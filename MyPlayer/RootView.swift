@@ -78,39 +78,4 @@ struct RootView: View {
     }
 }
 
-/// 录像 / 截图的占位页
-struct PlaceholderView: View {
-    let title: String
-    let icon: String
-    let empty: String
-    let detail: String
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(title)
-                .font(.largeTitle.weight(.bold))
-                .foregroundStyle(Theme.textPrimary)
-                .padding(.horizontal, 20)
-                .padding(.top, 14)
-
-            Spacer()
-
-            VStack(spacing: 14) {
-                Image(systemName: icon)
-                    .font(.system(size: Theme.iconHero, weight: .ultraLight))
-                    .foregroundStyle(Color.white.opacity(0.28))
-                Text(empty)
-                    .font(.headline)
-                    .foregroundStyle(Theme.textPrimary)
-                Text(detail)
-                    .font(.footnote)
-                    .foregroundStyle(Theme.textSecondary)
-                    .multilineTextAlignment(.center)
-            }
-            .frame(maxWidth: .infinity)
-
-            Spacer()
-            Spacer()
-        }
-    }
-}

@@ -6,8 +6,8 @@ import AVFoundation
 ///
 /// 所有调用都对着 ios/IJKMediaPlayer 的真实头文件写：
 ///   IJKFFMoviePlayerController.h / IJKMediaPlayback.h / IJKFFOptions.h
-///   · initWithContentURL:withOptions:      （没有单参数版本）
-///   · IJKFFOptions.optionsByDefault()      （不是 byDefault）
+///   · initWithContentURL:withOptions:      （无单参版本；返回值是可选，必须解包）
+///   · IJKFFOptions.byDefault()              （ObjC 名 optionsByDefault，Swift 已改名）
 ///   · setPlayerOptionIntValue(_:forKey:)   （在 controller 上，不用类别枚举）
 ///   · playbackState / loadState / currentPlaybackTime / duration
 ///   · scalingMode = .aspectFit / playbackVolume
@@ -51,8 +51,12 @@ final class IJKEngine: ObservableObject {
         guard let u = URL(string: urlString) else { return false }
         stopCurrent()
 
-        let options = IJKFFOptions.optionsByDefault()
-        let c = IJKFFMoviePlayerController(contentURL: u, with: options)
+        // Swift 里类方法叫 byDefault()（optionsByDefault 自 Swift 3 起弃用）；
+        // initWithContentURL:withOptions: 返回可选值，必须解包
+        let options = IJKFFOptions.byDefault()
+        guard let c = IJKFFMoviePlayerController(contentURL: u, with: options) else {
+            return false
+        }
         c.scalingMode = .aspectFit
         c.shouldAutoplay = true
         c.view.backgroundColor = .black

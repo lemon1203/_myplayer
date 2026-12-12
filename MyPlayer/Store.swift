@@ -33,8 +33,14 @@ final class StreamStore: ObservableObject {
         guard let data = try? Data(contentsOf: fileURL) else { return }
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .iso8601
-        if let list = try? dec.decode([StreamItem].self, from: data) {
-            items = list
+        do {
+            items = try dec.decode([StreamItem].self, from: data)
+        } catch {
+            // 解不出来先备份原文件：否则下一次 save() 会直接把用户数据覆盖掉
+            let bak = fileURL.appendingPathExtension("bak")
+            try? FileManager.default.removeItem(at: bak)
+            try? FileManager.default.copyItem(at: fileURL, to: bak)
+            items = []
         }
     }
 

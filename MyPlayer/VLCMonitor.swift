@@ -62,13 +62,5 @@ final class VLCMonitor: NSObject, VLCLogging {
         }
     }
 
-    /// 找有没有解码/时钟/网络相关的错误关键字
-    func errorHints() -> [String] {
-        let keys = ["error", "failed", "unable", "timeout", "no vout", "cannot",
-                    "dropped", "late", "desync", "corrupt", "invalid"]
-        return lines.suffix(40).filter { line in
-            let low = line.lowercased()
-            return keys.contains { low.contains($0) }
-        }
-    }
+
 }

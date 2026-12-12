@@ -189,14 +189,6 @@ extension View {
         }
     }
 
-    @ViewBuilder
-    func liquidRounded(_ radius: CGFloat = 16) -> some View {
-        if #available(iOS 26.0, *) {
-            self.glassEffect(.regular, in: .rect(cornerRadius: radius))
-        } else {
-            self.glassRounded(radius)
-        }
-    }
 }
 
 // MARK: - 卡片
@@ -216,36 +208,6 @@ struct GlassCard<Content: View>: View {
             .overlay(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .strokeBorder(Theme.cardStroke, lineWidth: 0.5)
-            )
-    }
-}
-
-struct PressableCard<Content: View>: View {
-    var radius: CGFloat = Theme.cardRadius
-    var action: () -> Void
-    @ViewBuilder var content: Content
-
-    @State private var pressed = false
-
-    var body: some View {
-        content
-            .background(
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(pressed ? Theme.cardPressed : Theme.cardFill)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(pressed ? Theme.accent.opacity(0.3) : Theme.cardStroke,
-                                  lineWidth: 0.5)
-            )
-            .scaleEffect(pressed ? 0.985 : 1)
-            .animation(.easeOut(duration: 0.13), value: pressed)
-            .contentShape(Rectangle())
-            .onTapGesture { action() }
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { _ in if !pressed { pressed = true } }
-                    .onEnded   { _ in pressed = false }
             )
     }
 }
@@ -272,20 +234,6 @@ struct IconTile: View {
 }
 
 // MARK: - 分组
-
-struct GroupHeader: View {
-    let text: String
-    var body: some View {
-        Text(text)
-            .font(Theme.groupTitle)
-            .foregroundStyle(Theme.textDecorative)
-            .textCase(.uppercase)
-            .kerning(0.6)
-            .padding(.horizontal, Theme.hPad + 2)
-            .padding(.bottom, 8)
-            .accessibilityAddTraits(.isHeader)
-    }
-}
 
 struct RowDivider: View {
     var inset: CGFloat = 62
@@ -334,48 +282,7 @@ struct SettingRow<Trailing: View>: View {
 
 // MARK: - 空状态
 
-struct EmptyGlyph: View {
-    let symbol: String
-    var body: some View {
-        ZStack {
-            Circle()
-                .fill(Color.white.opacity(0.05))
-                .frame(width: 96, height: 96)
-                .blur(radius: 16)
-            Circle()
-                .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
-                .frame(width: 84, height: 84)
-            Image(systemName: symbol)
-                .font(.system(size: 32, weight: .light))
-                .foregroundStyle(Theme.textSecondary)
-        }
-        .accessibilityHidden(true)
-    }
-}
-
 // MARK: - 直播状态点
-
-/// 唯一的有彩色元素：ON AIR
-struct LiveDot: View {
-    @State private var pulse = false
-    var body: some View {
-        Circle()
-            .fill(Theme.live)
-            .frame(width: 6, height: 6)
-            .overlay(
-                Circle()
-                    .stroke(Theme.live.opacity(0.5), lineWidth: 1)
-                    .scaleEffect(pulse ? 2.4 : 1)
-                    .opacity(pulse ? 0 : 1)
-            )
-            .onAppear {
-                withAnimation(.easeOut(duration: 1.6).repeatForever(autoreverses: false)) {
-                    pulse = true
-                }
-            }
-            .accessibilityLabel("直播中")
-    }
-}
 
 // MARK: - 安全区
 
