@@ -784,9 +784,9 @@ final class LivePlayer: NSObject {
             p.play()
             engine = e
             node = p
-            AppLog.shared.log("音频就绪 采样率=\(rate) 声道=\(ch)")
-        audioReady = true
+            audioReady = true
             audioMixerVolume = { [weak p] v in p?.volume = v }
+            AppLog.shared.log("音频引擎已启动 采样率=\(sampleRate) 声道=\(channels)")
         } catch {
             setState(.failed, "音频引擎启动失败")
         }
