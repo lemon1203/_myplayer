@@ -282,20 +282,9 @@ struct MediaView: View {
         // 这是唯一不会把图片拉变形的写法：
         //   scaledToFill 只裁不拉伸，clipShape 负责裁掉溢出部分。
         Color.white.opacity(0.06)
-            .aspectRatio(1, contentMode: .fit)
+            .aspectRatio(16.0 / 9.0, contentMode: .fit)
             .overlay {
-                if let u = item.displayCoverURL {
-                    AsyncImage(url: u) { phase in
-                        switch phase {
-                        case .success(let img):
-                            img.resizable().scaledToFill()
-                        default:
-                            placeholderArt(item)
-                        }
-                    }
-                } else {
-                    placeholderArt(item)
-                }
+                CoverImage(item: item)
             }
             .overlay(alignment: .bottom) {
                 ZStack(alignment: .bottomLeading) {
@@ -333,7 +322,6 @@ struct MediaView: View {
             )
             .contentShape(Rectangle())
     }
-
 
     private func placeholderArt(_ item: StreamItem) -> some View {
         ZStack {
@@ -578,3 +566,58 @@ struct AddStreamView: View {
         .padding(.horizontal, 14)
     }
 }
+
+/// 封面图缓存：本地抓帧是几十 KB 的 jpg，直接同步读 + 内存缓存，
+/// 不走 AsyncImage（AsyncImage 会把图片按自身尺寸撑开，导致卡片变形）。
+final class CoverCache {
+    static let shared = CoverCache()
+    private let cache = NSCache<NSString, UIImage>()
+
+    func image(at url: URL?) -> UIImage? {
+        guard let url = url, url.isFileURL else { return nil }
+        let key = url.path as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+        guard let img = UIImage(contentsOfFile: url.path) else { return nil }
+        cache.setObject(img, forKey: key)
+        return img
+    }
+
+    func store(_ image: UIImage, for url: URL) {
+        cache.setObject(image, forKey: url.path as NSString)
+    }
+}
+
+/// 封面视图：本地文件优先，其次远程 coverImage（下载后转成 UIImage）。
+/// 统一 scaledToFill + 外层 clipped，只裁不拉伸。
+struct CoverImage: View {
+    let item: StreamItem
+    @State private var remote: UIImage?
+
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [Color(hex: 0x24242A), Color(hex: 0x16161A)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+            if let local = CoverCache.shared.image(at: item.localCoverURL) {
+                Image(uiImage: local).resizable().scaledToFill()
+            } else if let img = remote {
+                Image(uiImage: img).resizable().scaledToFill()
+            } else {
+                Image(systemName: "play.rectangle")
+                    .font(.system(size: Theme.iconInline, weight: .light))
+                    .foregroundStyle(Color.white.opacity(0.22))
+            }
+        }
+        .clipped()
+        .task(id: item.coverImage) { await loadRemote() }
+    }
+
+    private func loadRemote() async {
+        guard CoverCache.shared.image(at: item.localCoverURL) == nil,
+              let u = item.coverURL, !u.isFileURL else { return }
+        guard let (data, _) = try? await URLSession.shared.data(from: u),
+              let img = UIImage(data: data) else { return }
+        await MainActor.run { remote = img }
+    }
+}
+
+// MARK: - 媒体库主体

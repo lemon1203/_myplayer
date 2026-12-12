@@ -8,6 +8,7 @@ struct SettingsView: View {
     @AppStorage("coverRefresh")   private var coverRefresh: Int = 60
     @AppStorage("onlineCheck")    private var onlineCheck: Int = 60
     @AppStorage("forceHWDecode")  private var forceHWDecode: Bool = false
+    @AppStorage("cachingMs")      private var cachingMs: Int = 2000
     @AppStorage("autoRotate")     private var autoRotate: Bool = true
     @AppStorage("bgRecord")       private var bgRecord: Bool = false
 
@@ -92,7 +93,30 @@ struct SettingsView: View {
 
                     // 播放设置
                     group("播放设置") {
-                        SettingRow(symbol: "cpu", title: "强制硬件解码") {
+                        SettingRow(symbol: "tray.and.arrow.down",
+                                   title: "播放缓冲",
+                                   subtitle: cachingSubtitle) {
+                            Menu {
+                                Button("低延迟 1 秒") { cachingMs = 1000 }
+                                Button("平衡 2 秒") { cachingMs = 2000 }
+                                Button("稳定 4 秒") { cachingMs = 4000 }
+                                Button("激进 6 秒") { cachingMs = 6000 }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Text(cachingLabel)
+                                        .font(.subheadline)
+                                        .foregroundStyle(Theme.textSecondary)
+                                    Image(systemName: "chevron.up.chevron.down")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(Theme.textTertiary)
+                                }
+                            }
+                        }
+                        RowDivider()
+
+                        SettingRow(symbol: "cpu",
+                                   title: "强制硬件解码",
+                                   subtitle: forceHWDecode ? "固定使用硬件解码" : "由内核自动选择（推荐）") {
                             Toggle("", isOn: $forceHWDecode)
                                 .labelsHidden()
                                 .tint(tm.accent)
@@ -466,6 +490,22 @@ struct SettingsView: View {
         let i = opts.firstIndex(of: onlineCheck) ?? 2
         onlineCheck = opts[(i + 1) % opts.count]
         flash("在线检测：\(intervalLabel(onlineCheck))")
+    }
+
+    private var cachingLabel: String {
+        switch cachingMs {
+        case 1000: return "1 秒"
+        case 2000: return "2 秒"
+        case 4000: return "4 秒"
+        case 6000: return "6 秒"
+        default:   return "\(cachingMs / 1000) 秒"
+        }
+    }
+
+    private var cachingSubtitle: String {
+        cachingMs <= 1000 ? "起播最快，抖动大的源会反复卡"
+            : cachingMs >= 6000 ? "最抗抖，但起播和换台慢"
+            : "越大越抗抖，起播越慢"
     }
 
     private func intervalLabel(_ v: Int) -> String {

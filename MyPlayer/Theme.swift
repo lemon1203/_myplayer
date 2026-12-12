@@ -376,3 +376,13 @@ struct LiveDot: View {
             .accessibilityLabel("直播中")
     }
 }
+
+// MARK: - 安全区
+
+extension UIApplication {
+    /// 底部安全区高度（有 Home 指示条的机型是 34pt，SE 这类是 0）
+    var bottomSafeInset: CGFloat {
+        (connectedScenes.compactMap { $0 as? UIWindowScene })
+            .first?.windows.first?.safeAreaInsets.bottom ?? 0
+    }
+}

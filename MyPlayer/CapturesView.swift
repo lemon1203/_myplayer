@@ -213,13 +213,14 @@ struct ShotsView: View {
 
     /// 正方形格子：Color.clear 定尺寸，overlay 填图，clipShape 裁剪
     private func shotCell(_ url: URL) -> some View {
-        Color.white.opacity(0.06)
+        Color.black.opacity(0.9)
             .aspectRatio(1, contentMode: .fit)
             .overlay {
                 if let img = UIImage(contentsOfFile: url.path) {
+                    // 按图片自身比例完整显示，只留黑边，绝不拉伸
                     Image(uiImage: img)
                         .resizable()
-                        .scaledToFill()
+                        .scaledToFit()
                 } else {
                     Image(systemName: "photo")
                         .font(.system(size: Theme.iconInline))

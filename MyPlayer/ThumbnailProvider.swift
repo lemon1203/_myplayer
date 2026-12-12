@@ -11,6 +11,10 @@ final class ThumbnailProvider: NSObject, VLCMediaThumbnailerDelegate {
     /// 每抓到一张就回调一次，界面据此刷新
     var onFinished: (() -> Void)?
 
+    /// 播放期间置为 true：抓封面会用同一条地址再开一路连接，
+    /// 很多直播服务一个 token 只允许一条连接，会把正在播的那条踢掉。
+    var suspended = false
+
     private var queue: [String] = []
     private var current: VLCMediaThumbnailer?
     private var currentURL = ""
@@ -27,6 +31,7 @@ final class ThumbnailProvider: NSObject, VLCMediaThumbnailerDelegate {
     // MARK: - 排队
 
     func enqueue(_ url: String, force: Bool = false) {
+        guard !suspended else { return }
         guard !url.isEmpty else { return }
         if !force, FileManager.default.fileExists(atPath: coverURL(for: url).path) { return }
         if currentURL == url { return }
@@ -44,6 +49,7 @@ final class ThumbnailProvider: NSObject, VLCMediaThumbnailerDelegate {
     }
 
     private func start(_ url: String) {
+        guard !suspended else { next(); return }
         guard let u = URL(string: url) else { next(); return }
         currentURL = url
 
@@ -52,10 +58,9 @@ final class ThumbnailProvider: NSObject, VLCMediaThumbnailerDelegate {
         let thumbnailer = VLCMediaThumbnailer(media: media,
                                               delegate: self,
                                               andVLCLibrary: nil)
-        thumbnailer.thumbnailWidth = 640
-        thumbnailer.thumbnailHeight = 360
-        // cropsToFit / preciseSeek / hardwareDecodingEnabled 只有 VLCKit master 有，
-        // MobileVLCKit 3.7.5 没有这三个属性，不能写
+        // 不要设 thumbnailWidth/Height：3.7.5 的实现会按视频轨道比例在里面缩放，
+        // 但如果轨道信息还没解析出来，它就会退回这个盒子尺寸硬拉伸。
+        // 留空则用默认盒子，同样按比例缩放；关键是界面按 16:9 裁切显示。
 
         current = thumbnailer
         thumbnailer.fetchThumbnail()

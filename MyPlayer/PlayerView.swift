@@ -82,12 +82,12 @@ final class VLCHostViewController: UIViewController {
 /// MobileVLCKit 3.7.5 没有 VLCDrawable / PiP 协议，
 /// 所以渲染目标仍然是普通 UIView（player.drawable = view）。
 struct VLCPlayerSurface: UIViewControllerRepresentable {
-    let player: VLCMediaPlayer
+    let holder: PlayerHolder
 
     func makeUIViewController(context: Context) -> VLCHostViewController {
         let vc = VLCHostViewController()
-        vc.onReady = { [weak player] view in
-            player?.drawable = view
+        vc.onReady = { [weak holder] view in
+            holder?.attachDrawable(to: view)
         }
         return vc
     }
@@ -119,7 +119,7 @@ struct PlayerView: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            VLCPlayerSurface(player: holder.player)
+            VLCPlayerSurface(holder: holder)
                 .ignoresSafeArea()
 
             if holder.buffering && holder.errorText == nil {
@@ -148,8 +148,14 @@ struct PlayerView: View {
         }
         .statusBarHidden(true)
         .sheet(isPresented: $showDebug) { debugSheet }
+        .onChange(of: holder.stallHint) { hint in
+            if !hint.isEmpty { flash(hint) }
+        }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
+            // 播放期间不抓封面、不跑到线检测：避免抢同一条流的连接
+            ThumbnailProvider.shared.suspended = true
+            store.stopTimers()
             store.markPlayed(item)
             holder.start(urlString: item.url)
             holder.applyFill(fill)      // 按上次选的画面填充
@@ -157,6 +163,9 @@ struct PlayerView: View {
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
+            ThumbnailProvider.shared.suspended = false
+            store.startTimers()
+            holder.detachDrawable()
             holder.shutdown()
             store.coverTick &+= 1
         }
@@ -189,10 +198,14 @@ struct PlayerView: View {
     }
 
     private var bars: some View {
-        VStack(spacing: 0) {
-            topRow
-            Spacer()
-            bottomBar
+        ZStack(alignment: .leading) {
+            VStack(spacing: 0) {
+                topRow
+                Spacer()
+                bottomBar
+            }
+            // 锁按钮固定在左侧中间
+            lockButton.padding(.leading, 18)
         }
         .transition(.opacity)
     }
@@ -325,7 +338,9 @@ struct PlayerView: View {
             .liquidCapsule()
         }
         .padding(.horizontal, 16)
-        .padding(.bottom, 26)
+        // 参考 App 实测底栏距屏幕底 ≈ 38pt；这里按实际安全区反算，
+        // 保证任何机型都落在同一位置（有 Home 条 34pt → 4pt 内边距）
+        .padding(.bottom, max(0, 38 - UIApplication.shared.bottomSafeInset))
     }
 
     private func barButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
@@ -349,13 +364,19 @@ struct PlayerView: View {
         总时长：\(holder.duration > 0 ? timeStr(holder.duration) : "直播流")
         是否直播：\(holder.isLive ? "是" : "否")
         正在录制：\(holder.isRecording ? "是" : "否")
+        录制方式：\(holder.recordMethod)
         录制结果：\(holder.recordResult.isEmpty ? "-" : holder.recordResult)
         录制文件：\(holder.recordingName)
         视频输出：\(holder.player.hasVideoOut ? "有" : "无")
+        播放档位：\(holder.profileLevel)（0默认/1关硬解/2大缓冲/3单线程）
+        当前缓冲：\(UserDefaults.standard.object(forKey: "cachingMs") == nil ? 2000 : UserDefaults.standard.integer(forKey: "cachingMs")) ms
         后台录播：\(UserDefaults.standard.bool(forKey: "bgRecord") ? "开" : "关")
         画面填充：\(fill.title)
         播放倍速：\(rateLabel)
         流地址：\(item.url)
+
+        —— 内核日志（最近）——
+        \(VLCMonitor.shared.recent(14))
         """
     }
 
@@ -364,9 +385,23 @@ struct PlayerView: View {
             Theme.bg.ignoresSafeArea()
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("调试信息")
-                        .font(.headline)
-                        .foregroundStyle(Theme.textPrimary)
+                    HStack {
+                        Text("调试信息")
+                            .font(.headline)
+                            .foregroundStyle(Theme.textPrimary)
+                        Spacer()
+                        Button {
+                            UIPasteboard.general.string = VLCMonitor.shared.recent(60)
+                            flash("日志已复制到剪贴板")
+                        } label: {
+                            Text("复制日志")
+                                .font(.footnote.weight(.semibold))
+                                .padding(.horizontal, 12).padding(.vertical, 6)
+                                .background(Theme.accent, in: Capsule())
+                                .foregroundStyle(.white)
+                        }
+                        .buttonStyle(.plain)
+                    }
                     Text(debugText)
                         .font(.system(.footnote, design: .monospaced))
                         .foregroundStyle(Theme.textSecondary)
@@ -447,11 +482,12 @@ struct PlayerView: View {
             .appendingPathComponent("shot_\(ms)_\(Int.random(in: 1000...9999)).jpg").path
 
         // 首帧刚出来时 vout 可能还没稳定，失败就再试一次
-        if holder.player.hasVideoOut, VLCSaveSnapshotSafe(holder.player, path, 1280, 720) {
+        // 宽高传 0 表示用视频原始尺寸，否则竖屏流会被压成 16:9
+        if holder.player.hasVideoOut, VLCSaveSnapshotSafe(holder.player, path, 0, 0) {
             afterSnapshot(path)
         } else {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
-                if VLCSaveSnapshotSafe(holder.player, path, 1280, 720) {
+                if VLCSaveSnapshotSafe(holder.player, path, 0, 0) {
                     afterSnapshot(path)
                 } else {
                     flash("这个流不支持截图")
@@ -518,15 +554,23 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     @Published var bitrateText = "--"
     @Published var isRecording = false
     @Published var recordingName = "-"
+    @Published var recordMethod = "-"
     /// 停止录制后的结果说明（文件大小 / 失败原因），给界面提示用
     @Published var recordResult = ""
 
     private var pollTimer: Timer?
     private var backgroundPlayer: VLCMediaPlayer?
+    private var drawableReady = false
     private var currentURL: String?
     private var recordURL: URL?
     private var lengthRead = false
     private var lengthTries = 0
+    // 卡住检测：画面停住但内核还在跑时自动重连一次
+    private var lastSeenTime: Int64 = -1
+    private var stallSince: Date?
+    private var stableSince: Date?
+    private var stallRetries = 0
+    @Published var stallHint = ""
     private var lastBytes: UInt64 = 0
     private var lastSample = Date()
     private var stopped = false
@@ -540,6 +584,7 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     override init() {
         super.init()
         player.delegate = self
+        VLCMonitor.installOnce()
         activateAudioSession()
         startPolling()
 
@@ -562,7 +607,17 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         VLCSetAspectRatio(player, mode.aspectValue)
     }
 
+    /// 渲染目标就绪。
+    /// 注意：不要在这里调 play()——这个回调来自 viewDidLayoutSubviews，
+    /// 在布局过程中启动播放会让 vout 初始化和布局互相干扰。上一版就是这么卡住的。
+    func attachDrawable(to container: UIView) {
+        player.drawable = container
+        drawableReady = true
+    }
+
     func start(urlString: String) {
+        // 直接开播。drawable 由 attachDrawable 负责，
+        // 若比 play 晚到，attachDrawable 里会补挂一次。
         guard let u = URL(string: urlString) else {
             errorText = "地址不合法"
             buffering = false
@@ -571,7 +626,13 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         stopped = false
         lengthRead = false
         lengthTries = 0
+        lastSeenTime = -1
+        stallSince = nil
+        stableSince = Date()
+        stallRetries = 0
+        stallHint = ""
         currentURL = urlString
+        loadProfile(urlString)
         activateAudioSession()
         errorText = nil
         buffering = true
@@ -582,31 +643,49 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
 
         player.media = makeMedia(url: u)
         player.play()
-        scheduleCoverCapture(for: urlString)
+    }
+
+    /// 播放档位：0 默认 / 1 关硬解 / 2 关硬解+大缓冲 / 3 再加单线程解码。
+    /// 卡住时自动升档重试，并把对每个链接有效的档位记下来。
+    @Published var profileLevel = 0
+    private var stableLevel = 0
+
+    private func profileKey(_ s: String) -> String { "pp_" + s.stableHash }
+
+    private func loadProfile(_ s: String) {
+        profileLevel = UserDefaults.standard.integer(forKey: profileKey(s))
+    }
+
+    private func saveProfile(_ s: String, level: Int) {
+        UserDefaults.standard.set(level, forKey: profileKey(s))
     }
 
     private func makeMedia(url: URL) -> VLCMedia {
         let media = VLCMedia(url: url)
-        media.addOption(":network-caching=1000")
-        media.addOption(":live-caching=1000")
-        media.addOption(":clock-jitter=0")
-        media.addOption(":clock-synchro=0")
+        let base = UserDefaults.standard.object(forKey: "cachingMs") == nil
+            ? 2000 : UserDefaults.standard.integer(forKey: "cachingMs")
+        let cache = base + (profileLevel >= 2 ? 3000 : 0) + (profileLevel >= 3 ? 3000 : 0)
+        media.addOption(":network-caching=\(cache)")
+        media.addOption(":live-caching=\(cache)")
+        if profileLevel >= 1 {
+            media.addOption(":avcodec-hw=none")
+        }
+        if profileLevel >= 3 {
+            media.addOption(":avcodec-threads=1")
+        }
+
+        // 注意：不要设 :clock-jitter=0 和 :clock-synchro=0。
+        // 这两个是 libvlc 的高级选项，关掉抖动补偿/时钟同步后，
+        // 时间戳不规整的直播流会"动一下就定住"，是典型症状。
+        // 交给内核默认值（jitter 5000、synchro 跟随输入）。
+
         if UserDefaults.standard.bool(forKey: "forceHWDecode") {
             media.addOption(":avcodec-hw=any")
-        } else {
-            media.addOption(":avcodec-hw=none")
         }
         return media
     }
 
-    private func scheduleCoverCapture(for urlString: String) {
-        // 交给官方 VLCMediaThumbnailer：它自己打开媒体取帧，
-        // 不需要隐藏窗口，也不会触发 saveVideoSnapshot 的异常。
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
-            guard let self, !self.stopped, self.player.isPlaying else { return }
-            ThumbnailProvider.shared.enqueue(urlString)
-        }
-    }
+
 
     func restart(urlString: String) {
         // 重连前先把录制正常收尾，让 libvlc 把文件写完
@@ -619,6 +698,10 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
             guard let self, !self.stopped else { return }
             self.start(urlString: urlString)
         }
+    }
+
+    func detachDrawable() {
+        drawableReady = false
     }
 
     func shutdown() {
@@ -665,26 +748,61 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     // MARK: - 录制
 
     func startRecording() -> Bool {
-        guard currentURL != nil, !isRecording else { return false }
+        guard let s = currentURL, !isRecording, let u = URL(string: s) else { return false }
         let url = CaptureStore.shared.newRecordPath()
         recordURL = url
         recordingName = url.lastPathComponent
         recordResult = ""
-        isRecording = true
 
-        // VLCKit 自带录制接口：libvlc_media_player_record(player, YES, path)
-        // 不需要重载媒体、不需要拼 sout，所以点击录制时画面不会闪。
-        player.startRecording(atPath: url.path)
+        // 3.7.5 的 startRecordingAtPath 返回 BOOL（libvlc_media_player_record 的结果）
+        if player.startRecording(atPath: url.path) {
+            isRecording = true
+            recordMethod = "内核录制"
+            return true
+        }
+
+        // 内核不认（有些流 libvlc 的 record 变量不生效），回退到 sout 重载媒体
+        let media = makeMedia(url: u)
+        let escaped = url.path.replacingOccurrences(of: "\"", with: "\\\"")
+        media.addOption(":sout=#duplicate{dst=display,dst=\"#std{mux=ts,dst=\(escaped),access=file}\"}")
+        media.addOption(":sout-keep")
+        player.media = media
+        player.play()
+        isRecording = true
+        recordMethod = "sout 回退"
         return true
     }
 
     func stopRecording() {
         guard isRecording else { return }
         isRecording = false
-        player.stopRecording()          // libvlc_media_player_record(player, NO, nil)
-        // 真实文件路径由 delegate mediaPlayer:recordingStoppedAtPath: 回调给出
+        let finished = recordURL
+        let method = recordMethod
+
+        if method == "sout 回退" {
+            // sout 是靠媒体选项挂上的，得重载媒体才能摘掉
+            if let s = currentURL, let u = URL(string: s) {
+                player.media = makeMedia(url: u)
+                player.play()
+            }
+        } else {
+            _ = player.stopRecording()   // libvlc_media_player_record(player, NO, nil)
+        }
+
         recordURL = nil
         recordingName = "-"
+
+        // 1.5 秒后看文件到底有没有内容，直接给结论，不靠猜
+        if let f = finished {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                let size = (try? FileManager.default.attributesOfItem(atPath: f.path)[.size] as? Int) ?? 0
+                let bytes = size ?? 0
+                self?.recordResult = bytes > 1024
+                    ? String(format: "已保存 %.1f MB", Double(bytes) / 1048576.0)
+                    : "录制失败：\(method) 没有写出数据"
+                CaptureStore.shared.reload()
+            }
+        }
     }
 
     // MARK: - 前后台
@@ -779,7 +897,48 @@ final class PlayerHolder: NSObject, ObservableObject, VLCMediaPlayerDelegate {
             if abs(position - frac) > 0.004 { position = frac }
         }
 
+        watchForStall()
         updateRate()
+    }
+
+    /// 画面卡住自愈。
+    /// 只在时间已经走过一次之后才启用，避免直播流 time 恒为 0 时误判。
+    private func watchForStall() {
+        guard isPlaying, let s = currentURL else { return }
+        let nowMs = Int64(player.time.value?.intValue ?? 0)
+        let now = Date()
+
+        if nowMs != lastSeenTime {
+            lastSeenTime = nowMs
+            stallSince = nil
+            return
+        }
+        // time 没变
+        if lastSeenTime <= 0 { return }        // 还没真正走过，不判
+        if stallSince == nil { stallSince = now; return }
+
+        // 播放稳过 15 秒就把当前档位记为可用
+        if let t0 = stableSince, now.timeIntervalSince(t0) > 15, stableLevel != profileLevel {
+            stableLevel = profileLevel
+            if let s = currentURL { saveProfile(s, level: profileLevel) }
+        }
+
+        if let since = stallSince, now.timeIntervalSince(since) > 5, stallRetries < 4 {
+            stallRetries += 1
+            stallSince = nil
+            // 把卡住时的内核日志落盘，事后能查，不用靠回忆
+            let saved = VLCMonitor.shared.dumpToFile(tag: "stall")
+            // 升一档再试：关硬解 → 大缓冲 → 单线程
+            if profileLevel < 3 {
+                profileLevel += 1
+                stallHint = "画面卡住，切换到播放档位 \(profileLevel) 重试"
+                    + (saved ? "（日志已存 Documents）" : "")
+            } else {
+                stallHint = "画面卡住，已用尽档位，重新连一次"
+                    + (saved ? "（日志已存 Documents）" : "")
+            }
+            restart(urlString: s)
+        }
     }
 
     private func updateRate() {

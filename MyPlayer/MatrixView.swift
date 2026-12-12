@@ -45,11 +45,18 @@ struct MatrixView: View {
         }
         .statusBarHidden(true)
         .onAppear {
+            // 多路播放时同样不许抓封面/跑到线检测，避免抢连接
+            ThumbnailProvider.shared.suspended = true
+            store.stopTimers()
             if !UserDefaults.standard.bool(forKey: "matrixWarnDismissed") {
                 showWarn = true
             }
         }
-        .onDisappear { board.stopAll() }
+        .onDisappear {
+            board.stopAll()
+            ThumbnailProvider.shared.suspended = false
+            store.startTimers()
+        }
         .sheet(isPresented: $showPicker) { pickerSheet }
         .alert("性能预警", isPresented: $showWarn) {
             Button("我知道了") { }
@@ -134,7 +141,7 @@ struct MatrixView: View {
                 .fill(Color.white.opacity(0.045))
 
             if let slot = board.slot(idx), let item = slot.item {
-                VLCPlayerSurface(player: slot.holder.player)
+                VLCPlayerSurface(holder: slot.holder)
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .onTapGesture { pickIndex = idx; showPicker = true }
 
