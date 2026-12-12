@@ -91,11 +91,16 @@ struct SettingsView: View {
                         .buttonStyle(.plain)
                         RowDivider()
 
-                        SettingRow(symbol: "icloud.fill", title: "iCloud 同步") {
+                        // 自签安装没有 CloudKit 容器权限，这里如实标注并禁用，
+                        // 不做成点了没反应的空开关。
+                        SettingRow(symbol: "icloud.fill",
+                                   title: "iCloud 同步",
+                                   subtitle: "需要 CloudKit 容器，自签安装不可用") {
                             Toggle("", isOn: $iCloudSync)
                                 .labelsHidden()
                                 .tint(tm.accent)
-                                .accessibilityLabel("iCloud 同步")
+                                .disabled(true)
+                                .accessibilityLabel("iCloud 同步（不可用）")
                         }
                     }
 
@@ -109,7 +114,8 @@ struct SettingsView: View {
                         }
                         RowDivider()
 
-                        SettingRow(symbol: "rotate.right", title: "自动旋转") {
+                        SettingRow(symbol: "rotate.right", title: "自动旋转",
+                                   subtitle: autoRotate ? "随设备旋转" : "已锁定竖屏") {
                             Toggle("", isOn: $autoRotate)
                                 .labelsHidden()
                                 .tint(tm.accent)
@@ -125,19 +131,27 @@ struct SettingsView: View {
                         }
                         RowDivider()
 
-                        SettingRow(symbol: "pip.exit", title: "退出自动画中画") {
+                        // VLCKit 拿不到 CMSampleBuffer，做不了系统画中画，
+                        // 这两项如实标注为不可用，而不是留个点了没反应的开关。
+                        SettingRow(symbol: "pip.exit",
+                                   title: "退出自动画中画",
+                                   subtitle: "当前播放内核不支持画中画") {
                             Toggle("", isOn: $autoPipExit)
                                 .labelsHidden()
                                 .tint(tm.accent)
-                                .accessibilityLabel("退出自动画中画")
+                                .disabled(true)
+                                .accessibilityLabel("退出自动画中画（不可用）")
                         }
                         RowDivider()
 
-                        SettingRow(symbol: "pip", title: "后台自动画中画") {
+                        SettingRow(symbol: "pip",
+                                   title: "后台自动画中画",
+                                   subtitle: "当前播放内核不支持画中画") {
                             Toggle("", isOn: $autoPipBg)
                                 .labelsHidden()
                                 .tint(tm.accent)
-                                .accessibilityLabel("后台自动画中画")
+                                .disabled(true)
+                                .accessibilityLabel("后台自动画中画（不可用）")
                         }
                         RowDivider()
 
@@ -196,6 +210,9 @@ struct SettingsView: View {
             Button("清空", role: .destructive) { withAnimation { store.clearAll() } }
         } message: {
             Text("将删除全部 \(store.items.count) 条记录，无法撤销。")
+        }
+        .onChange(of: autoRotate) { v in
+            AppDelegate.allowRotation = v
         }
         .sheet(isPresented: $showAppearance) { appearanceSheet }
         .sheet(isPresented: $showMatrix) { infoSheet("矩阵设置", "最多 3×3 共 9 路并发播放。\n当前版本暂未实现矩阵播放。") }

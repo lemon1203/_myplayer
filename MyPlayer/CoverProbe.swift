@@ -14,6 +14,8 @@ final class CoverProbe: NSObject, VLCMediaPlayerDelegate {
 
     private var queue: [String] = []
     private var running = false
+    /// 队列上限：定时刷新一次会灌进来十几条，不设上限会越积越多
+    private let maxQueue = 4
 
     private var player: VLCMediaPlayer?
     private var host: UIView?
@@ -31,6 +33,7 @@ final class CoverProbe: NSObject, VLCMediaPlayerDelegate {
         guard !url.isEmpty else { return }
         if !force, FileManager.default.fileExists(atPath: coverPath(for: url)) { return }
         if queue.contains(url) || currentURL == url { return }
+        guard queue.count < maxQueue else { return }
         queue.append(url)
         pump()
     }
@@ -98,7 +101,7 @@ final class CoverProbe: NSObject, VLCMediaPlayerDelegate {
         let path = coverPath(for: currentURL)
         let dir = (path as NSString).deletingLastPathComponent
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        p.saveVideoSnapshot(at: path, withWidth: 640, andHeight: 360)
+        _ = VLCSaveSnapshotSafe(p, path, 640, 360)
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
             self?.finish()
@@ -106,6 +109,9 @@ final class CoverProbe: NSObject, VLCMediaPlayerDelegate {
     }
 
     private func finish() {
+        // 抓帧成功和 8 秒兜底可能都会调进来，不加这层会重复启动下一条
+        guard running else { return }
+        running = false
         player?.stop()
         player?.delegate = nil
         player = nil

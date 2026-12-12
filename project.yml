@@ -28,6 +28,7 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: "NO"
         INFOPLIST_FILE: MyPlayer/Info.plist
+        SWIFT_OBJC_BRIDGING_HEADER: MyPlayer/MyPlayer-Bridging-Header.h
         ENABLE_BITCODE: "NO"
         SWIFT_EMIT_LOC_STRINGS: "NO"
         CODE_SIGN_STYLE: Manual

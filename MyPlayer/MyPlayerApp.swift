@@ -1,15 +1,33 @@
 import SwiftUI
 import UserNotifications
+import UIKit
+
+/// 只为了接管屏幕旋转方向：设置里关掉「自动旋转」时锁定竖屏。
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    /// true = 允许随设备旋转；false = 锁定竖屏
+    static var allowRotation = true
+
+    func application(_ application: UIApplication,
+                     supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        AppDelegate.allowRotation ? .allButUpsideDown : .portrait
+    }
+}
 
 @main
 struct MyPlayerApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var store = StreamStore.shared
+    @Environment(\.scenePhase) private var scenePhase
 
     init() {
-        // 首次启动时把"读取剪贴板"置为关闭（UserDefaults 里没有值时）
+        // 首次启动时把「读取剪贴板」置为关闭（UserDefaults 里没有值时）
         if UserDefaults.standard.object(forKey: "readClipboard") == nil {
             UserDefaults.standard.set(false, forKey: "readClipboard")
         }
+        // 把设置里的开关同步给 AppDelegate
+        AppDelegate.allowRotation = UserDefaults.standard.object(forKey: "autoRotate") == nil
+            ? true
+            : UserDefaults.standard.bool(forKey: "autoRotate")
         requestNotificationPermission()
     }
 
@@ -19,6 +37,13 @@ struct MyPlayerApp: App {
                 .environmentObject(store)
                 .onOpenURL { url in
                     handleIncoming(url)
+                }
+                .onChange(of: scenePhase) { phase in
+                    if phase == .active {
+                        // 每次回到前台，按设置决定是否看剪贴板
+                        AppDelegate.allowRotation = UserDefaults.standard.bool(forKey: "autoRotate")
+                        checkClipboardIfAllowed()
+                    }
                 }
         }
     }
@@ -42,7 +67,7 @@ struct MyPlayerApp: App {
                 msg = "已在列表中：\(items.first?.displayName ?? "")"
             }
 
-            // HIG：反馈放在界面里。前台走 toast，只有 app 在后台时才发通知。
+            // 反馈放在界面里；只有 App 在后台时才发通知
             if UIApplication.shared.applicationState == .active {
                 store.importMessage = msg
             } else {
@@ -52,6 +77,28 @@ struct MyPlayerApp: App {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             notify(title: "导入失败", body: error.localizedDescription)
         }
+    }
+
+    // MARK: - 剪贴板（默认关闭）
+
+    /// 只有在「读取剪贴板」打开时才碰剪贴板；关着就完全不读，
+    /// 连系统那个「允许粘贴」的提示都不会出现。
+    private func checkClipboardIfAllowed() {
+        guard UserDefaults.standard.bool(forKey: "readClipboard") else { return }
+
+        let pb = UIPasteboard.general
+        guard pb.hasStrings, let s = pb.string else { return }
+
+        if s.hasPrefix("iplayer2://") {
+            if let u = URL(string: s) {
+                handleIncoming(u)
+            }
+            return
+        }
+        // 普通流地址：不自动添加，交给界面确认
+        guard s.hasPrefix("http://") || s.hasPrefix("https://")
+                || s.hasPrefix("rtmp://") || s.hasPrefix("rtsp://") else { return }
+        store.pendingURL = s
     }
 
     // MARK: - 通知

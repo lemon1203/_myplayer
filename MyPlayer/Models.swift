@@ -40,6 +40,8 @@ struct StreamItem: Identifiable, Codable, Equatable {
     var lastPlayedAt: Date?
     /// nil = 未检测，true/false = 最近一次探测结果
     var isOnline: Bool?
+    /// 隐藏（列表中默认不显示）
+    var isHidden: Bool = false
 
     /// 列表上显示的名字：优先房间名，其次备注，最后退回地址
     var displayName: String {
@@ -87,6 +89,6 @@ struct StreamItem: Identifiable, Codable, Equatable {
         case id, url, platform, remark, aesKey
         case roomName, roomId, anchorName, anchorId
         case coverImage, hot, type, typeInfo, typeImage, typeColor, autoUpdateJS
-        case addedAt, lastPlayedAt, isOnline
+        case addedAt, lastPlayedAt, isOnline, isHidden
     }
 }

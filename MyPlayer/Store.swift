@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import Darwin
 
 /// 数据持久化：列表存成 Documents/streams.json。
 /// 不用 CoreData，文件简单、好调试。
@@ -10,6 +11,9 @@ final class StreamStore: ObservableObject {
 
     /// 最近一次导入的结果文案。前台由界面内 toast 显示（HIG：反馈放在界面里，不要用弹窗）
     @Published var importMessage: String?
+
+    /// 剪贴板里发现的流地址（等用户在界面上确认是否添加）
+    @Published var pendingURL: String?
 
     /// 封面缓存版本号：播放页抓完帧后 +1，列表据此重绘
     @Published var coverTick = 0
@@ -100,6 +104,12 @@ final class StreamStore: ObservableObject {
         save()
     }
 
+    func toggleHidden(_ item: StreamItem) {
+        guard let idx = items.firstIndex(where: { $0.id == item.id }) else { return }
+        items[idx].isHidden.toggle()
+        save()
+    }
+
     func setOnline(_ url: String, _ online: Bool) {
         guard let idx = items.firstIndex(where: { $0.url == url }) else { return }
         if items[idx].isOnline == online { return }
@@ -121,7 +131,8 @@ final class StreamStore: ObservableObject {
         if coverSec > 0 {
             coverTimer = Timer.scheduledTimer(withTimeInterval: Double(coverSec), repeats: true) { [weak self] _ in
                 guard let self else { return }
-                for item in self.items.prefix(12) {
+                // 每轮最多刷新 4 条：每条要拉一路流抓帧，太多会发热耗电
+                for item in self.items.prefix(4) where !item.isHidden {
                     CoverProbe.shared.enqueue(item.url, force: true)
                 }
             }
@@ -189,10 +200,26 @@ final class StreamStore: ObservableObject {
             guard fd >= 0 else { completion(false); return }
             defer { close(fd) }
 
-            // 非阻塞 + 超时
-            var tv = timeval(tv_sec: 5, tv_usec: 0)
-            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-            let ok = connect(fd, info.pointee.ai_addr, info.pointee.ai_addrlen) == 0
+            // 阻塞 connect 上设 SO_SNDTIMEO 在 Darwin 不生效，会卡几十秒。
+            // 正确做法：改成非阻塞，用 select 等可写，再读 SO_ERROR 判断结果。
+            let flags = fcntl(fd, F_GETFL, 0)
+            _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+
+            var ok = false
+            if connect(fd, info.pointee.ai_addr, info.pointee.ai_addrlen) == 0 {
+                ok = true
+            } else if errno == EINPROGRESS {
+                // poll 比 select 好写：pollfd 是普通结构体，能直接构造
+                var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                let n = poll(&pfd, 1, 4000)          // 4 秒超时
+                if n > 0 {
+                    var err: Int32 = 0
+                    var len = socklen_t(MemoryLayout<Int32>.size)
+                    if getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 {
+                        ok = (err == 0)
+                    }
+                }
+            }
             completion(ok)
         }
     }
