@@ -53,6 +53,8 @@ final class AVPlaybackController: ObservableObject {
             self, name: .AVPlayerItemFailedToPlayToEndTime, object: nil)
         let item = AVPlayerItem(url: u)
         item.preferredForwardBufferDuration = 2
+        // 直播低延迟：不等待"最小化卡顿"缓冲（Apple 官方推荐的直播配置）
+        player.automaticallyWaitsToMinimizeStalling = false
         player.replaceCurrentItem(with: item)
         player.play()
         isPlaying = true

@@ -101,6 +101,8 @@ final class LivePlayer: NSObject {
     private static let maxRetries = 6
     // 积压丢帧计数（照 ffplay -framedrop）
     private var droppedFrames = 0
+    // 上一次的 avcC，用于参数去重（HaishinKit 的做法：参数没变不重建会话）
+    private var lastAvcC: Data?
     private var currentURL: String?
     private var coverPending = false
     private var presentedCount = 0
@@ -590,6 +592,9 @@ final class LivePlayer: NSObject {
 
     private func configureVideo(_ avcC: Data) {
         guard avcC.count >= 7 else { return }
+        // 参数集没变就不重建解码会话（部分服务端会周期性重发 avcC）
+        if lastAvcC == avcC, formatDescription != nil { return }
+        lastAvcC = avcC
         nalLengthSize = Int(avcC[4] & 0x03) + 1
 
         var sets: [Data] = []
@@ -959,6 +964,7 @@ final class LivePlayer: NSObject {
             if let s = self.session { VTDecompressionSessionInvalidate(s) }
             self.session = nil
             self.formatDescription = nil
+        self.lastAvcC = nil
         }
         if DispatchQueue.getSpecific(key: videoQueueKey) != nil {
             work()
