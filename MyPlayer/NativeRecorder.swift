@@ -200,13 +200,10 @@ final class NativeRecorder {
         guard frames > 0 else { return nil }
         let channels = Int(fmt.channelCount)
 
-        // 交错成 float32
-        var interleaved = [Float](repeating: 0, count: frames * channels)
-        for c in 0..<channels {
-            for i in 0..<frames {
-                interleaved[i * channels + c] = chData[c][i]
-            }
-        }
+        // fmt 是 interleaved（单平面）：chData[0] 就是 [L,R,L,R...] 交错数据，直接按字节取。
+        // 若误当平面处理（chData[1]）会读到 nil → 录出来无声。
+        let interleaved = Array(UnsafeBufferPointer(start: chData[0],
+                                                    count: frames * channels))
         let byteCount = interleaved.count * MemoryLayout<Float>.size
 
         var asbd = AudioStreamBasicDescription(

@@ -1002,11 +1002,10 @@ final class LivePlayer: NSObject {
                                          frameCapacity: AVAudioFrameCount(maxFrames)) else { return }
         out.frameLength = AVAudioFrameCount(frames)
         guard let dst = out.floatChannelData else { return }
-        for c2 in 0..<ch {
-            for i in 0..<frames {
-                dst[c2][i] = pcm[i * ch + c2]
-            }
-        }
+        // fmt 是 interleaved：dst[0] 是唯一的 [L,R,L,R...] 交错区，dst[1] 为 nil。
+        // converter 输出的 pcm 也是交错，直接按字节拷贝 frames*ch 个 Float。
+        let n = frames * ch
+        for i in 0..<n { dst[0][i] = pcm[i] }
         p.scheduleBuffer(out, completionHandler: nil)
         if recorder.isRecording { recorder.append(audio: out) }
     }
