@@ -190,14 +190,22 @@ final class CaptureStore: ObservableObject {
 
     // MARK: 导出 / 相册
 
-    /// TS → MP4（有些播放器只认 mp4）
+    /// 录像本身就是可直接播放的 MP4，这里做转封装存相册用。
+    /// 输入已是目标 .mp4 时不能再导出到同一路径（那会删掉源文件）。
     func exportRecord(_ url: URL, completion: @escaping (URL?) -> Void) {
         let asset = AVURLAsset(url: url)
         guard asset.tracks(withMediaType: .video).count > 0 else {
-            completion(nil)
+            // 文件本身已是有效 mp4，直接用它
+            completion(url.pathExtension.lowercased() == "mp4" ? url : nil)
+            return
+        }
+        // 已是 mp4：无需转封装，直接返回原文件
+        if url.pathExtension.lowercased() == "mp4" {
+            completion(url)
             return
         }
         let out = url.deletingPathExtension().appendingPathExtension("mp4")
+        guard out != url else { completion(url); return }
         try? fm.removeItem(at: out)
         guard let session = AVAssetExportSession(asset: asset,
                                                  presetName: AVAssetExportPresetHighestQuality) else {
@@ -494,6 +502,7 @@ struct ShotPreview: View {
                 Image(uiImage: img)
                     .resizable()
                     .scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .scaleEffect(scale)
                     .offset(offset)
                     .gesture(
@@ -743,11 +752,21 @@ struct RecordPlayerView: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var player = AVPlayer()
+    @State private var isPlaying = true
+    @State private var current: Double = 0
+    @State private var duration: Double = 0
+    @State private var localToast: String?
+    @State private var timeObserver: Any?
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             VideoLayerHost(player: player).ignoresSafeArea()
+
+            // 点画面切换播放/暂停
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture { togglePlay() }
 
             VStack {
                 HStack {
@@ -760,11 +779,10 @@ struct RecordPlayerView: View {
                     }
                     Spacer()
                     Button {
-                        CaptureStore.shared.exportRecord(url) { out in
-                            guard let out = out else { onToast("导出失败"); return }
-                            CaptureStore.shared.saveVideoToAlbum(out) { ok in
-                                onToast(ok ? "已存入相册" : "存相册失败")
-                            }
+                        // 录像本身就是 mp4，直接存相册，不需要转封装
+                        CaptureStore.shared.saveVideoToAlbum(url) { ok in
+                            localToast = ok ? "已存入相册" : "存相册失败"
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { localToast = nil }
                         }
                     } label: {
                         Image(systemName: "square.and.arrow.down")
@@ -775,14 +793,78 @@ struct RecordPlayerView: View {
                     }
                 }
                 .padding(.horizontal, 16).padding(.top, 8)
+
                 Spacer()
+
+                // 底部播放控制条
+                VStack(spacing: 8) {
+                    HStack(spacing: 14) {
+                        Button { togglePlay() } label: {
+                            Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                                .font(.system(size: 18, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 40, height: 40)
+                                .liquidCircle()
+                        }
+                        Text(timeText(current)).font(.caption2.monospacedDigit()).foregroundStyle(.white.opacity(0.85))
+                        Slider(value: $current, in: 0...max(duration, 0.1)) { editing in
+                            if !editing {
+                                player.seek(to: CMTime(seconds: current, preferredTimescale: 600))
+                            }
+                        }
+                        .tint(.white)
+                        Text(timeText(duration)).font(.caption2.monospacedDigit()).foregroundStyle(.white.opacity(0.85))
+                    }
+                    .padding(.horizontal, 16)
+                }
+                .padding(.vertical, 12)
+                .liquidCapsule()
+                .padding(.horizontal, 16)
+                .padding(.bottom, 20)
+            }
+
+            if let t = localToast {
+                VStack {
+                    Spacer()
+                    Text(t).font(.footnote.weight(.medium)).foregroundStyle(.white)
+                        .padding(.horizontal, 16).padding(.vertical, 10)
+                        .liquidCapsule()
+                        .padding(.bottom, 110)
+                }
+                .allowsHitTesting(false)
             }
         }
         .onAppear {
-            player.replaceCurrentItem(with: AVPlayerItem(url: url))
+            let item = AVPlayerItem(url: url)
+            player.replaceCurrentItem(with: item)
+            isPlaying = true
+            timeObserver = player.addPeriodicTimeObserver(
+                forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { t in
+                    current = CMTimeGetSeconds(t)
+                }
+            // 异步取时长，拿到后进度条才可拖动
+            item.asset.loadValuesAsynchronously(forKeys: ["duration"]) {
+                DispatchQueue.main.async {
+                    duration = item.asset.duration.seconds
+                }
+            }
             player.play()
         }
-        .onDisappear { player.pause() }
+        .onDisappear {
+            if let o = timeObserver { player.removeTimeObserver(o); timeObserver = nil }
+            player.pause()
+        }
+    }
+
+    private func togglePlay() {
+        if isPlaying { player.pause() } else { player.play() }
+        isPlaying.toggle()
+    }
+
+    private func timeText(_ s: Double) -> String {
+        guard s.isFinite, s > 0 else { return "00:00" }
+        let n = Int(s)
+        return String(format: "%02d:%02d", n / 60, n % 60)
     }
 }
 

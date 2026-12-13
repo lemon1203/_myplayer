@@ -156,8 +156,8 @@ final class CoverFetcher {
             blockAllocator: kCFAllocatorDefault,
             customBlockSource: nil,
             offsetToData: 0,
-            dataLength: 0,
-            flags: 0,
+            dataLength: n,
+            flags: kCMBlockBufferAssureMemoryNowFlag,
             blockBufferOut: &bb)
         guard st == kCMBlockBufferNoErr, let buffer = bb else { return }
         let st2 = avcc.withUnsafeBytes { raw -> OSStatus in

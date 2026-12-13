@@ -68,6 +68,8 @@ final class LivePlayer: NSObject {
     // 录制 / 截图 / 画中画（扩展文件会用到，必须是存储属性）
     var recorder = NativeRecorder()
     private(set) var lastPixel: CVPixelBuffer?
+    /// 解码当场生成的快照，避免截图时 VT 缓冲已被复用导致画面错乱
+    private var lastSnapshot: UIImage?
     private(set) var pictureSize: CGSize = .zero
     var recordURL: URL?
     /// 当前流的短哈希，用于把截图/录像归到条目上
@@ -96,12 +98,46 @@ final class LivePlayer: NSObject {
 
     // MARK: 初始化
 
+    /// 后台挂起标志：后台期间暂停断流检测，回前台 flush 显示层恢复
+    private var suspended = false
+
     override init() {
         super.init()
         videoQueue.setSpecific(key: videoQueueKey, value: true)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(appDidEnterBackground),
+            name: UIApplication.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(appDidBecomeActive),
+            name: UIApplication.didBecomeActiveNotification, object: nil)
+    }
+
+    @objc private func appDidEnterBackground() {
+        suspended = true
+    }
+
+    @objc private func appDidBecomeActive() {
+        suspended = false
+        guard running else { return }
+        // 回到前台：显示层可能被系统 flush，重置一次让它重新接收帧
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            if let layer = self.displayView.layer as? AVSampleBufferDisplayLayer {
+                if layer.status == .failed { layer.flush() }
+            }
+            // 连接若已在后台断开，重新拉起
+            if self.state == .closed || self.state == .failed,
+               let u = URL(string: self.currentURL ?? "") {
+                AppLog.shared.log("后台返回：连接已断，自动重连")
+                self.start(url: u)
+            } else {
+                AppLog.shared.log("后台返回：flush 显示层恢复")
+            }
+        }
     }
 
     deinit {
+        NotificationCenter.default.removeObserver(self)
         watchdog?.cancel()
         watchdog = nil
         client?.onEvent = nil
@@ -313,6 +349,8 @@ final class LivePlayer: NSObject {
             self.flushPending()
 
             if let t0 = self.startedAt { self.elapsed = Date().timeIntervalSince(t0) }
+            // 后台期间不做断流检测（后台没有视频包是正常的，回来靠 flush 恢复）
+            guard !self.suspended else { return }
             self.checkRecordSegment()
             self.checkSilentKeepAlive()
 
@@ -654,6 +692,10 @@ final class LivePlayer: NSObject {
 
         lastPixel = imageBuffer
         pictureSize = size
+
+        // 截图必须在解码回调当场生成 UIImage：VT 的 imageBuffer 之后会被复用，
+        // 只存引用、等到点截图时再转，拿到的是被覆盖后的错乱画面
+        if let img = Self.image(from: imageBuffer) { lastSnapshot = img }
 
         if coverPending, allowCoverCapture, let urlStr = currentURL {
             coverPending = false

@@ -87,6 +87,11 @@ struct LiveStreamView: View {
     @State private var volume: Float = 1
     @State private var fillMode = 0
 
+    /// 播放中控件自动隐藏：点屏幕切换，无操作 5 秒后淡出（对齐 iPlayer）
+    @State private var controlsVisible = true
+    private let controlsHideDelay: TimeInterval = 5
+    @State private var hideControlsTask: DispatchWorkItem?
+
     init(item: StreamItem, adopting player: LivePlayer? = nil) {
         self.item = item
         self.adopted = (player != nil)
@@ -107,39 +112,53 @@ struct LiveStreamView: View {
                 errorOverlay
             }
 
+            // 点屏幕切换控件显隐（放在控件之下，不拦它们的点击）
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture { toggleControls() }
+
             // 顶栏
-            VStack {
-                topBar
-                Spacer()
+            if controlsVisible {
+                VStack {
+                    topBar
+                    Spacer()
+                }
+                .transition(.opacity)
             }
 
             // 左侧锁 / 播放列表
-            VStack(spacing: 10) {
-                Spacer()
-                HStack(spacing: 10) {
-                    VStack(spacing: 10) {
-                        circleButton(gesturesOn ? "lock.open" : "lock.fill",
-                                     label: gesturesOn ? "禁用手势" : "启用手势") {
-                            gesturesOn.toggle()
-                            toast = gesturesOn ? "控制手势已启用" : "控制手势已禁用"
-                        }
-                        if store.items.count > 1 {
-                            circleButton("list.bullet.rectangle", label: "播放列表") {
-                                showPlaylist = true
+            if controlsVisible {
+                VStack(spacing: 10) {
+                    Spacer()
+                    HStack(spacing: 10) {
+                        VStack(spacing: 10) {
+                            circleButton(gesturesOn ? "lock.open" : "lock.fill",
+                                         label: gesturesOn ? "禁用手势" : "启用手势") {
+                                gesturesOn.toggle()
+                                toast = gesturesOn ? "控制手势已启用" : "控制手势已禁用"
+                            }
+                            if store.items.count > 1 {
+                                circleButton("list.bullet.rectangle", label: "播放列表") {
+                                    showPlaylist = true
+                                }
                             }
                         }
+                        Spacer()
                     }
+                    .padding(.leading, 16)
                     Spacer()
                 }
-                .padding(.leading, 16)
-                Spacer()
+                .allowsHitTesting(true)
+                .transition(.opacity)
             }
-            .allowsHitTesting(true)
 
             // 底部控制条
-            VStack {
-                Spacer()
-                bottomBar
+            if controlsVisible {
+                VStack {
+                    Spacer()
+                    bottomBar
+                }
+                .transition(.opacity)
             }
 
             if showMenu {
@@ -194,8 +213,12 @@ struct LiveStreamView: View {
             if !adopted { ctl.start(current.url) }
             ctl.player.enableNowPlaying(title: current.displayName)
             AppLog.shared.log("原生内核开播 \(current.url.stableHash)")
+            controlsVisible = true
+            scheduleControlsHide()
         }
         .onDisappear {
+            hideControlsTask?.cancel()
+            hideControlsTask = nil
             ctl.player.disableNowPlaying()
             if recording { ctl.player.stopRecording() }
             let exitPiP = UserDefaults.standard.object(forKey: "exitAutoPiP") == nil
@@ -203,6 +226,14 @@ struct LiveStreamView: View {
             if exitPiP { ctl.player.startPictureInPicture() }
 
             ctl.stop()
+        }
+        .onChange(of: showMenu) { _ in
+            if showMenu { hideControlsTask?.cancel() }
+            else { scheduleControlsHide() }
+        }
+        .onChange(of: showDebug) { _ in
+            if showDebug { hideControlsTask?.cancel() }
+            else { scheduleControlsHide() }
         }
         .gesture(
             DragGesture(minimumDistance: 24)
@@ -624,6 +655,28 @@ struct LiveStreamView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
             hint = nil
         }
+    }
+
+    // MARK: 控件自动隐藏
+
+    /// 点屏幕：显示→隐藏 / 隐藏→显示；显示时重新计时
+    private func toggleControls() {
+        withAnimation(.easeInOut(duration: 0.2)) { controlsVisible.toggle() }
+        if controlsVisible { scheduleControlsHide() }
+        else { hideControlsTask?.cancel(); hideControlsTask = nil }
+    }
+
+    /// 无操作 controlsHideDelay 秒后自动淡出；菜单/列表/调试打开时不隐藏
+    private func scheduleControlsHide() {
+        hideControlsTask?.cancel()
+        let task = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            guard self.controlsVisible, !self.showMenu,
+                  !self.showPlaylist, !self.showDebug else { return }
+            withAnimation(.easeInOut(duration: 0.25)) { self.controlsVisible = false }
+        }
+        hideControlsTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + controlsHideDelay, execute: task)
     }
 
     private func toggleRecord() {

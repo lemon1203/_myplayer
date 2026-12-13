@@ -11,13 +11,11 @@ extension LivePlayer {
 
     // MARK: 截图
 
-    /// 从最近一帧解码结果生成图片（原分辨率，不缩放）
+    /// 从解码当场缓存的快照生成图片（避免 VT 缓冲复用导致错乱）
     func snapshotImage() -> UIImage? {
+        if let cached = lastSnapshot { return cached }
         guard let pb = lastPixel else { return nil }
-        let ci = CIImage(cvPixelBuffer: pb)
-        let ctx = LiveCaptureSupport.context
-        guard let cg = ctx.createCGImage(ci, from: ci.extent) else { return nil }
-        return UIImage(cgImage: cg)
+        return LiveCaptureSupport.image(from: pb)
     }
 
     /// 截图并存进截图册；返回是否成功
@@ -163,6 +161,13 @@ extension LivePlayer {
 enum LiveCaptureSupport {
     /// CIContext 创建代价高，全局复用一个
     static let context: CIContext = CIContext(options: [.useSoftwareRenderer: false])
+
+    /// CVPixelBuffer → UIImage，必须在解码回调当场调用（缓冲还没被复用）
+    static func image(from pb: CVPixelBuffer) -> UIImage? {
+        let ci = CIImage(cvPixelBuffer: pb)
+        guard let cg = context.createCGImage(ci, from: ci.extent) else { return nil }
+        return UIImage(cgImage: cg)
+    }
 }
 
 /// 画中画代理：把播放器状态反馈给系统
