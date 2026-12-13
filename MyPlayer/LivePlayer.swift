@@ -902,7 +902,7 @@ final class LivePlayer: NSObject {
                 allocator: kCFAllocatorDefault,
                 asbd: &asbd,
                 layoutSize: 0, layout: nil,
-                magicCookieSize: UInt32(asc.count),
+                magicCookieSize: asc.count,
                 magicCookie: raw.baseAddress,
                 extensions: nil,
                 formatDescriptionOut: &desc)
@@ -912,11 +912,7 @@ final class LivePlayer: NSObject {
             setState(.failed, "音频格式创建失败")
             return
         }
-        let inputFmt = AVAudioFormat(cmAudioFormatDescription: d)
-        guard let inFmt = inputFmt else {
-            setState(.failed, "AAC输入格式无效")
-            return
-        }
+        let inFmt = AVAudioFormat(cmAudioFormatDescription: d)
         aacInputFormat = inFmt
         sampleRate = inFmt.sampleRate
         channels = inFmt.channelCount
@@ -984,7 +980,7 @@ final class LivePlayer: NSObject {
               let inFmt = aacInputFormat, !paused else { return }
         // 一帧 AAC = 1024 帧 PCM
         guard let outBuf = AVAudioPCMBuffer(pcmFormat: outFmt, frameCapacity: 1024) else { return }
-        guard let compressed = AVAudioCompressedBuffer(format: inFmt, packetCapacity: 1, maximumPacketSize: UInt32(input.count)) else { return }
+        guard let compressed = AVAudioCompressedBuffer(format: inFmt, packetCapacity: 1, maximumPacketSize: input.count) else { return }
         compressed.packetCount = 1
         compressed.byteLength = UInt32(input.count)
         if let pd = compressed.packetDescriptions {
