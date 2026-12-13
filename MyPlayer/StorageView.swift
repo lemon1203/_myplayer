@@ -124,7 +124,7 @@ struct StorageView: View {
     private func detailRow(_ color: Color, _ icon: String, _ title: String, _ bytes: Int64) -> some View {
         HStack(spacing: 12) {
             Image(systemName: icon)
-                .font(.system(size: 15))
+                .font(.system(size: 16))
                 .foregroundStyle(color)
                 .frame(width: 30, height: 30)
                 .background(color.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
@@ -145,7 +145,7 @@ struct StorageView: View {
             } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "trash.fill")
-                        .font(.system(size: 15))
+                        .font(.system(size: 16, weight: .medium))
                         .foregroundStyle(Color(hex: 0xFF6B6B))
                         .frame(width: 30, height: 30)
                         .background(Color(hex: 0xFF6B6B).opacity(0.16),

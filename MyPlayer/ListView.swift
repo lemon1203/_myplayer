@@ -22,8 +22,17 @@ struct MediaView: View {
     @State private var showNativeMatrix = false
     @State private var playingNative: StreamItem?
     @State private var playingAV: StreamItem?
-    @State private var showHidden = false
+    @State private var showHiddenSheet = false
     @State private var editMode = false
+    @State private var selected: Set<UUID> = []
+    @State private var shareItems: [Any] = []
+    @State private var showShare = false
+    @State private var confirmBatchDelete = false
+    @State private var pendingDeleteLink: StreamItem?
+    @State private var confirmDeleteLink = false
+    @State private var pendingMediaDelete: StreamItem?
+    @State private var pendingMediaKind: CaptureStore.Kind = .records
+    @State private var confirmDeleteMedia = false
     @State private var groupByPlatform = false
     @AppStorage("coverRefresh") private var coverRefresh: Int = 60
     @AppStorage("onlineCheck") private var onlineCheck: Int = 60
@@ -34,10 +43,9 @@ struct MediaView: View {
         return Array(repeating: GridItem(.flexible(), spacing: n == 1 ? 0 : 5), count: n)
     }
 
-    /// 应用隐藏过滤 + 排序
+    /// 主页只显示未隐藏项（隐藏项在独立页面里看）
     private var visibleItems: [StreamItem] {
-        var list = store.items
-        if !showHidden { list = list.filter { !$0.isHidden } }
+        var list = store.items.filter { !$0.isHidden }
         list.sort { $0.addedAt > $1.addedAt }
         return list
     }
@@ -183,6 +191,47 @@ struct MediaView: View {
                 flash(added ? "已添加" : "已存在，已更新")
             }
         }
+        .sheet(isPresented: $showHiddenSheet) {
+            HiddenItemsView()
+        }
+        .sheet(isPresented: $showShare) {
+            ShareSheet(items: shareItems)
+        }
+        .alert("批量删除", isPresented: $confirmBatchDelete) {
+            Button("取消", role: .cancel) {}
+            Button("确认删除", role: .destructive) { performBatchDelete() }
+        } message: {
+            Text("确认要删除选中的 \(selected.count) 个地址吗？\n录像和截图会保留，可在媒体库里查看。")
+        }
+        .alert("删除链接", isPresented: $confirmDeleteLink) {
+            Button("取消", role: .cancel) { pendingDeleteLink = nil }
+            Button("删除", role: .destructive) {
+                if let it = pendingDeleteLink {
+                    CoverStore.remove(for: it.url)
+                    withAnimation { store.remove(it) }
+                    flash("已删除链接（录像和截图已保留）")
+                }
+                pendingDeleteLink = nil
+            }
+        } message: {
+            Text("确认要删除该地址吗？\n录像和截图会保留，可在媒体库里查看。")
+        }
+        .alert(pendingMediaKind == .records ? "删除录像" : "删除截图",
+               isPresented: $confirmDeleteMedia) {
+            Button("取消", role: .cancel) { pendingMediaDelete = nil }
+            Button("删除", role: .destructive) {
+                if let it = pendingMediaDelete {
+                    CaptureStore.shared.deleteMedia(
+                        tag: String(it.url.stableHash.prefix(8)), kind: pendingMediaKind)
+                    flash(pendingMediaKind == .records ? "已删除该条目的录像" : "已删除该条目的截图")
+                }
+                pendingMediaDelete = nil
+            }
+        } message: {
+            Text(pendingMediaKind == .records
+                 ? "确认要删除该条目的全部录像吗？\n链接和截图不受影响。"
+                 : "确认要删除该条目的全部截图吗？\n链接和录像不受影响。")
+        }
     }
 
     
@@ -193,84 +242,153 @@ struct MediaView: View {
     // MARK: - 头部
 
     private var header: some View {
-        HStack(alignment: .center) {
-            Text("媒体库")
-                .font(.largeTitle.weight(.bold))
-                .foregroundStyle(Theme.textPrimary)
-
-            Spacer()
-
-            HStack(spacing: 0) {
-                headerButton("plus", label: "添加") { showAdd = true }
-                headerButton("square.grid.2x2", label: "矩阵播放") { showNativeMatrix = true }
-
-                Menu {
-                    // 隐藏模式下第一项变为「退出隐藏模式」（照截图）
-                    Button {
-                        withAnimation { showHidden.toggle() }
-                    } label: {
-                        Label(showHidden ? "退出隐藏模式" : "查看隐藏项",
-                              systemImage: showHidden ? "eye.slash" : "eye")
+        VStack(alignment: .leading, spacing: 12) {
+            // 编辑模式：左上「完成」圆按钮 + 右上 分享/删除/返回 胶囊
+            if editMode {
+                HStack(spacing: 10) {
+                    PlayerCircleButton(symbol: "checkmark", label: "完成", tint: Theme.accent) {
+                        exitEditMode()
                     }
-
-                    Button {
-                        withAnimation { editMode.toggle() }
-                    } label: {
-                        Label(editMode ? "完成编辑" : "编辑",
-                              systemImage: editMode ? "checkmark.circle.fill" : "checkmark.circle")
-                    }
-
-                    Menu {
-                        ForEach([1, 2, 3], id: \.self) { n in
-                            Button {
-                                gridColumns = n
-                            } label: {
-                                if gridColumns == n {
-                                    Label(layoutTitle(n), systemImage: "checkmark")
-                                } else {
-                                    Text(layoutTitle(n))
-                                }
-                            }
+                    Spacer()
+                    HStack(spacing: 0) {
+                        editAction("square.and.arrow.up", label: "分享", enabled: !selected.isEmpty) {
+                            shareSelected()
                         }
-                    } label: {
-                        Label("排列方式", systemImage: "rectangle.split.3x1")
+                        editAction("trash", label: "删除", enabled: !selected.isEmpty) {
+                            deleteSelected()
+                        }
+                        editAction("arrow.uturn.backward", label: "返回", enabled: true) {
+                            exitEditMode()
+                        }
                     }
-
-                    Button {
-                        withAnimation { groupByPlatform.toggle() }
-                    } label: {
-                        Label(groupByPlatform ? "取消分组" : "分组显示",
-                              systemImage: groupByPlatform ? "square.grid.3x3" : "square.grid.2x2")
-                    }
-
-                    Divider()
-
-                    Button { showFilePicker = true } label: {
-                        Label("从文件导入", systemImage: "folder")
-                    }
-                } label: {
-                    Image(systemName: showHidden ? "eye.slash" : "ellipsis")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(Theme.accent)
-                        .frame(width: 44, height: 44)   // 与全站按钮统一的 44pt 触控区
-                        .contentShape(Rectangle())
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 3)
+                    .liquidCapsule()
                 }
-                .accessibilityLabel("更多")
             }
-            .padding(.horizontal, 4)
-            .padding(.vertical, 3)
-            .liquidCapsule()
+
+            HStack(alignment: .center) {
+                Text("媒体库")
+                    .font(.largeTitle.weight(.bold))
+                    .foregroundStyle(Theme.textPrimary)
+
+                Spacer()
+
+                if !editMode {
+                    HStack(spacing: 0) {
+                        headerButton("plus", label: "添加") { showAdd = true }
+                        headerButton("square.grid.2x2", label: "矩阵播放") { showNativeMatrix = true }
+
+                        Menu {
+                            Button {
+                                showHiddenSheet = true
+                            } label: {
+                                Label("查看隐藏项", systemImage: "eye")
+                            }
+
+                            Button {
+                                enterEditMode()
+                            } label: {
+                                Label("编辑", systemImage: "checkmark.circle")
+                            }
+
+                            // 用 Picker 让系统渲染勾选：勾在最前、图标齐全、文字自动对齐
+                            Picker(selection: $gridColumns) {
+                                Label("单列布局", systemImage: "rectangle.grid.1x2").tag(1)
+                                Label("双列布局", systemImage: "square.grid.2x2").tag(2)
+                                Label("三列布局", systemImage: "square.grid.3x3").tag(3)
+                            } label: {
+                                Label("排列方式", systemImage: "123.rectangle")
+                            }
+
+                            Button {
+                                withAnimation { groupByPlatform.toggle() }
+                            } label: {
+                                Label(groupByPlatform ? "取消分组" : "分组显示",
+                                      systemImage: groupByPlatform ? "square.grid.3x3" : "square.grid.2x2")
+                            }
+
+                            Divider()
+
+                            Button { showFilePicker = true } label: {
+                                Label("从文件导入", systemImage: "folder")
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(Theme.accent)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("更多")
+                    }
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 3)
+                    .liquidCapsule()
+                }
+            }
         }
         .padding(.horizontal, 20)
         .padding(.top, 10)
     }
 
-    private func layoutTitle(_ n: Int) -> String {
-        switch n {
-        case 1: return "单列布局"
-        case 2: return "双列布局"
-        default: return "三列布局"
+    // MARK: - 编辑模式
+
+    private func enterEditMode() {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            selected.removeAll()
+            editMode = true
         }
+    }
+
+    private func exitEditMode() {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            editMode = false
+            selected.removeAll()
+        }
+    }
+
+    private func toggleSelect(_ item: StreamItem) {
+        if selected.contains(item.id) { selected.remove(item.id) } else { selected.insert(item.id) }
+    }
+
+    private func shareSelected() {
+        let items = store.items.filter { selected.contains($0.id) }
+        guard !items.isEmpty else { return }
+        shareItems = items.map { URLImport.makeLink(for: $0) ?? $0.url }
+        showShare = true
+    }
+
+    /// 点删除：先弹确认，不直接删
+    private func deleteSelected() {
+        guard !selected.isEmpty else { return }
+        confirmBatchDelete = true
+    }
+
+    /// 确认后执行：只移除链接，录像/截图保留
+    private func performBatchDelete() {
+        let items = store.items.filter { selected.contains($0.id) }
+        guard !items.isEmpty else { return }
+        for it in items {
+            CoverStore.remove(for: it.url)   // 封面缓存跟着清
+            store.remove(it)
+        }
+        selected.removeAll()
+        flash("已删除 \(items.count) 个链接（录像和截图已保留）")
+    }
+
+    /// 编辑模式顶栏图标按钮（尺寸与全站一致）
+    private func editAction(_ symbol: String, label: String, enabled: Bool,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(enabled ? Theme.accent : Theme.textTertiary)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .disabled(!enabled)
+        .accessibilityLabel(label)
     }
 
     private func headerButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
@@ -325,25 +443,21 @@ struct MediaView: View {
     @ViewBuilder
     private func cell(_ item: StreamItem) -> some View {
         card(item)
-            .overlay(alignment: .topLeading) {
-                if editMode {
-                    Button {
-                        withAnimation { store.remove(item) }
-                        flash("已删除")
-                    } label: {
-                        Image(systemName: "minus.circle.fill")
-                            .font(.system(size: 20))
-                            .foregroundStyle(.red, .white)
-                    }
-                    .padding(4)
-                    .accessibilityLabel("删除")
-                }
-            }
             .overlay(alignment: .topTrailing) {
-                if !editMode { statusBadge(item) }
+                if editMode {
+                    // 选择圆环：未选空心，选中实心带勾（统一组件）
+                    SelectRing(isSelected: selected.contains(item.id))
+                        .padding(6)
+                } else {
+                    statusBadge(item)
+                }
             }
             .opacity(item.isHidden ? 0.45 : 1)
             .onTapGesture {
+                if editMode {
+                    withAnimation(.easeInOut(duration: 0.12)) { toggleSelect(item) }
+                    return
+                }
                 if !editMode {
                     playingNative = nil
                     playingAV = nil
@@ -384,23 +498,29 @@ struct MediaView: View {
                               systemImage: item.isHidden ? "eye" : "eye.slash")
                     }
                     Button {
-                        CaptureStore.shared.deleteMedia(
-                            tag: String(item.url.stableHash.prefix(8)), kind: .records)
-                        flash("已删除该条目的录像")
+                        pendingMediaDelete = item
+                        pendingMediaKind = .records
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                            confirmDeleteMedia = true
+                        }
                     } label: {
                         Label("删除录像", systemImage: "video.slash")
                     }
                     Button {
-                        CaptureStore.shared.deleteMedia(
-                            tag: String(item.url.stableHash.prefix(8)), kind: .shots)
-                        flash("已删除该条目的截图")
+                        pendingMediaDelete = item
+                        pendingMediaKind = .shots
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                            confirmDeleteMedia = true
+                        }
                     } label: {
-                        Label("删除截图", systemImage: "photo.badge.minus")
+                        Label("删除截图", systemImage: "photo.on.rectangle")
                     }
                     Button(role: .destructive) {
-                        // 只删链接，保留该条目的录像/截图（换链接后旧媒体仍可在录像库查看）
-                        CoverStore.remove(for: item.url)
-                        withAnimation { store.remove(item) }
+                        // 先弹确认；只删链接，录像/截图保留
+                        pendingDeleteLink = item
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                            confirmDeleteLink = true
+                        }
                     } label: {
                         Label("删除链接", systemImage: "trash")
                     }
@@ -466,19 +586,17 @@ struct MediaView: View {
     // MARK: - 空状态
 
     private var emptyState: some View {
-        let allHidden = !store.items.isEmpty
-        return VStack(spacing: 16) {
-            Image(systemName: allHidden ? "eye.slash" : "play.slash")
+        // 不区分"是否全被隐藏"：隐藏项的存在本身就不该被暴露
+        VStack(spacing: 16) {
+            Image(systemName: "play.slash")
                 .font(.system(size: Theme.iconHero, weight: .ultraLight))
                 .foregroundStyle(Theme.textTertiary)
 
             VStack(spacing: 7) {
-                Text(allHidden ? "全部条目已隐藏" : "媒体库空空如也")
+                Text("媒体库空空如也")
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(Theme.textPrimary)
-                Text(allHidden
-                     ? "点右上角 ⋯ 里的「查看隐藏项」可以看到它们"
-                     : "点击下方按钮或右上角 + 添加新的播放流")
+                Text("点击下方按钮或右上角 + 添加新的播放流")
                     .font(.footnote)
                     .foregroundStyle(Theme.textSecondary)
                     .multilineTextAlignment(.center)

@@ -446,6 +446,10 @@ struct ShotsView: View {
     @State private var picked: Set<URL> = []
     @State private var confirmClear = false
     @State private var selectedGroup: CaptureStore.Group?
+    @State private var pendingFolderDelete: CaptureStore.Group?
+    @State private var confirmFolderDelete = false
+    @State private var pendingDeleteURLs: [URL] = []
+    @State private var confirmDeleteURLs = false
 
     // 系统相册风格：3 列、窄间距
     private let cols = Array(repeating: GridItem(.flexible(), spacing: 2), count: 3)
@@ -504,17 +508,7 @@ struct ShotsView: View {
                                 selecting = false
                             }
                         },
-                        onDelete: {
-                            let tag = selectedGroup?.tag
-                            store.delete(Array(picked))
-                            picked.removeAll()
-                            selecting = false
-                            // 该文件夹已删空 → 退回文件夹首页（否则会留下空白方格）
-                            if let tag = tag, !store.shots.contains(where: { store.tag(of: $0) == tag }) {
-                                selectedGroup = nil
-                            }
-                            flash("已删除")
-                        }
+                        onDelete: { requestDeleteShots(Array(picked)) }
                     )
                 }
             }
@@ -530,6 +524,26 @@ struct ShotsView: View {
                 flash("已清空")
             }
             Button("取消", role: .cancel) {}
+        }
+        .alert("删除文件夹", isPresented: $confirmFolderDelete) {
+            Button("取消", role: .cancel) { pendingFolderDelete = nil }
+            Button("删除", role: .destructive) {
+                if let g = pendingFolderDelete {
+                    store.delete(g.urls)
+                    flash("已删除 \(g.urls.count) 张")
+                }
+                pendingFolderDelete = nil
+            }
+        } message: {
+            Text("确认要删除「\(pendingFolderDelete?.name ?? "")」里的全部 \(pendingFolderDelete?.urls.count ?? 0) 张截图吗？")
+        }
+        .alert("删除截图", isPresented: $confirmDeleteURLs) {
+            Button("取消", role: .cancel) { pendingDeleteURLs = [] }
+            Button("删除", role: .destructive) { performDeleteShots() }
+        } message: {
+            Text(pendingDeleteURLs.count == 1
+                 ? "确认要删除这张截图吗？"
+                 : "确认要删除选中的 \(pendingDeleteURLs.count) 张截图吗？")
         }
     }
 
@@ -600,6 +614,16 @@ struct ShotsView: View {
             preview = nil                    // 进文件夹先清掉可能残留的预览
             selectedGroup = g
         }
+        .contextMenu {
+            Button(role: .destructive) {
+                pendingFolderDelete = g
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    confirmFolderDelete = true
+                }
+            } label: {
+                Label("删除整个文件夹", systemImage: "trash")
+            }
+        }
     }
 
     private func cell(_ url: URL) -> some View {
@@ -619,10 +643,7 @@ struct ShotsView: View {
             .clipped()
             .overlay(alignment: .topTrailing) {
                 if selecting {
-                    Image(systemName: picked.contains(url) ? "checkmark.circle.fill" : "circle")
-                        .font(.system(size: 20))
-                        .foregroundStyle(picked.contains(url) ? Theme.accent : .white)
-                        .shadow(radius: 2)
+                    SelectRing(isSelected: picked.contains(url))
                         .padding(6)
                 }
             }
@@ -644,7 +665,7 @@ struct ShotsView: View {
                 } label: { Label("存入相册", systemImage: "square.and.arrow.down") }
 
                 Button(role: .destructive) {
-                    store.delete(url)
+                    requestDeleteShots([url])
                 } label: { Label("删除", systemImage: "trash") }
             }
     }
@@ -671,6 +692,25 @@ struct ShotsView: View {
                 .padding(.bottom, 120)
         }
         .allowsHitTesting(false)
+    }
+
+    private func requestDeleteShots(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        pendingDeleteURLs = urls
+        confirmDeleteURLs = true
+    }
+
+    private func performDeleteShots() {
+        let tag = selectedGroup?.tag
+        store.delete(pendingDeleteURLs)
+        pendingDeleteURLs = []
+        picked.removeAll()
+        selecting = false
+        // 删空后退回文件夹首页
+        if let tag = tag, !store.shots.contains(where: { store.tag(of: $0) == tag }) {
+            selectedGroup = nil
+        }
+        flash("已删除")
     }
 
     private func flash(_ s: String) {
@@ -798,6 +838,10 @@ struct RecordsView: View {
     @State private var picked: Set<URL> = []
     @State private var confirmClear = false
     @State private var selectedGroup: CaptureStore.Group?
+    @State private var pendingFolderDelete: CaptureStore.Group?
+    @State private var confirmFolderDelete = false
+    @State private var pendingDeleteURLs: [URL] = []
+    @State private var confirmDeleteURLs = false
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -853,17 +897,7 @@ struct RecordsView: View {
                                 selecting = false
                             }
                         },
-                        onDelete: {
-                            let tag = selectedGroup?.tag
-                            store.delete(Array(picked))
-                            picked.removeAll()
-                            selecting = false
-                            // 该文件夹已删空 → 退回文件夹首页（否则会留下空白方格）
-                            if let tag = tag, !store.records.contains(where: { store.tag(of: $0) == tag }) {
-                                selectedGroup = nil
-                            }
-                            flash("已删除")
-                        }
+                        onDelete: { requestDeleteRecords(Array(picked)) }
                     )
                 }
             }
@@ -879,6 +913,26 @@ struct RecordsView: View {
                 flash("已清空")
             }
             Button("取消", role: .cancel) {}
+        }
+        .alert("删除文件夹", isPresented: $confirmFolderDelete) {
+            Button("取消", role: .cancel) { pendingFolderDelete = nil }
+            Button("删除", role: .destructive) {
+                if let g = pendingFolderDelete {
+                    store.delete(g.urls)
+                    flash("已删除 \(g.urls.count) 个")
+                }
+                pendingFolderDelete = nil
+            }
+        } message: {
+            Text("确认要删除「\(pendingFolderDelete?.name ?? "")」里的全部 \(pendingFolderDelete?.urls.count ?? 0) 个录像吗？")
+        }
+        .alert("删除录像", isPresented: $confirmDeleteURLs) {
+            Button("取消", role: .cancel) { pendingDeleteURLs = [] }
+            Button("删除", role: .destructive) { performDeleteRecords() }
+        } message: {
+            Text(pendingDeleteURLs.count == 1
+                 ? "确认要删除这个录像吗？"
+                 : "确认要删除选中的 \(pendingDeleteURLs.count) 个录像吗？")
         }
     }
 
@@ -948,6 +1002,16 @@ struct RecordsView: View {
             playing = nil                    // 进文件夹先清掉可能残留的播放页
             selectedGroup = g
         }
+        .contextMenu {
+            Button(role: .destructive) {
+                pendingFolderDelete = g
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    confirmFolderDelete = true
+                }
+            } label: {
+                Label("删除整个文件夹", systemImage: "trash")
+            }
+        }
     }
 
     private func row(_ url: URL) -> some View {
@@ -971,9 +1035,7 @@ struct RecordsView: View {
             Spacer(minLength: 0)
 
             if selecting {
-                Image(systemName: picked.contains(url) ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(picked.contains(url) ? Theme.accent : .white.opacity(0.5))
-                    .font(.system(size: 20))
+                SelectRing(isSelected: picked.contains(url), size: 20)
             }
         }
         .padding(10)
@@ -996,7 +1058,7 @@ struct RecordsView: View {
             } label: { Label("转换 MP4 并存入相册", systemImage: "square.and.arrow.down") }
 
             Button(role: .destructive) {
-                store.delete(url)
+                requestDeleteRecords([url])
             } label: { Label("删除", systemImage: "trash") }
         }
     }
@@ -1029,6 +1091,24 @@ struct RecordsView: View {
                 .padding(.bottom, 120)
         }
         .allowsHitTesting(false)
+    }
+
+    private func requestDeleteRecords(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        pendingDeleteURLs = urls
+        confirmDeleteURLs = true
+    }
+
+    private func performDeleteRecords() {
+        let tag = selectedGroup?.tag
+        store.delete(pendingDeleteURLs)
+        pendingDeleteURLs = []
+        picked.removeAll()
+        selecting = false
+        if let tag = tag, !store.records.contains(where: { store.tag(of: $0) == tag }) {
+            selectedGroup = nil
+        }
+        flash("已删除")
     }
 
     private func flash(_ s: String) {

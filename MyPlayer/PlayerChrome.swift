@@ -77,6 +77,30 @@ struct PlayerCircleButton: View {
     }
 }
 
+/// 多选圆环：未选中空心，选中实心+勾。颜色跟随主题，覆盖在封面上时靠阴影保证可见。
+struct SelectRing: View {
+    let isSelected: Bool
+    var size: CGFloat = 22
+
+    var body: some View {
+        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+            .font(.system(size: size, weight: .medium))
+            .foregroundStyle(isSelected ? Theme.accent : Theme.textPrimary)
+            .shadow(color: .black.opacity(0.38), radius: 2, y: 1)
+    }
+}
+
+/// 系统分享面板（多选导出/分享用）
+struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
 /// 顶栏文字胶囊按钮（"选择"/"完成"这类），与圆形按钮同为毛玻璃材质
 struct PlayerCapsuleButton: View {
     let title: String
