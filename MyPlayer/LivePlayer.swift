@@ -1024,9 +1024,11 @@ final class LivePlayer: NSObject {
         let maxFrames = 2048
         let ch = Int(channels)
         var pcm = [Float](repeating: 0, count: maxFrames * ch)
-        // ioOutputDataPacketSize：PCM 输出格式下 1 packet = 1 帧。
-        // AAC 一个输入帧解出 1024 帧 PCM，输出容量必须 >=1024，否则 converter 返回 noErr 但 0 帧。
-        var packets: UInt32 = UInt32(maxFrames)
+        // 关键：AAC-LC 一帧 = 1024 帧 PCM。输出容量必须恰好 1024：
+        //   给 2048 时首帧解出 1024 后 converter 会二次回调要数据，
+        //   而回调 consumed 后返回 EOF → converter 进入结束态 → 之后永远 0 帧（无声）。
+        //   给 1024 时一次填满、不二次回调、不触发 EOF，converter 保持活跃。
+        var packets: UInt32 = 1024
 
         let feed = AACFeed(data: payload, channels: channels)
         let opaque = Unmanaged.passUnretained(feed).toOpaque()
