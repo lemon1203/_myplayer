@@ -471,34 +471,41 @@ final class RTMPClient {
 
             case 1:
                 guard available() >= pos + 7 else { return }
-                timestamp = (prevTimestamp[key] ?? 0) &+ b24(pos)
+                // 先判断原始 3 字节 delta 是否为 sentinel，再决定是否读扩展时间戳覆盖它
+                let rawDelta = b24(pos)
+                var delta = rawDelta
+                var hLen = pos + 7
+                if rawDelta == 0xFFFFFF {
+                    guard available() >= pos + 11 else { return }
+                    delta = b32(pos + 7)
+                    hLen = pos + 11
+                }
+                timestamp = (prevTimestamp[key] ?? 0) &+ delta
                 msgLen = Int(b24(pos + 3))
                 typeId = byte(pos + 6)
                 msgStreamId = prevStream[key] ?? 0
-                headerLen = pos + 7
-                prevExtended[key] = (timestamp == 0xFFFFFF)
-                if timestamp == 0xFFFFFF {
-                    guard available() >= pos + 11 else { return }
-                    timestamp += b32(pos + 7)
-                    headerLen = pos + 11
-                }
+                headerLen = hLen
+                prevExtended[key] = (rawDelta == 0xFFFFFF)
                 prevTimestamp[key] = timestamp
                 prevType[key] = typeId
                 prevLen[key] = msgLen
 
             case 2:
                 guard available() >= pos + 3 else { return }
-                timestamp = (prevTimestamp[key] ?? 0) &+ b24(pos)
+                let rawDelta = b24(pos)
+                var delta = rawDelta
+                var hLen = pos + 3
+                if rawDelta == 0xFFFFFF {
+                    guard available() >= pos + 7 else { return }
+                    delta = b32(pos + 3)
+                    hLen = pos + 7
+                }
+                timestamp = (prevTimestamp[key] ?? 0) &+ delta
                 msgLen = prevLen[key] ?? 0
                 typeId = prevType[key] ?? 0
                 msgStreamId = prevStream[key] ?? 0
-                headerLen = pos + 3
-                prevExtended[key] = (timestamp == 0xFFFFFF)
-                if timestamp == 0xFFFFFF {
-                    guard available() >= pos + 7 else { return }
-                    timestamp += b32(pos + 3)
-                    headerLen = pos + 7
-                }
+                headerLen = hLen
+                prevExtended[key] = (rawDelta == 0xFFFFFF)
                 prevTimestamp[key] = timestamp
 
             default:
@@ -664,12 +671,20 @@ final class RTMPClient {
 enum AMF0 {
 
     static func string(_ s: String) -> Data {
-        var d = Data([0x02])
         let bytes = Array(s.utf8)
-        var len = UInt16(bytes.count).bigEndian
-        withUnsafeBytes(of: &len) { d.append(contentsOf: $0) }
-        d.append(contentsOf: bytes)
-        return d
+        if bytes.count <= Int(UInt16.max) {
+            var d = Data([0x02])
+            var len = UInt16(bytes.count).bigEndian
+            withUnsafeBytes(of: &len) { d.append(contentsOf: $0) }
+            d.append(contentsOf: bytes)
+            return d
+        } else {
+            var d = Data([0x0C])
+            var len = UInt32(bytes.count).bigEndian
+            withUnsafeBytes(of: &len) { d.append(contentsOf: $0) }
+            d.append(contentsOf: bytes)
+            return d
+        }
     }
 
     static func number(_ n: Double) -> Data {
@@ -719,6 +734,25 @@ enum AMF0 {
         return (out, i)
     }
 
+    /// 解析 AMF0 object/ECMA Array 的 key/value 属性表，直到 0x00 0x00 0x09 结束标记
+    private static func readObjectProperties(_ d: Data, _ i: inout Int) -> [String: Any] {
+        var dict: [String: Any] = [:]
+        while i + 2 <= d.count {
+            let len = Int(d[i]) << 8 | Int(d[i + 1]); i += 2
+            if len == 0 {
+                guard i < d.count else { return dict }
+                let marker = d[i]; i += 1
+                if marker == 0x09 { return dict }
+                continue
+            }
+            guard i + len <= d.count else { return dict }
+            let key = String(data: d.subdata(in: i..<(i + len)), encoding: .utf8) ?? ""
+            i += len
+            if let v = readValue(d, &i) { dict[key] = v }
+        }
+        return dict
+    }
+
     private static func readValue(_ d: Data, _ i: inout Int) -> Any? {
         guard i < d.count else { return nil }
         let t = d[i]; i += 1
@@ -733,35 +767,28 @@ enum AMF0 {
             guard i < d.count else { return nil }
             let b = d[i]; i += 1
             return b != 0
-        case 0x02, 0x0C:
+        case 0x02:
             guard i + 2 <= d.count else { return nil }
             let len = Int(d[i]) << 8 | Int(d[i+1]); i += 2
             guard i + len <= d.count else { return nil }
             let s = String(data: d.subdata(in: i..<(i+len)), encoding: .utf8) ?? ""
             i += len
             return s
+        case 0x0C:
+            guard i + 4 <= d.count else { return nil }
+            let len = Int(d[i]) << 24 | Int(d[i+1]) << 16 | Int(d[i+2]) << 8 | Int(d[i+3]); i += 4
+            guard i + len <= d.count else { return nil }
+            let s = String(data: d.subdata(in: i..<(i+len)), encoding: .utf8) ?? ""
+            i += len
+            return s
         case 0x03:
-            var dict: [String: Any] = [:]
-            while i + 2 <= d.count {
-                let len = Int(d[i]) << 8 | Int(d[i+1]); i += 2
-                if len == 0 {
-                    guard i < d.count else { return dict }
-                    let marker = d[i]; i += 1
-                    if marker == 0x09 { return dict }
-                    continue
-                }
-                guard i + len <= d.count else { return dict }
-                let key = String(data: d.subdata(in: i..<(i+len)), encoding: .utf8) ?? ""
-                i += len
-                if let v = readValue(d, &i) { dict[key] = v }
-            }
-            return dict
+            return readObjectProperties(d, &i)
         case 0x05, 0x06:
             return NSNull()
-        case 0x08:
+        case 0x08:  // ECMA Array：4 字节 count + 与 object 相同的属性表
             guard i + 4 <= d.count else { return nil }
             i += 4
-            return nil
+            return readObjectProperties(d, &i)
         case 0x0A:
             guard i + 4 <= d.count else { return nil }
             let n = Int(d[i]) << 24 | Int(d[i+1]) << 16 | Int(d[i+2]) << 8 | Int(d[i+3])

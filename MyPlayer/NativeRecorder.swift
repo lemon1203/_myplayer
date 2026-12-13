@@ -2,6 +2,7 @@ import Foundation
 import AVFoundation
 import CoreMedia
 import CoreVideo
+import VideoToolbox
 import UIKit
 import QuartzCore
 
@@ -24,6 +25,9 @@ final class NativeRecorder {
     private var videoInput: AVAssetWriterInput?
     private var audioInput: AVAssetWriterInput?
     private var adaptor: AVAssetWriterInputPixelBufferAdaptor?
+    private let expectedPixelFormat: OSType = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+    private var targetSize: CGSize = .zero
+    private var transferSession: VTPixelTransferSession?
     private let queue = DispatchQueue(label: "nativerecorder")
     private var sessionStarted = false
     private var baseTime: CMTime = .zero
@@ -71,13 +75,19 @@ final class NativeRecorder {
             // 否则 append 会静默失败、录出空文件
             // 只声明像素格式，不写死宽高：
             // 各条流分辨率可能不同，写死会导致 append 因尺寸不符而失败
+            targetSize = CGSize(width: ww, height: hh)
             let attrs: [String: Any] = [
-                kCVPixelBufferPixelFormatTypeKey as String:
-                    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                kCVPixelBufferPixelFormatTypeKey as String: expectedPixelFormat,
+                kCVPixelBufferWidthKey as String: ww,
+                kCVPixelBufferHeightKey as String: hh,
                 kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any]
             ]
             let ad = AVAssetWriterInputPixelBufferAdaptor(
                 assetWriterInput: vi, sourcePixelBufferAttributes: attrs)
+            var transfer: VTPixelTransferSession?
+            if VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &transfer) == noErr {
+                transferSession = transfer
+            }
 
             guard w.canAdd(vi) else {
                 onError?("无法添加视频轨")
@@ -125,6 +135,22 @@ final class NativeRecorder {
         }
     }
 
+    /// 把任意来源的 pixelBuffer 转成 adaptor 期望的格式/尺寸（BGRA→420v 等）
+    private func normalizedPixelBuffer(_ src: CVPixelBuffer) -> CVPixelBuffer? {
+        let w = Int(targetSize.width)
+        let h = Int(targetSize.height)
+        if CVPixelBufferGetPixelFormatType(src) == expectedPixelFormat,
+           CVPixelBufferGetWidth(src) == w, CVPixelBufferGetHeight(src) == h {
+            return src
+        }
+        guard let pool = adaptor?.pixelBufferPool, let transfer = transferSession else { return nil }
+        var dst: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &dst) == kCVReturnSuccess,
+              let out = dst else { return nil }
+        guard VTPixelTransferSessionTransferImage(transfer, from: src, to: out) == noErr else { return nil }
+        return out
+    }
+
     // MARK: 写入
 
     /// 送一帧画面（BGRA 会由 adaptor 负责转换）
@@ -140,7 +166,8 @@ final class NativeRecorder {
             if t <= self.lastVideoTime { t = CMTimeAdd(self.lastVideoTime, CMTime(value: 1, timescale: 30)) }
             self.lastVideoTime = t
 
-            if adaptor.append(pixelBuffer, withPresentationTime: t) {
+            guard let pb = self.normalizedPixelBuffer(pixelBuffer) else { return }
+            if adaptor.append(pb, withPresentationTime: t) {
                 self.frameCount += 1
             }
         }
@@ -186,6 +213,7 @@ final class NativeRecorder {
                 self.videoInput = nil
                 self.audioInput = nil
                 self.adaptor = nil
+                self.transferSession = nil
             }
         }
     }
@@ -194,79 +222,32 @@ final class NativeRecorder {
 
     private static func makeSampleBuffer(from buffer: AVAudioPCMBuffer,
                                          at pts: CMTime) -> CMSampleBuffer? {
-        let fmt = buffer.format
-        guard let chData = buffer.floatChannelData else { return nil }
-        let frames = Int(buffer.frameLength)
-        guard frames > 0 else { return nil }
-        let channels = Int(fmt.channelCount)
-
-        // fmt 是 non-interleaved：每声道一个平面，先交错成 [L,R,L,R...] 再写入 CMSampleBuffer
-        var interleaved = [Float](repeating: 0, count: frames * channels)
-        for c in 0..<channels {
-            for i in 0..<frames {
-                interleaved[i * channels + c] = chData[c][i]
-            }
-        }
-        let byteCount = interleaved.count * MemoryLayout<Float>.size
-
-        var asbd = AudioStreamBasicDescription(
-            mSampleRate: fmt.sampleRate,
-            mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
-            mBytesPerPacket: UInt32(4 * channels),
-            mFramesPerPacket: 1,
-            mBytesPerFrame: UInt32(4 * channels),
-            mChannelsPerFrame: UInt32(channels),
-            mBitsPerChannel: 32,
-            mReserved: 0)
-
-        var formatDesc: CMAudioFormatDescription?
-        guard CMAudioFormatDescriptionCreate(
-            allocator: kCFAllocatorDefault,
-            asbd: &asbd,
-            layoutSize: 0,
-            layout: nil,
-            magicCookieSize: 0,
-            magicCookie: nil,
-            extensions: nil,
-            formatDescriptionOut: &formatDesc) == noErr, let desc = formatDesc else { return nil }
-
-        var block: CMBlockBuffer?
-        guard CMBlockBufferCreateWithMemoryBlock(
-            allocator: kCFAllocatorDefault,
-            memoryBlock: nil,
-            blockLength: byteCount,
-            blockAllocator: kCFAllocatorDefault,
-            customBlockSource: nil,
-            offsetToData: 0,
-            dataLength: 0,
-            flags: 0,
-            blockBufferOut: &block) == kCMBlockBufferNoErr, let bb = block else { return nil }
-
-        let copied = interleaved.withUnsafeBytes { raw -> OSStatus in
-            guard let base = raw.baseAddress else { return -1 }
-            return CMBlockBufferReplaceDataBytes(
-                with: base, blockBuffer: bb, offsetIntoDestination: 0, dataLength: byteCount)
-        }
-        guard copied == kCMBlockBufferNoErr else { return nil }
-
-        var timing = CMSampleTimingInfo(
-            duration: CMTime(value: 1, timescale: CMTimeScale(fmt.sampleRate)),
-            presentationTimeStamp: pts,
-            decodeTimeStamp: .invalid)
-        var sampleSize = byteCount
+        guard buffer.frameLength > 0 else { return nil }
+        // 用 AVAudioPCMBuffer 自带的 formatDescription 与 audioBufferList：
+        // sampleCount=frameLength，每个 PCM 帧一个 sample，duration 天然正确，
+        // 避免手工构造时把 1024 帧声明成 1 帧时长（音轨错乱）。
         var sb: CMSampleBuffer?
-        let st = CMSampleBufferCreateReady(
+        guard CMAudioSampleBufferCreateWithPacketDescriptions(
             allocator: kCFAllocatorDefault,
-            dataBuffer: bb,
-            formatDescription: desc,
-            sampleCount: 1,
-            sampleTimingEntryCount: 1,
-            sampleTimingArray: &timing,
-            sampleSizeEntryCount: 1,
-            sampleSizeArray: &sampleSize,
-            sampleBufferOut: &sb)
-        guard st == noErr else { return nil }
-        return sb
+            dataBuffer: nil,
+            dataReady: false,
+            makeDataReadyCallback: nil,
+            refcon: nil,
+            formatDescription: buffer.format.formatDescription,
+            sampleCount: buffer.frameLength,
+            presentationTimeStamp: pts,
+            packetDescriptions: nil,
+            sampleBufferOut: &sb
+        ) == noErr, let sampleBuffer = sb else { return nil }
+
+        guard CMSampleBufferSetDataBufferFromAudioBufferList(
+            sampleBuffer,
+            blockBufferAllocator: kCFAllocatorDefault,
+            blockBufferMemoryAllocator: kCFAllocatorDefault,
+            flags: 0,
+            bufferList: buffer.audioBufferList
+        ) == noErr else { return nil }
+
+        return sampleBuffer
     }
 }

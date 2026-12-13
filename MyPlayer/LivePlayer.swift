@@ -980,7 +980,7 @@ final class LivePlayer: NSObject {
               let inFmt = aacInputFormat, !paused else { return }
         // 一帧 AAC = 1024 帧 PCM
         guard let outBuf = AVAudioPCMBuffer(pcmFormat: outFmt, frameCapacity: 1024) else { return }
-        guard let compressed = AVAudioCompressedBuffer(format: inFmt, packetCapacity: 1, maximumPacketSize: input.count) else { return }
+        let compressed = AVAudioCompressedBuffer(format: inFmt, packetCapacity: 1, maximumPacketSize: input.count)
         compressed.packetCount = 1
         compressed.byteLength = UInt32(input.count)
         if let pd = compressed.packetDescriptions {
