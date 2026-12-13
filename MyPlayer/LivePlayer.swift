@@ -732,6 +732,8 @@ final class LivePlayer: NSObject {
 
     /// VT 解码这一路把像素送上屏（直投通道不走这里）
     private func enqueuePixel(_ imageBuffer: CVImageBuffer) {
+        let w = CVPixelBufferGetWidth(imageBuffer)
+        let h = CVPixelBufferGetHeight(imageBuffer)
         guard !paused else { return }
         guard let layer = displayView.layer as? AVSampleBufferDisplayLayer else {
             if presentedCount < 1 { AppLog.shared.log("displayView.layer 不是 AVSampleBufferDisplayLayer") }
