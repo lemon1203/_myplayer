@@ -349,13 +349,14 @@ struct LiveStreamView: View {
                 Button { toggleRecord() } label: {
                     TimelineView(.periodic(from: .now, by: 0.5)) { ctx in
                         let elapsed = recordStartedAt.map { max(0, ctx.date.timeIntervalSince($0)) } ?? 0
-                        let on = Int(ctx.date.timeIntervalSince1970 * 2) % 2 == 0
+                        // 每秒切换一次（iPlayer 的闪烁节奏）
+                        let on = Int(ctx.date.timeIntervalSince1970) % 2 == 0
                         VStack(spacing: 1) {
                             // 缩小版的 record.circle（绿色），照 iPlayer
                             Image(systemName: "record.circle")
-                                .font(.system(size: 20, weight: .medium))
+                                .font(.system(size: 15, weight: .medium))
                                 .foregroundStyle(Color.green)
-                                .opacity(on ? 1 : 0.35)
+                                .opacity(on ? 1 : 0.3)
                             Text(recTimeText(elapsed))
                                 .font(.system(size: 9, weight: .semibold).monospacedDigit())
                                 .foregroundStyle(Color.green)

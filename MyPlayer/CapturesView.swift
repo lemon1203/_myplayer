@@ -579,11 +579,14 @@ struct ShotsView: View {
                 selectedGroup = nil
                 picked.removeAll()
             }
-            PlayerCircleButton(symbol: selecting ? "checkmark.circle.fill" : "checkmark.circle",
-                               label: selecting ? "完成" : "选择",
-                               tint: selecting ? Theme.accent : Theme.textPrimary) {
-                selecting.toggle()
-                if !selecting { picked.removeAll() }
+
+            if selecting {
+                PlayerCircleButton(symbol: "checkmark.circle.fill",
+                                   label: "完成",
+                                   tint: Theme.accent) {
+                    selecting = false
+                    picked.removeAll()
+                }
             }
 
             Spacer()
@@ -594,38 +597,56 @@ struct ShotsView: View {
 
             Spacer()
 
-            Menu {
-                Button {
+            if selecting {
+                Menu {
+                    groupMenu()
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                        .frame(width: 44, height: 44)
+                        .liquidCircle()
+                }
+
+                PlayerCircleButton(symbol: "arrow.uturn.backward", label: "分享", tint: Theme.accent) {
                     shareCurrentGroup()
-                } label: { Label("分享", systemImage: "square.and.arrow.up") }
-
-                Button {
-                    exportCurrentGroup()
-                } label: { Label("导入相册", systemImage: "square.and.arrow.down") }
-
-                Button(role: .destructive) {
-                    if let g = selectedGroup {
-                        pendingFolderDelete = g
-                        confirmFolderDelete = true
-                    }
-                } label: { Label("永久删除", systemImage: "trash") }
-
-                Button(role: .destructive) {
-                    exportAndDeleteCurrentGroup()
-                } label: { Label("导入相册并删除", systemImage: "trash.slash") }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Theme.textPrimary)
-                    .frame(width: 44, height: 44)
-                    .liquidCircle()
-            }
-
-            PlayerCircleButton(symbol: "arrow.uturn.backward", label: "分享", tint: Theme.accent) {
-                shareCurrentGroup()
+                }
+            } else {
+                Menu {
+                    groupMenu()
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                        .frame(width: 44, height: 44)
+                        .liquidCircle()
+                }
             }
         }
         .padding(.horizontal, 16).padding(.top, 10)
+    }
+
+    /// 文件夹菜单（分享 / 导入相册 / 永久删除 / 导入相册并删除）
+    @ViewBuilder
+    private func groupMenu() -> some View {
+        Button {
+            shareCurrentGroup()
+        } label: { Label("分享", systemImage: "square.and.arrow.up") }
+
+        Button {
+            exportCurrentGroup()
+        } label: { Label("导入相册", systemImage: "square.and.arrow.down") }
+
+        Button(role: .destructive) {
+            if let g = selectedGroup {
+                pendingFolderDelete = g
+                confirmFolderDelete = true
+            }
+        } label: { Label("永久删除", systemImage: "trash") }
+
+        Button(role: .destructive) {
+            exportAndDeleteCurrentGroup()
+        } label: { Label("导入相册并删除", systemImage: "trash.slash") }
     }
 
     private func shareCurrentGroup() {
@@ -732,18 +753,14 @@ struct ShotsView: View {
                     preview = PreviewItem(url: url)
                 }
             }
-            .contextMenu {
-                Button {
-                    if let img = UIImage(contentsOfFile: url.path) {
-                        CaptureStore.shared.saveImageToAlbum(img) { ok in
-                            flash(ok ? "已存入相册" : "存相册失败")
-                        }
+            .onLongPressGesture(minimumDuration: 0.35) {
+                // 长按进入选择模式并选中（照 iPlayer）
+                if !selecting {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        selecting = true
+                        picked.insert(url)
                     }
-                } label: { Label("存入相册", systemImage: "square.and.arrow.down") }
-
-                Button(role: .destructive) {
-                    requestDeleteShots([url])
-                } label: { Label("删除", systemImage: "trash") }
+                }
             }
     }
 
@@ -1074,11 +1091,14 @@ struct RecordsView: View {
                 selectedGroup = nil
                 picked.removeAll()
             }
-            PlayerCircleButton(symbol: selecting ? "checkmark.circle.fill" : "checkmark.circle",
-                               label: selecting ? "完成" : "选择",
-                               tint: selecting ? Theme.accent : Theme.textPrimary) {
-                selecting.toggle()
-                if !selecting { picked.removeAll() }
+
+            if selecting {
+                PlayerCircleButton(symbol: "checkmark.circle.fill",
+                                   label: "完成",
+                                   tint: Theme.accent) {
+                    selecting = false
+                    picked.removeAll()
+                }
             }
 
             Spacer()
@@ -1089,38 +1109,56 @@ struct RecordsView: View {
 
             Spacer()
 
-            Menu {
-                Button {
+            if selecting {
+                Menu {
+                    groupMenu()
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                        .frame(width: 44, height: 44)
+                        .liquidCircle()
+                }
+
+                PlayerCircleButton(symbol: "arrow.uturn.backward", label: "分享", tint: Theme.accent) {
                     shareCurrentGroup()
-                } label: { Label("分享", systemImage: "square.and.arrow.up") }
-
-                Button {
-                    exportCurrentGroup()
-                } label: { Label("导入相册", systemImage: "square.and.arrow.down") }
-
-                Button(role: .destructive) {
-                    if let g = selectedGroup {
-                        pendingFolderDelete = g
-                        confirmFolderDelete = true
-                    }
-                } label: { Label("永久删除", systemImage: "trash") }
-
-                Button(role: .destructive) {
-                    exportAndDeleteCurrentGroup()
-                } label: { Label("导入相册并删除", systemImage: "trash.slash") }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Theme.textPrimary)
-                    .frame(width: 44, height: 44)
-                    .liquidCircle()
-            }
-
-            PlayerCircleButton(symbol: "arrow.uturn.backward", label: "分享", tint: Theme.accent) {
-                shareCurrentGroup()
+                }
+            } else {
+                Menu {
+                    groupMenu()
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                        .frame(width: 44, height: 44)
+                        .liquidCircle()
+                }
             }
         }
         .padding(.horizontal, 16).padding(.top, 10)
+    }
+
+    /// 文件夹菜单（分享 / 导入相册 / 永久删除 / 导入相册并删除）
+    @ViewBuilder
+    private func groupMenu() -> some View {
+        Button {
+            shareCurrentGroup()
+        } label: { Label("分享", systemImage: "square.and.arrow.up") }
+
+        Button {
+            exportCurrentGroup()
+        } label: { Label("导入相册", systemImage: "square.and.arrow.down") }
+
+        Button(role: .destructive) {
+            if let g = selectedGroup {
+                pendingFolderDelete = g
+                confirmFolderDelete = true
+            }
+        } label: { Label("永久删除", systemImage: "trash") }
+
+        Button(role: .destructive) {
+            exportAndDeleteCurrentGroup()
+        } label: { Label("导入相册并删除", systemImage: "trash.slash") }
     }
 
     private func shareCurrentGroup() {
@@ -1220,19 +1258,14 @@ struct RecordsView: View {
                     playing = PreviewItem(url: url)
                 }
             }
-            .contextMenu {
-                Button {
-                    store.exportRecord(url) { out in
-                        guard let out = out else { flash("导出失败（可能不是可转封装的格式）"); return }
-                        store.saveVideoToAlbum(out) { ok in
-                            flash(ok ? "已存入相册（\(out.lastPathComponent)）" : "存相册失败")
-                        }
+            .onLongPressGesture(minimumDuration: 0.35) {
+                // 长按进入选择模式并选中（照 iPlayer）
+                if !selecting {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        selecting = true
+                        picked.insert(url)
                     }
-                } label: { Label("转换 MP4 并存入相册", systemImage: "square.and.arrow.down") }
-
-                Button(role: .destructive) {
-                    requestDeleteRecords([url])
-                } label: { Label("删除", systemImage: "trash") }
+                }
             }
     }
 

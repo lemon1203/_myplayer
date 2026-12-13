@@ -248,7 +248,7 @@ struct NativeMatrixView: View {
     @State private var confirmClose = false
 
     @AppStorage("matrixClosePolicy") private var closePolicy: Int = 0   // 0 后台继续 / 1 直接销毁 1 先确认
-    @AppStorage("matrixFillMode")    private var matrixFill: Int = 0
+    @AppStorage("matrixFillMode")    private var matrixFill: Int = 0   // 默认适应（格子按 9:16 算，适应也铺满）
 
     init(columns: Int = 2) {
         if let alive = NativeMatrixBoard.keptAlive {
@@ -405,7 +405,10 @@ struct NativeMatrixView: View {
             let cols = board.columns
             let gap: CGFloat = 6
             let w = (geo.size.width - gap * CGFloat(cols - 1)) / CGFloat(cols)
-            let h = (geo.size.height - gap * CGFloat(cols - 1)) / CGFloat(cols)
+            // 格子按竖屏视频比例（9:16）算高度：这样「适应」模式下画面也能铺满，
+            // 不会因为格子比视频更瘦长而上下留黑边
+            let maxH = (geo.size.height - gap * CGFloat(cols - 1)) / CGFloat(cols)
+            let h = min(maxH, w * 16 / 9)
             VStack(spacing: gap) {
                 ForEach(0..<cols, id: \.self) { r in
                     HStack(spacing: gap) {
