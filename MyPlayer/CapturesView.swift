@@ -51,11 +51,11 @@ final class CaptureStore: ObservableObject {
     // MARK: 写入
 
     @discardableResult
-    func addShot(_ image: UIImage, tag: String = "") -> URL? {
+    func addShot(_ image: UIImage, tag: String = "", room: String = "") -> URL? {
         ensureDirs()
         let ms = Int(Date().timeIntervalSince1970 * 1000)
         let rnd = Int.random(in: 1000...9999)
-        let prefix = tag.isEmpty ? "shot" : "shot_\(tag)"
+        let prefix = tag.isEmpty ? "shot" : "shot_\(tag)_\(room.isEmpty ? "x" : room)"
         let url = shotsDir.appendingPathComponent("\(prefix)_\(ms)_\(rnd).jpg")
         guard let data = image.jpegData(compressionQuality: 0.92) else { return nil }
         do {
@@ -138,10 +138,23 @@ final class CaptureStore: ObservableObject {
 
     // MARK: 按房间(标签)分组
 
-    /// 从文件名取 tag：shot_<tag>_<ms>_<rnd>.jpg / rec_<tag>_<ms>_<rnd>.mp4
+    /// 从文件名取 tag（录像新/旧格式 + 截图）
     func tag(of url: URL) -> String {
         let parts = url.deletingPathExtension().lastPathComponent.split(separator: "_")
-        if parts.count >= 4 { return String(parts[1]) }   // shot_<tag>_<ms>_<rnd>
+        // rec_seg_<tag>_... → tag 在 index 2；rec_<tag>_... / shot_<tag>_... → index 1
+        if parts.count >= 4 {
+            if parts.count >= 5, parts[0] == "rec", parts[1] == "seg" { return String(parts[2]) }
+            return String(parts[1])
+        }
+        return ""
+    }
+
+    /// 从录像/截图文件名取固化的房间号（新格式才有；旧格式返回空）
+    func room(of url: URL) -> String {
+        let parts = url.deletingPathExtension().lastPathComponent.split(separator: "_")
+        if parts[0] == "rec", parts.count >= 5 { return String(parts[2]) }
+        if parts[0] == "rec", parts[1] == "seg", parts.count >= 6 { return String(parts[3]) }
+        if parts[0] == "shot", parts.count >= 5 { return String(parts[2]) }
         return ""
     }
 
@@ -166,10 +179,20 @@ final class CaptureStore: ObservableObject {
             let name: String
             if t.isEmpty {
                 name = "其他"
-            } else if let item = items.first(where: { $0.url.stableHash.prefix(8) == t }) {
-                name = item.displayName
             } else {
-                name = t
+                // 房间号从录像文件名固化读取（删链接后仍保留）；截图无 room 则查 item
+                let savedRoom = urls.compactMap { self.room(of: $0) }.first(where: { !$0.isEmpty })
+                let displayFromItem = items.first(where: { $0.url.stableHash.prefix(8) == t })?.displayName
+                if let room = savedRoom, room != "x" {
+                    // 房间号 + 最早录像日期，固化且可区分
+                    let firstDate = urls.compactMap { try? $0.resourceValues(forKeys: [.creationDateKey]).creationDate }.min() ?? Date()
+                    let df = DateFormatter(); df.dateFormat = "MM-dd HH:mm"
+                    name = "\(room) · \(df.string(from: firstDate))"
+                } else if let display = displayFromItem {
+                    name = display
+                } else {
+                    name = t
+                }
             }
             return Group(tag: t, urls: urls, name: name)
         }.sorted { $0.latest > $1.latest }
@@ -349,6 +372,29 @@ struct RecordThumb: View {
     }
 }
 
+/// 录像文件夹封面：取该组第一段录像的第一帧
+struct FolderRecordThumb: View {
+    let url: URL
+    @State private var image: UIImage?
+
+    var body: some View {
+        ZStack {
+            if let img = image {
+                Image(uiImage: img).resizable().scaledToFill()
+            } else {
+                Color.white.opacity(0.06)
+                Image(systemName: "video.fill")
+                    .font(.system(size: 30, weight: .light))
+                    .foregroundStyle(Theme.accent.opacity(0.6))
+            }
+        }
+        .clipped()
+        .task(id: url) {
+            CaptureStore.shared.thumbnailAsync(for: url) { image = $0 }
+        }
+    }
+}
+
 // MARK: - 截图册
 
 struct PreviewItem: Identifiable {
@@ -365,7 +411,8 @@ struct ShotsView: View {
     @State private var confirmClear = false
     @State private var selectedGroup: CaptureStore.Group?
 
-    private let cols = Array(repeating: GridItem(.flexible(), spacing: 4), count: 4)
+    // 系统相册风格：3 列、窄间距
+    private let cols = Array(repeating: GridItem(.flexible(), spacing: 2), count: 3)
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -528,6 +575,7 @@ struct ShotsView: View {
                     Color(uiColor: .secondarySystemBackground)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .aspectRatio(1, contentMode: .fill)
             .clipped()
 
@@ -816,15 +864,16 @@ struct RecordsView: View {
 
     /// 房间文件夹格子：视频图标 + 名字 + 个数
     private func recordFolderCell(_ g: CaptureStore.Group) -> some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 6) {
             ZStack {
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(Color.white.opacity(0.06))
-                Image(systemName: "video.fill")
-                    .font(.system(size: 34, weight: .light))
-                    .foregroundStyle(Theme.accent.opacity(0.8))
+                if let first = g.urls.first {
+                    FolderRecordThumb(url: first)
+                } else {
+                    Color.white.opacity(0.06)
+                }
             }
             .frame(height: 100)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
             HStack {
                 Text(g.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
                 Spacer()

@@ -56,8 +56,13 @@ struct MyPlayerApp: App {
     // MARK: - URL Scheme 导入
 
     private func handleIncoming(_ url: URL) {
+        // 诊断：记录跳转原始 URL + 解析出的元数据，确认多彩 payload 里有没有房间名/主播名
+        AppLog.shared.log("收到跳转 URL：\(url.absoluteString.prefix(200))")
         do {
             let items = try URLImport.parse(url)
+            for it in items {
+                AppLog.shared.log("解析条目：roomName=\(it.roomName ?? "nil") anchorName=\(it.anchorName ?? "nil") roomId=\(it.roomId ?? "nil") url=\(it.url.prefix(60))")
+            }
             guard !items.isEmpty else { return }
             let r = store.addBatch(items)
             UINotificationFeedbackGenerator().notificationOccurred(.success)

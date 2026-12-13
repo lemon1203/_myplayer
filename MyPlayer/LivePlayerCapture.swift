@@ -22,7 +22,7 @@ extension LivePlayer {
     @discardableResult
     func captureSnapshot() -> Bool {
         guard let img = snapshotImage() else { return false }
-        return CaptureStore.shared.addShot(img, tag: itemTag) != nil
+        return CaptureStore.shared.addShot(img, tag: itemTag, room: itemRoom) != nil
     }
 
     // MARK: 录制
@@ -54,8 +54,9 @@ extension LivePlayer {
         let ms = Int(Date().timeIntervalSince1970 * 1000)
         let rnd = Int.random(in: 1000...9999)
         let tag = itemTag
+        let room = itemRoom
         let path = CaptureStore.shared.recordsDir
-            .appendingPathComponent("rec_\(tag)_\(ms)_\(rnd).mp4")
+            .appendingPathComponent("rec_\(tag)_\(room)_\(ms)_\(rnd).mp4")
         return startRecording(to: path) ? path : nil
     }
 

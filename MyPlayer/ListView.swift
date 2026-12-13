@@ -398,11 +398,11 @@ struct MediaView: View {
                         Label("删除截图", systemImage: "photo.badge.minus")
                     }
                     Button(role: .destructive) {
-                        CaptureStore.shared.deleteAllMedia(tag: String(item.url.stableHash.prefix(8)))
+                        // 只删链接，保留该条目的录像/截图（换链接后旧媒体仍可在录像库查看）
                         CoverStore.remove(for: item.url)
                         withAnimation { store.remove(item) }
                     } label: {
-                        Label("彻底删除", systemImage: "trash")
+                        Label("删除链接", systemImage: "trash")
                     }
                 } label: {
                     Label("数据管理…", systemImage: "folder.badge.gearshape")

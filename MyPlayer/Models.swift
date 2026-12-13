@@ -119,9 +119,12 @@ struct StreamItem: Identifiable, Codable, Equatable {
         return parts.joined(separator: " · ")
     }
 
-    /// 房间号（部分来源只提供编号）
+    /// 房间号：优先显式 roomId，否则从 URL path 末段提取（如 rtmp://host/live/765324174 → 765324174）
     var roomNumber: String? {
         if let r = roomId, !r.isEmpty { return r }
+        if let last = URL(string: url)?.pathComponents.last, !last.isEmpty, last != "/" {
+            return last
+        }
         return nil
     }
 

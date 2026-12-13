@@ -79,6 +79,14 @@ final class LivePlayer: NSObject {
     var recordURL: URL?
     /// 当前流的短哈希，用于把截图/录像归到条目上
     var itemTag: String { String((currentURL ?? "").stableHash.prefix(8)) }
+    /// 当前流的房间号（URL path 末段），固化进录像文件名，删链接后仍能区分
+    var itemRoom: String {
+        guard let u = currentURL, let last = URL(string: u)?.pathComponents.last,
+              !last.isEmpty, last != "/" else { return "x" }
+        // 只保留数字/字母，去掉特殊字符避免污染文件名
+        let clean = last.filter { $0.isLetter || $0.isNumber }
+        return clean.isEmpty ? "x" : String(clean.prefix(16))
+    }
     var recordStartedAt: Date?
     var pipController: AVPictureInPictureController?
     var pipDelegate: NSObject?
@@ -473,7 +481,10 @@ final class LivePlayer: NSObject {
         old.stop()
 
         let ms = Int(Date().timeIntervalSince1970 * 1000)
-        let path = CaptureStore.shared.recordsDir.appendingPathComponent("rec_seg_\(ms).mp4")
+        let rnd = Int.random(in: 1000...9999)
+        // 分段也带 tag+room，与第一段归到同一个文件夹
+        let path = CaptureStore.shared.recordsDir
+            .appendingPathComponent("rec_seg_\(itemTag)_\(itemRoom)_\(ms)_\(rnd).mp4")
         let fresh = NativeRecorder()
         recorder = fresh
         attachRecorderCallbacks()

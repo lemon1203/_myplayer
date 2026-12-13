@@ -338,12 +338,12 @@ struct LiveStreamView: View {
             iconButton("camera", label: "截图") {
                 toast = ctl.player.captureSnapshot() ? "已存入截图册" : "截图失败"
             }
-            iconButton(recording ? "record.circle.fill" : "smallcircle.filled.circle",
+            iconButton(recording ? "record.circle.fill" : "record.circle",
                        label: recording ? "停止录制" : "录制",
                        tint: recording ? Color(red: 1.0, green: 0.24, blue: 0.42) : .white) {
                 toggleRecord()
             }
-            iconButton(ctl.isPlaying ? "pause" : "play.fill", label: ctl.isPlaying ? "暂停" : "播放") {
+            iconButton(ctl.isPlaying ? "pause.fill" : "play.fill", label: ctl.isPlaying ? "暂停" : "播放") {
                 ctl.togglePlay()
             }
             iconButton("pip.enter", label: "画中画") {
