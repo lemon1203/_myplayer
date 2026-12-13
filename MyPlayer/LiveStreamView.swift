@@ -723,9 +723,15 @@ struct LiveStreamView: View {
     private func toggleFullscreen() {
         guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }
         let landscape = scene.interfaceOrientation.isLandscape
-        // iOS 16+ 必须在当前显示的 VC 上先请求重新评估支持方向，否则 requestGeometryUpdate 会被忽略
+        let target: UIInterfaceOrientationMask = landscape ? .portrait : .landscapeRight
+
+        // 手动全屏与自动旋转解耦：设置锁定方向到目标，并临时关闭自动旋转，
+        // 否则 AppDelegate 返回 .allButUpsideDown 时系统不保证切到指定方向。
+        AppDelegate.manualOrientation = target
+        AppDelegate.allowRotation = false
+
         topViewController()?.setNeedsUpdateOfSupportedInterfaceOrientations()
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: landscape ? .portrait : .landscapeRight))
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: target))
     }
 
     /// 找到当前界面最顶层的 UIViewController（SwiftUI 的 fullScreenCover 也是 VC present 出来的）

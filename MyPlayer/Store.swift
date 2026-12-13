@@ -223,6 +223,8 @@ final class StreamStore: ObservableObject {
             let low = item.url.lowercased()
             if low.hasPrefix("file://") || low.contains("artc://") { continue }
             guard StreamProbe.kind(of: item.url) != .unsupported else { continue }
+            // 正在播放的流不探测：真实RTMP探测会新建连接抢同一token
+            guard !LivePlayer.isPlaying(url: item.url) else { continue }
 
             probing.insert(item.url)
             StreamProbe.onlineStatus(item.url) { [weak self] result in

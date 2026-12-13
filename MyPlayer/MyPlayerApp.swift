@@ -2,14 +2,19 @@ import SwiftUI
 import UserNotifications
 import UIKit
 
-/// 只为了接管屏幕旋转方向：设置里关掉「自动旋转」时锁定竖屏。
+/// 接管屏幕旋转方向。
+/// 自动旋转与手动全屏解耦：
+///   - autoRotate 开：跟随设备（.allButUpsideDown）
+///   - autoRotate 关：锁定在 manualOrientation（由手动全屏按钮设置），默认竖屏
+/// 这样即使关了自动旋转，手动点全屏按钮仍能强制横屏。
 final class AppDelegate: NSObject, UIApplicationDelegate {
-    /// true = 允许随设备旋转；false = 锁定竖屏
     static var allowRotation = true
+    /// 手动全屏按钮设定的方向；关闭自动旋转时锁定到它
+    static var manualOrientation: UIInterfaceOrientationMask = .portrait
 
     func application(_ application: UIApplication,
                      supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
-        AppDelegate.allowRotation ? .allButUpsideDown : .portrait
+        AppDelegate.allowRotation ? .allButUpsideDown : AppDelegate.manualOrientation
     }
 }
 

@@ -59,10 +59,53 @@ enum StreamProbe {
                 }
             }
         case .tcp:
-            tcpProbe(urlString, timeout: timeout) { ok in
-                completion(ok ? .online : .offline)
+            let low = urlString.lowercased()
+            if low.hasPrefix("rtmp") {
+                // RTMP 用真实连接探测：能连上并拿到 Play.Start 或音视频数据才算在线。
+                // 这样 token 过期/流关闭会判离线，不再只看 TCP 端口通不通。
+                rtmpProbe(urlString, timeout: timeout, completion: completion)
+            } else {
+                // rtsp 等仍用 TCP 连通性（无轻量 RTSP 探测栈）
+                tcpProbe(urlString, timeout: timeout) { ok in
+                    completion(ok ? .online : .offline)
+                }
             }
         }
+    }
+
+    /// 真实 RTMP 探测：连一次流，收到 onStatus(Play.Start) 或任意音视频数据即在线。
+    private static func rtmpProbe(_ urlString: String, timeout: TimeInterval,
+                                  completion: @escaping (Result) -> Void) {
+        guard let u = URL(string: urlString) else { completion(.offline); return }
+        let client = RTMPClient(url: u)
+        var finished = false
+        let lock = NSLock()
+        func finish(_ result: Result) {
+            lock.lock()
+            if finished { lock.unlock(); return }
+            finished = true
+            lock.unlock()
+            client.onEvent = nil
+            client.stop()
+            DispatchQueue.main.async { completion(result) }
+        }
+        client.onEvent = { e in
+            switch e {
+            case .status(let s):
+                let low = s.lowercased()
+                if low.contains("play") || low.contains("start") { finish(.online) }
+            case .video, .audio:
+                finish(.online)
+            case .failed:
+                finish(.offline)
+            case .closed:
+                finish(.offline)
+            default:
+                break
+            }
+        }
+        client.start()
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { finish(.offline) }
     }
 
     // MARK: HTTP
@@ -79,14 +122,16 @@ enum StreamProbe {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = timeout
         let session = URLSession(configuration: cfg)
-        let task = session.dataTask(with: req) { _, response, error in
+        let task = session.dataTask(with: req) { data, response, error in
             defer { session.invalidateAndCancel() }
             if let http = response as? HTTPURLResponse {
-                // 2xx/3xx 视为可达；401/403 也说明服务在，但内容不可取，按可达处理
                 let code = http.statusCode
-                completion(code < 500)
+                // 对齐 iPlayer 的 didReceiveData：必须真的收到字节才算在线，
+                // 只看状态码会把"服务在但流已过期/无内容"误判成在线
+                guard code < 500 else { completion(false); return }
+                completion((data?.count ?? 0) > 0)
             } else {
-                completion(error == nil)
+                completion(error == nil && (data?.count ?? 0) > 0)
             }
         }
         task.resume()
