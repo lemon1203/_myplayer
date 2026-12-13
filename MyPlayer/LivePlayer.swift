@@ -1177,7 +1177,6 @@ func aacFeedProc(_ conv: AudioConverterRef,
         // 否则 FillComplexBuffer 认为输入包为 0 字节 → 产出 0 帧 → 无声（录屏也无）
         feed.pktDesc.pointee.mStartOffset = 0
         feed.pktDesc.pointee.mDataByteSize = UInt32(feed.data.count)
-        feed.pktDesc.pointee.mSampleDuration = 1024
         d.pointee = feed.pktDesc
     }
     return noErr
