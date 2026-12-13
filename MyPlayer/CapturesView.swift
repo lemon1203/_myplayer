@@ -138,73 +138,6 @@ final class CaptureStore: ObservableObject {
 
     // MARK: 按房间(标签)分组
 
-    /// 首页列表行（截图册与录像库共用）：缩略图 + 名称 + 数量/大小 + 时间
-    @ViewBuilder
-    func folderRow(_ g: CaptureStore.Group, kind: String, isShot: Bool) -> some View {
-        Button {
-            selectedGroup = g
-        } label: {
-            HStack(spacing: 12) {
-                ZStack {
-                    if isShot {
-                        if let first = g.urls.first, let img = UIImage(contentsOfFile: first.path) {
-                            Image(uiImage: img).resizable().scaledToFill()
-                        } else {
-                            Theme.overlay(0.06)
-                        }
-                    } else {
-                        if let first = g.urls.first {
-                            FolderRecordThumb(url: first)
-                        } else {
-                            Theme.overlay(0.06)
-                        }
-                    }
-                }
-                .frame(width: 76, height: 76)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(g.name)
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(Theme.textPrimary)
-                        .lineLimit(1)
-                    Text("\(g.name) | \(kind): \(g.urls.count)（\(groupSizeText(g))）")
-                        .font(.caption)
-                        .foregroundStyle(Theme.textSecondary)
-                        .lineLimit(1)
-                    Text(groupMetaText(g))
-                        .font(.caption2)
-                        .foregroundStyle(Theme.textTertiary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 0)
-            }
-            .padding(10)
-            .background(Theme.cardFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        }
-        .buttonStyle(.plain)
-    }
-
-    /// 该分组的总大小
-    private func groupSizeText(_ g: CaptureStore.Group) -> String {
-        let total = g.urls.reduce(Int64(0)) { $0 + CaptureStore.shared.sizeBytes($1) }
-        return ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
-    }
-
-    /// 该分组的元信息：时间 + [平台]
-    private func groupMetaText(_ g: CaptureStore.Group) -> String {
-        let first = g.urls.compactMap {
-            try? $0.resourceValues(forKeys: [.creationDateKey]).creationDate
-        }.min() ?? Date()
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        let platform = StreamStore.shared.items
-            .first { $0.url.stableHash.prefix(8) == g.tag }?
-            .platform ?? "iPlayer"
-        return "\(f.string(from: first)) [\(platform)]"
-    }
-
     /// 从文件名取 tag（录像新/旧格式 + 截图）
     func tag(of url: URL) -> String {
         let parts = url.deletingPathExtension().lastPathComponent.split(separator: "_")
@@ -543,7 +476,9 @@ struct ShotsView: View {
                             // 首页：按房间分组的列表行（照 iPlayer）
                             LazyVStack(spacing: 10) {
                                 ForEach(store.groups(.shots)) { g in
-                                    folderRow(g, kind: "截图", isShot: true)
+                                    FolderRow(group: g, kind: "截图", isShot: true) {
+                                        selectedGroup = g
+                                    }
                                 }
                             }
                             .padding(.horizontal, 16)
@@ -779,6 +714,16 @@ struct ShotsView: View {
                         .padding(6)
                 }
             }
+            .overlay(alignment: .bottomLeading) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(store.dateText(url))
+                    Text(store.sizeText(url))
+                }
+                .font(.system(size: 9, weight: .medium))
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.6), radius: 1)
+                .padding(6)
+            }
             .contentShape(Rectangle())
             .onTapGesture {
                 if selecting {
@@ -852,6 +797,75 @@ struct ShotsView: View {
 }
 
 // MARK: - 单图预览
+
+/// 首页列表行（截图册与录像库共用）：缩略图 + 名称 + 数量/大小 + 时间
+struct FolderRow: View {
+    let group: CaptureStore.Group
+    let kind: String
+    let isShot: Bool
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: 12) {
+                ZStack {
+                    if isShot {
+                        if let first = group.urls.first, let img = UIImage(contentsOfFile: first.path) {
+                            Image(uiImage: img).resizable().scaledToFill()
+                        } else {
+                            Theme.overlay(0.06)
+                        }
+                    } else {
+                        if let first = group.urls.first {
+                            FolderRecordThumb(url: first)
+                        } else {
+                            Theme.overlay(0.06)
+                        }
+                    }
+                }
+                .frame(width: 76, height: 76)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(group.name)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                        .lineLimit(1)
+                    Text("\(group.name) | \(kind): \(group.urls.count)（\(sizeText)）")
+                        .font(.caption)
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(1)
+                    Text(metaText)
+                        .font(.caption2)
+                        .foregroundStyle(Theme.textTertiary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 0)
+            }
+            .padding(10)
+            .background(Theme.cardFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var sizeText: String {
+        let total = group.urls.reduce(Int64(0)) { $0 + CaptureStore.shared.sizeBytes($1) }
+        return ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+    }
+
+    private var metaText: String {
+        let first = group.urls.compactMap {
+            try? $0.resourceValues(forKeys: [.creationDateKey]).creationDate
+        }.min() ?? Date()
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        let platform = StreamStore.shared.items
+            .first { $0.url.stableHash.prefix(8) == group.tag }?
+            .platform ?? "iPlayer"
+        return "\(f.string(from: first)) [\(platform)]"
+    }
+}
 
 struct ShotPreview: View {
     let url: URL
@@ -948,11 +962,13 @@ struct RecordsView: View {
                     if let group = selectedGroup {
                         // 房间内：顶部留白给固定页眉
                         Color.clear.frame(height: 60)
-                        LazyVStack(spacing: 10) {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: 3),
+                                  spacing: 3) {
                             ForEach(group.urls, id: \.self) { url in
-                                row(url)
+                                recordCell(url)
                             }
                         }
+                        .padding(.horizontal, 3)
                         .padding(.horizontal, 16)
                     } else {
                         header
@@ -961,7 +977,9 @@ struct RecordsView: View {
                         } else {
                             LazyVStack(spacing: 10) {
                                 ForEach(store.groups(.records)) { g in
-                                    folderRow(g, kind: "录像", isShot: false)
+                                    FolderRow(group: g, kind: "录像", isShot: false) {
+                                        selectedGroup = g
+                                    }
                                 }
                             }
                             .padding(.horizontal, 16)
@@ -1169,53 +1187,53 @@ struct RecordsView: View {
         }
     }
 
-    private func row(_ url: URL) -> some View {
-        HStack(spacing: 12) {
-            RecordThumb(url: url)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(url.lastPathComponent)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(Theme.textPrimary)
-                    .lineLimit(1)
-                HStack(spacing: 8) {
+    /// 录像方格：缩略图铺满 + 选择圆环 + 左下时间/大小/时长
+    private func recordCell(_ url: URL) -> some View {
+        Color.clear
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                FolderRecordThumb(url: url)
+            }
+            .clipped()
+            .overlay(alignment: .topTrailing) {
+                if selecting {
+                    SelectRing(isSelected: picked.contains(url), size: 20)
+                        .padding(6)
+                }
+            }
+            .overlay(alignment: .bottomLeading) {
+                VStack(alignment: .leading, spacing: 1) {
                     Text(store.dateText(url))
                     Text(store.sizeText(url))
                     Text(durationText(store.duration(of: url)))
                 }
-                .font(.caption2)
-                .foregroundStyle(Theme.textTertiary)
+                .font(.system(size: 9, weight: .medium))
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.6), radius: 1)
+                .padding(6)
             }
-
-            Spacer(minLength: 0)
-
-            if selecting {
-                SelectRing(isSelected: picked.contains(url), size: 20)
-            }
-        }
-        .padding(10)
-        .background(Theme.cardFill, in: RoundedRectangle(cornerRadius: 12))
-        .onTapGesture {
-            if selecting {
-                if picked.contains(url) { picked.remove(url) } else { picked.insert(url) }
-            } else {
-                playing = PreviewItem(url: url)
-            }
-        }
-        .contextMenu {
-            Button {
-                store.exportRecord(url) { out in
-                    guard let out = out else { flash("导出失败（可能不是可转封装的格式）"); return }
-                    store.saveVideoToAlbum(out) { ok in
-                        flash(ok ? "已存入相册（\(out.lastPathComponent)）" : "存相册失败")
-                    }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if selecting {
+                    if picked.contains(url) { picked.remove(url) } else { picked.insert(url) }
+                } else {
+                    playing = PreviewItem(url: url)
                 }
-            } label: { Label("转换 MP4 并存入相册", systemImage: "square.and.arrow.down") }
+            }
+            .contextMenu {
+                Button {
+                    store.exportRecord(url) { out in
+                        guard let out = out else { flash("导出失败（可能不是可转封装的格式）"); return }
+                        store.saveVideoToAlbum(out) { ok in
+                            flash(ok ? "已存入相册（\(out.lastPathComponent)）" : "存相册失败")
+                        }
+                    }
+                } label: { Label("转换 MP4 并存入相册", systemImage: "square.and.arrow.down") }
 
-            Button(role: .destructive) {
-                requestDeleteRecords([url])
-            } label: { Label("删除", systemImage: "trash") }
-        }
+                Button(role: .destructive) {
+                    requestDeleteRecords([url])
+                } label: { Label("删除", systemImage: "trash") }
+            }
     }
 
     private var emptyBlock: some View {
