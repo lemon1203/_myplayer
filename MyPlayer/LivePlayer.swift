@@ -118,25 +118,27 @@ final class LivePlayer: NSObject {
 
     @objc private func appDidBecomeActive() {
         suspended = false
-        guard running, let u = URL(string: currentURL ?? "") else { return }
-        // 后台期间 socket 会被系统挂起：连接状态可能还是 .playing，但数据流已经死了
-        // 所以不能只看 state，要看"距最后一帧多久"——超过 1.5 秒就重连
-        let stale: Bool
-        if let last = lastVideoAt {
-            stale = Date().timeIntervalSince(last) > 1.5
-        } else {
-            stale = true
+        guard running else { return }
+        // iPlayer 用私有引擎后台保活；我们用系统 VT，后台会被挂起、回来 -12903。
+        // 恢复策略（不重连，保住后台录屏的连续）：
+        //   1) 立刻切到系统解码直投通道 —— 它后台健壮，画面马上恢复
+        //   2) 后台重建 VT 会话 —— 只为截图/录制继续拿像素
+        self.useDirectDisplay = true
+        AppLog.shared.log("后台返回：切系统解码通道 + 重建 VT 会话")
+        videoQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.decodeErrors = 0
+            self.createSession()
         }
-        AppLog.shared.log("后台返回：距末帧 \(stale ? "超时" : "新鲜")，state=\(state.rawValue)")
-        if stale {
-            AppLog.shared.log("后台返回：数据流已停，重新拉流")
-            start(url: u)          // start() 内部会 stop() 干净断开旧连接再重连
-        } else {
-            // 数据流还活着，只是显示层可能被系统 flush，重置一次
-            DispatchQueue.main.async { [weak self] in
-                guard let self = self else { return }
-                if let layer = self.displayView.layer as? AVSampleBufferDisplayLayer,
-                   layer.status == .failed { layer.flush() }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            if let layer = self.displayView.layer as? AVSampleBufferDisplayLayer,
+               layer.status == .failed { layer.flush() }
+            // 只有连接真断了才重连（那时流本身没了，没法无缝）
+            if self.state == .closed || self.state == .failed,
+               let u = URL(string: self.currentURL ?? "") {
+                AppLog.shared.log("后台返回：连接已断，重新拉流")
+                self.start(url: u)
             }
         }
     }
@@ -613,12 +615,25 @@ final class LivePlayer: NSObject {
                 return
             }
             self.decodeErrors = 0
-            if let pb = imageBuffer, presentIt { self.present(pb) }
+            guard let pb = imageBuffer else { return }
+            // 无论是否走直投，解码出的像素都要喂给截图/录制/封面：
+            // 直投只负责上屏，VT 这一路专门负责"取像素"，两者解耦。
+            self.processPixel(pb)
+            if presentIt { self.enqueuePixel(pb) }
         }
 
         if st2 != noErr {
-            AppLog.shared.log("VT 解码调用失败 st=\(st2)")
-            setState(.stalled, "解码失败 (\(st2))")
+            // -12903 = kVTVideoDecoderBadDataErr：后台回来/参数集变化后会话失效，
+            // 必须重建解码会话，否则每帧都失败、画面永久卡住
+            self.decodeErrors += 1
+            if self.decodeErrors <= 3 {
+                AppLog.shared.log("VT 解码调用失败 st=\(st2) 第\(self.decodeErrors)次")
+            }
+            if self.decodeErrors >= 6 {
+                AppLog.shared.log("连续解码失败，重建解码会话")
+                self.decodeErrors = 0
+                self.videoQueue.async { self.createSession() }
+            }
         }
     }
 
@@ -684,7 +699,8 @@ final class LivePlayer: NSObject {
         }
     }
 
-    private func present(_ imageBuffer: CVImageBuffer) {
+    /// 解码出的像素：更新缓存/封面/录制（直投与 VT 两条路都要走）
+    private func processPixel(_ imageBuffer: CVImageBuffer) {
         let w = CVPixelBufferGetWidth(imageBuffer)
         let h = CVPixelBufferGetHeight(imageBuffer)
         let size = CGSize(width: w, height: h)
@@ -712,7 +728,10 @@ final class LivePlayer: NSObject {
             }
         }
         if recorder.isRecording { recorder.append(pixelBuffer: imageBuffer) }
+    }
 
+    /// VT 解码这一路把像素送上屏（直投通道不走这里）
+    private func enqueuePixel(_ imageBuffer: CVImageBuffer) {
         guard !paused else { return }
         guard let layer = displayView.layer as? AVSampleBufferDisplayLayer else {
             if presentedCount < 1 { AppLog.shared.log("displayView.layer 不是 AVSampleBufferDisplayLayer") }
