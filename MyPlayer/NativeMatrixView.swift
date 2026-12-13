@@ -20,7 +20,7 @@ final class NativeMatrixBoard: ObservableObject {
     @Published var compositeRecording = false
     @Published var compositePath: String = ""
 
-    let columns: Int
+    @Published var columns: Int
     private let composite = NativeRecorder()
     private var compositeTimer: Timer?
     private let compositeQueue = DispatchQueue(label: "matrix.composite", qos: .userInitiated)
@@ -52,6 +52,43 @@ final class NativeMatrixBoard: ObservableObject {
         items[index] = nil
         cellViews[index] = nil
         applyMutePolicy()
+    }
+
+    /// 后台保活：返回/后台继续后把 Board 挂在这里，下次进入矩阵复用
+    static var keptAlive: NativeMatrixBoard?
+
+    /// 各格静音状态（dock 音量按钮用）
+    @Published var mutedCells: Set<Int> = []
+
+    func toggleMute(_ index: Int) {
+        guard let p = players[index] else { return }
+        if mutedCells.contains(index) {
+            mutedCells.remove(index)
+            p.setVolume(1)
+        } else {
+            mutedCells.insert(index)
+            p.setVolume(0)
+        }
+    }
+
+    /// 某个 URL 是否已在后台矩阵里播放（首页点击时用来决定跳矩阵还是单播）
+    static func isInMatrix(_ url: String) -> Bool {
+        guard let b = keptAlive else { return false }
+        return b.players.values.contains { $0.currentURL == url }
+    }
+
+    /// 切换 2x2 / 3x3：超出新容量的格子停止并释放，其余保留
+    func setColumns(_ n: Int) {
+        guard n != columns, n == 2 || n == 3 else { return }
+        let cap = n * n
+        for (idx, p) in players where idx >= cap {
+            p.stop()
+            players.removeValue(forKey: idx)
+            recordingCells.remove(idx)
+            cellViews.removeValue(forKey: idx)
+        }
+        columns = n
+        AppLog.shared.log("矩阵切换为 \(n)x\(n)")
     }
 
     func stopAll() {
@@ -201,15 +238,25 @@ struct NativeMatrixView: View {
 
     @StateObject private var board: NativeMatrixBoard
     @State private var picking: SlotIndex?
+    @State private var flowKBps: Double = 0
+    @State private var lastTotalBytes = 0
+    @State private var flowTimer: Timer?
+    @State private var showPerfWarning = false
+    @State private var focusedCell: Int?      // 当前显示叠加控件的格子
     @State private var expanded: SlotIndex?
     @State private var toast: String?
     @State private var confirmClose = false
 
-    @AppStorage("matrixClosePolicy") private var closePolicy: Int = 0   // 0 直接销毁 1 先确认
+    @AppStorage("matrixClosePolicy") private var closePolicy: Int = 0   // 0 后台继续 / 1 直接销毁 1 先确认
     @AppStorage("matrixFillMode")    private var matrixFill: Int = 0
 
     init(columns: Int = 2) {
-        _board = StateObject(wrappedValue: NativeMatrixBoard(columns: columns))
+        if let alive = NativeMatrixBoard.keptAlive {
+            _board = StateObject(wrappedValue: alive)
+            NativeMatrixBoard.keptAlive = nil
+        } else {
+            _board = StateObject(wrappedValue: NativeMatrixBoard(columns: columns))
+        }
     }
 
     private var count: Int { board.columns * board.columns }
@@ -238,11 +285,42 @@ struct NativeMatrixView: View {
                 MatrixDetailView(item: item, player: p, board: board, slot: idx.id)
             }
         }
+        .alert("性能预警", isPresented: $showPerfWarning) {
+            Button("我知道了") {}
+            Button("不再提示") {
+                UserDefaults.standard.set(true, forKey: "matrixPerfWarned")
+            }
+        } message: {
+            Text("启用多路并发拉流将大幅拉升底层硬件 CPU/GPU 的负载。您可能会感知到设备发热量显著增加、电量加速消耗，网络带宽不足引起卡顿，这属于高并发解码下的正常物理现象。")
+        }
         .alert("关闭矩阵将断开所有播放，是否继续？", isPresented: $confirmClose) {
             Button("关闭并断开", role: .destructive) { dismiss() }
             Button("继续播放", role: .cancel) {}
         }
-        .onDisappear { board.stopAll() }
+        .onDisappear {
+            flowTimer?.invalidate()
+            flowTimer = nil
+            // 点过「后台继续」就保留播放，否则销毁
+            if NativeMatrixBoard.keptAlive !== board {
+                board.stopAll()
+            }
+        }
+        .onAppear {
+            // 首次进入矩阵：性能预警（iPlayer 同款文案）
+            if !UserDefaults.standard.bool(forKey: "matrixPerfWarned") {
+                showPerfWarning = true
+            }
+            lastTotalBytes = board.players.values.reduce(0) { $0 + $1.totalBytesReceived }
+            flowTimer?.invalidate()
+            let t = Timer(timeInterval: 1, repeats: true) { _ in
+                let total = board.players.values.reduce(0) { $0 + $1.totalBytesReceived }
+                let delta = total - lastTotalBytes
+                lastTotalBytes = total
+                flowKBps = Double(max(0, delta)) / 1024
+            }
+            RunLoop.main.add(t, forMode: .common)
+            flowTimer = t
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
             let bg = UserDefaults.standard.object(forKey: "bgRecord") == nil
                 ? false : UserDefaults.standard.bool(forKey: "bgRecord")
@@ -253,45 +331,75 @@ struct NativeMatrixView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
-            Button {
-                if closePolicy == 1 && !board.players.isEmpty {
-                    confirmClose = true
-                } else {
+        VStack(spacing: 5) {
+            HStack(spacing: 12) {
+                Button {
+                    // 左侧返回：按「矩阵关闭策略」执行
+                    if board.players.isEmpty {
+                        NativeMatrixBoard.keptAlive = nil
+                        board.stopAll()
+                    } else if closePolicy == 0 {
+                        // 后台继续拉流（隐藏画面）
+                        NativeMatrixBoard.keptAlive = board
+                    } else {
+                        // 直接销毁矩阵（释放资源）
+                        NativeMatrixBoard.keptAlive = nil
+                        board.stopAll()
+                    }
                     dismiss()
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .liquidCircle()
                 }
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 44, height: 44)
-                    .liquidCircle()
+
+                Spacer(minLength: 0)
+
+                // 2x2 / 3x3 切换
+                Picker("", selection: Binding(
+                    get: { board.columns },
+                    set: { board.setColumns($0) }
+                )) {
+                    Text("2x2").tag(2)
+                    Text("3x3").tag(3)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 132)
+
+                Spacer(minLength: 0)
+
+                // 电源菜单：后台继续 / 销毁矩阵
+                Menu {
+                    Section("矩阵控制") {
+                        Button {
+                            NativeMatrixBoard.keptAlive = board
+                            dismiss()
+                        } label: {
+                            Label("后台继续（隐藏画面）", systemImage: "eye.slash")
+                        }
+                        Button(role: .destructive) {
+                            NativeMatrixBoard.keptAlive = nil
+                            board.stopAll()
+                            dismiss()
+                        } label: {
+                            Label("销毁矩阵（释放资源）", systemImage: "trash")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "power")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                        .frame(width: 44, height: 44)
+                        .liquidCircle()
+                }
+                .accessibilityLabel("矩阵控制")
             }
 
-            Spacer(minLength: 0)
-
-            HStack(spacing: 8) {
-                Text("原生矩阵").font(.footnote.weight(.semibold))
-                Text("\(board.players.count)/\(count)").font(.caption2).monospacedDigit()
-            }
-            .foregroundStyle(.white.opacity(0.9))
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            .liquidCapsule()
-
-            Spacer(minLength: 0)
-
-            Button {
-                let willStart = !board.compositeRecording
-                board.toggleComposite(width: 720, height: 1280)
-                toast = willStart ? "整屏录制中" : "整屏录制已停止"
-            } label: {
-                Image(systemName: board.compositeRecording ? "stop.circle.fill" : "record.circle")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(board.compositeRecording ? Theme.accent : .white)
-                    .frame(width: 44, height: 44)
-                    .liquidCircle()
-            }
-            .accessibilityLabel(board.compositeRecording ? "停止整屏录制" : "开始整屏录制")
+            Text("↓ \(Int(flowKBps)) KB/s")
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.white.opacity(0.55))
         }
     }
 
@@ -319,21 +427,27 @@ struct NativeMatrixView: View {
             RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.06))
 
             if let p = board.players[index] {
-                // 用该格独立的显示层，不与单播页共享 UIView
                 LiveSurface(view: board.cellViews[index] ?? p.displayView)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .frame(width: w, height: h)
 
-                VStack {
-                    HStack {
-                        if p.isRecordingNow {
-                            Circle().fill(Theme.accent).frame(width: 8, height: 8)
+                // 点击后出现的叠加控件（照 iPlayer：左上通道、右上关闭、底部 dock）
+                if focusedCell == index {
+                    overlayControls(index: index, player: p)
+                        .transition(.opacity)
+                } else {
+                    // 未聚焦时只留一个录制红点
+                    VStack {
+                        HStack {
+                            if p.isRecordingNow {
+                                Circle().fill(Theme.accent).frame(width: 8, height: 8)
+                            }
+                            Spacer()
                         }
                         Spacer()
                     }
-                    Spacer()
+                    .padding(8)
                 }
-                .padding(8)
             } else {
                 Button {
                     picking = SlotIndex(id: index)
@@ -351,53 +465,144 @@ struct NativeMatrixView: View {
         .contentShape(Rectangle())
         .onTapGesture {
             if board.players[index] != nil {
-                expanded = SlotIndex(id: index)      // 点进去 = 单播全屏页
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    focusedCell = (focusedCell == index) ? nil : index
+                }
             } else {
-                picking = SlotIndex(id: index)       // 空格 = 选择添加
+                picking = SlotIndex(id: index)
             }
         }
-        .contextMenu {
-            if let p = board.players[index] {
-                Button {
-                    board.toggleCellRecord(index)
-                    toast = p.isRecordingNow ? "该格录制中" : "该格录制已停止"
-                } label: {
-                    Label(p.isRecordingNow ? "停止本格录制" : "录制本格",
-                          systemImage: "record.circle")
-                }
+    }
+
+    /// 格子叠加控件：左上「通道 N」、右上关闭、底部 dock
+    private func overlayControls(index: Int, player p: LivePlayer) -> some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .top) {
+                Text("通道 \(index + 1)")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9).padding(.vertical, 4)
+                    .background(.white.opacity(0.22), in: Capsule())
+
+                Spacer()
+
                 Button {
                     board.detach(index)
+                    focusedCell = nil
                 } label: {
-                    Label("移除", systemImage: "xmark")
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 28, height: 28)
+                        .background(.black.opacity(0.45), in: Circle())
                 }
-            } else {
-                Button { picking = SlotIndex(id: index) } label: { Label("添加流", systemImage: "plus") }
             }
+            .padding(8)
+
+            Spacer()
+
+            // 底部 dock：音量 / 暂停 / 全屏（录制在单播页里，和 iPlayer 一致）
+            HStack(spacing: 0) {
+                dockButton(board.mutedCells.contains(index) ? "speaker.slash.fill" : "speaker.wave.2.fill") {
+                    board.toggleMute(index)
+                }
+                dockButton(p.paused ? "play.fill" : "pause.fill") {
+                    p.togglePlay()
+                }
+                dockButton("arrow.up.left.and.arrow.down.right") {
+                    expanded = SlotIndex(id: index)
+                }
+            }
+            .padding(.horizontal, 6).padding(.vertical, 5)
+            .background(.black.opacity(0.38), in: Capsule())
+            .padding(.bottom, 8)
+        }
+    }
+
+    private func dockButton(_ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 40, height: 34)
         }
     }
 
     private func picker(index: Int) -> some View {
         NavigationStack {
-            List(store.visibleItems) { item in
-                Button {
-                    board.attach(item, to: index)
-                    board.players[index]?.setFillMode(matrixFill)
-                    picking = nil
-                } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.displayName).font(.subheadline)
-                        Text(item.url).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 14),
+                                    GridItem(.flexible(), spacing: 14)],
+                          spacing: 14) {
+                    ForEach(store.visibleItems) { item in
+                        pickerCard(item, index: index)
                     }
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 24)
             }
+            .background(Theme.bg)
             .navigationTitle("选择第 \(index + 1) 格")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { picking = nil }
+                        .foregroundStyle(Theme.accent)
                 }
             }
         }
+    }
+
+    /// 选择格子的卡片：封面 + 在线点 + 平台 + 名称（与播放页播放列表一致）
+    private func pickerCard(_ item: StreamItem, index: Int) -> some View {
+        Button {
+            board.attach(item, to: index)
+            board.players[index]?.setFillMode(matrixFill)
+            picking = nil
+        } label: {
+            ZStack(alignment: .topTrailing) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: Theme.cardRadius).fill(Theme.cardFill)
+                    if let url = item.localCoverURL, let img = UIImage(contentsOfFile: url.path) {
+                        Image(uiImage: img).resizable().scaledToFill()
+                    } else if let u = item.coverURL {
+                        AsyncImage(url: u) { ph in
+                            ph.resizable().scaledToFill()
+                        } placeholder: {
+                            Color.white.opacity(0.06)
+                        }
+                    } else {
+                        Color.white.opacity(0.06)
+                    }
+                }
+                .frame(height: 150)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
+
+                Circle()
+                    .fill(item.isOnline == false ? Color.gray : Color.green)
+                    .frame(width: 9, height: 9)
+                    .padding(8)
+
+                VStack {
+                    Spacer()
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.platform ?? "iPlayer")
+                                .font(.caption2)
+                                .foregroundStyle(.white.opacity(0.85))
+                            Text(item.displayName)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                    }
+                    .padding(10)
+                }
+            }
+        }
+        .buttonStyle(.plain)
     }
 
     private func toastView(_ t: String) -> some View {

@@ -22,6 +22,8 @@ final class LivePlayer: NSObject {
     private(set) var state: State = .idle
     var onState: ((State, String?) -> Void)?
     var onStats: ((Double, Int) -> Void)?      // fps、累计字节
+    /// 累计收到的字节数（矩阵算总流量用）
+    var totalBytesReceived: Int { bytesReceived }
     var onSpeed: ((Double) -> Void)?           // 实时网速 KB/s
     var onPlaying: ((Bool) -> Void)?
 

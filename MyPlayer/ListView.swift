@@ -460,6 +460,11 @@ struct MediaView: View {
                     return
                 }
                 if !editMode {
+                    // 该链接已在后台矩阵里播放 → 打开矩阵，而不是另起一路单播
+                    if NativeMatrixBoard.isInMatrix(item.url) {
+                        showNativeMatrix = true
+                        return
+                    }
                     playingNative = nil
                     playingAV = nil
                     store.markPlayed(item)

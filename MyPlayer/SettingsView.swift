@@ -12,7 +12,7 @@ struct SettingsView: View {
     @AppStorage("recordBitrate")   private var recordBitrate: Int = 4_000_000
     @AppStorage("maxRecordSeconds") private var maxRecordSeconds: Int = 0
     @AppStorage("matrixColumns")   private var matrixColumns: Int = 2
-    @AppStorage("matrixClosePolicy") private var matrixClosePolicy: Int = 0
+    @AppStorage("matrixClosePolicy") private var matrixClosePolicy: Int = 0   // 0 后台继续 / 1 直接销毁
     @AppStorage("forceHWDecode")     private var forceHWDecode: Bool = true
     @AppStorage("bgRecord")          private var bgRecord: Bool = false
     @AppStorage("exitAutoPiP")       private var exitAutoPiP: Bool = false
@@ -268,12 +268,19 @@ struct SettingsView: View {
             .navigationTitle("消息中心")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { showMessages = false }
-                }
+                // 左侧返回（和其他页面的导航习惯一致）
                 ToolbarItem(placement: .cancellationAction) {
+                    Button { showMessages = false } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 16, weight: .semibold))
+                    }
+                    .foregroundStyle(Theme.accent)
+                }
+                // 右侧清空
+                ToolbarItem(placement: .confirmationAction) {
                     if !store.messages.isEmpty {
                         Button("清空", role: .destructive) { store.clearMessages() }
+                            .foregroundStyle(Theme.accent)
                     }
                 }
             }
@@ -380,45 +387,80 @@ struct SettingsView: View {
     private var matrixSheet: some View {
         NavigationStack {
             List {
-                Section("关闭策略") {
-                    Picker("返回时", selection: $matrixClosePolicy) {
-                        Text("直接销毁矩阵（释放资源）").tag(0)
-                        Text("先确认再关闭").tag(1)
-                    }
-                    .pickerStyle(.inline)
+                Section {
+                    matrixOption(
+                        title: "后台继续拉流（隐藏画面）",
+                        subtitle: "保留所有槽位的解码管线与音频任务；但会持续占用带宽与设备电池电量。",
+                        tag: 0, binding: $matrixClosePolicy)
+                    matrixOption(
+                        title: "直接销毁矩阵（释放资源）",
+                        subtitle: "彻底断开所有媒体流并销毁底层播放器实例，释放资源。",
+                        tag: 1, binding: $matrixClosePolicy)
+                } header: {
+                    Text("矩阵关闭策略")
+                } footer: {
+                    Text("设置在多流矩阵界面触发系统返回手势或点击返回按钮时的默认响应策略。")
                 }
-                Section("画面填充") {
-                    Picker("默认填充", selection: $matrixFillMode) {
-                        Text("适应（留黑边）").tag(0)
-                        Text("填充（裁剪）").tag(1)
-                        Text("拉伸").tag(2)
-                    }
-                    .pickerStyle(.inline)
-                    Text("与单流全屏播放器的填充互不影响")
-                        .font(.caption2)
-                }
-                Section("行列数") {
-                    Picker("布局", selection: $matrixColumns) {
-                        Text("2 × 2（4 路）").tag(2)
-                        Text("3 × 3（9 路）").tag(3)
-                    }
-                    .pickerStyle(.inline)
-                }
-                Section("说明") {
-                    Text("每格是一条独立的 RTMP 连接。只有第一格出声，其余静音。")
-                        .font(.footnote)
-                    Text("单格可单独录制；右上角按钮可把整屏拼成一个视频文件。")
-                        .font(.footnote)
+
+                Section {
+                    matrixOption(
+                        title: "适应",
+                        subtitle: "保持原始画面比例完整显示，槽位会有空白区域或黑边填充。",
+                        tag: 0, binding: $matrixFillMode)
+                    matrixOption(
+                        title: "填充",
+                        subtitle: "保持原始画面比例铺满整个槽位，超出槽位边界的画面将被裁剪。",
+                        tag: 1, binding: $matrixFillMode)
+                    matrixOption(
+                        title: "拉伸",
+                        subtitle: "忽略原始画面宽高比，强制拉伸画面以填满整个矩阵槽位。",
+                        tag: 2, binding: $matrixFillMode)
+                } header: {
+                    Text("画面填充模式")
+                } footer: {
+                    Text("设置在多流矩阵网格中各槽位播放器的默认画面填充策略，与单流全屏播放器相互独立。")
                 }
             }
             .navigationTitle("矩阵设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { showMatrix = false }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { showMatrix = false } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 16, weight: .semibold))
+                    }
+                    .foregroundStyle(Theme.accent)
                 }
             }
         }
+    }
+
+    /// 带说明文字的单选项行（iPlayer 那种：标题 + 灰色说明 + 勾）
+    private func matrixOption(title: String, subtitle: String,
+                              tag: Int, binding: Binding<Int>) -> some View {
+        Button {
+            binding.wrappedValue = tag
+        } label: {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title)
+                        .font(.body)
+                        .foregroundStyle(Theme.textPrimary)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                if binding.wrappedValue == tag {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private var chevron: some View {
