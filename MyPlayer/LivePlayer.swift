@@ -69,7 +69,7 @@ final class LivePlayer: NSObject {
     var recorder = NativeRecorder()
     private(set) var lastPixel: CVPixelBuffer?
     /// 解码当场生成的快照，避免截图时 VT 缓冲已被复用导致画面错乱
-    fileprivate var lastSnapshot: UIImage?
+    var lastSnapshot: UIImage?
     private(set) var pictureSize: CGSize = .zero
     var recordURL: URL?
     /// 当前流的短哈希，用于把截图/录像归到条目上
