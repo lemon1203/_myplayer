@@ -67,6 +67,8 @@ final class LivePlayer: NSObject {
     private var audioReady = false
     private var sampleRate: Double = 44100
     private var channels: UInt32 = 1
+    private var ascFreqIdx: Int = 3       // 48000
+    private var ascChConfig: Int = 2      // stereo
 
     // 录制 / 截图 / 画中画（扩展文件会用到，必须是存储属性）
     var recorder = NativeRecorder()
@@ -199,6 +201,16 @@ final class LivePlayer: NSObject {
     private static let registryLock = NSLock()
     private static var registry: [String: WeakPlayer] = [:]
 
+    /// 当前正在播放的 URL（含计数）；CoverFetcher 抓封面时跳过，避免与播放抢同一 token
+    private static var activePlayCount: [String: Int] = [:]
+
+    static func isPlaying(url: String) -> Bool {
+        registryLock.lock()
+        let n = activePlayCount[url] ?? 0
+        registryLock.unlock()
+        return n > 0
+    }
+
     private final class WeakPlayer {
         weak var value: LivePlayer?
         init(_ v: LivePlayer) { value = v }
@@ -228,6 +240,8 @@ final class LivePlayer: NSObject {
         startedAt = Date()
         elapsed = 0
         currentURL = url.absoluteString
+        // 停止对该 URL 的后台抓封面，避免两条 RTMP 连接抢同一 token
+        CoverFetcher.shared.cancel(url.absoluteString)
         coverPending = true
         bytesReceived = 0
         bytesAtLastTick = 0
@@ -243,6 +257,11 @@ final class LivePlayer: NSObject {
         // 同一个地址只保留一条连接：先让同址的旧实例退场，
         // 否则两条连接抢同一 token，服务端会关掉其中一条
         LivePlayer.preemptOtherPlayer(urlString: url.absoluteString, keep: self)
+
+        // 标记该 URL 正在播放（供 CoverFetcher 避让）
+        registryLock.lock()
+        activePlayCount[url.absoluteString, default: 0] += 1
+        registryLock.unlock()
 
         let c = RTMPClient(url: url)
         c.appIncludesQuery = triedQueryApp
@@ -271,6 +290,14 @@ final class LivePlayer: NSObject {
         LivePlayer.stopSeq += 1
         AppLog.shared.log("stop 第\(LivePlayer.stopSeq)次")
         running = false
+        // 取消该 URL 的播放标记（供 CoverFetcher 避让）
+        if let u = currentURL {
+            registryLock.lock()
+            if let n = activePlayCount[u], n > 0 {
+                activePlayCount[u] = n - 1
+            }
+            registryLock.unlock()
+        }
         watchdog?.cancel()
         watchdog = nil
         client?.onEvent = nil
@@ -867,6 +894,8 @@ final class LivePlayer: NSObject {
         if ch <= 0 { ch = 1 }
         sampleRate = Double(rate)
         channels = UInt32(ch)
+        ascFreqIdx = idx < freqTable.count ? idx : 3
+        ascChConfig = ch
 
         var inFmt = AudioStreamBasicDescription(
             mSampleRate: Double(rate),
@@ -952,18 +981,30 @@ final class LivePlayer: NSObject {
         }
     }
 
-    private func stripADTS(_ d: Data) -> Data {
-        guard d.count > 7 else { return d }
-        let i0 = d.startIndex
-        guard d[i0] == 0xFF, (d[i0 + 1] & 0xF0) == 0xF0 else { return d }
-        let protectionAbsent = d[i0 + 1] & 0x01
-        let headerLen = protectionAbsent == 1 ? 7 : 9
-        guard d.count > headerLen else { return d }
-        return d.subdata(in: headerLen..<d.count)
+    /// 给 raw AAC 帧加 7 字节 ADTS 头（无 CRC），让 AudioConverter 按 ADTS 自描述解码。
+    /// 已是 ADTS（0xFF 0xFx）则原样返回。
+    private func addADTS(_ d: Data) -> Data {
+        if d.count >= 2, d[0] == 0xFF, (d[1] & 0xF0) == 0xF0 { return d }
+        let frameLen = d.count + 7
+        guard frameLen < 8192 else { return d }
+        let profile = 1                    // AAC LC = objectType 2 → profile 1
+        let freqIdx = ascFreqIdx
+        let chCfg = ascChConfig
+        var hdr = [UInt8](repeating: 0, count: 7)
+        hdr[0] = 0xFF
+        hdr[1] = 0xF1                      // MPEG4, layer 0, protection absent
+        hdr[2] = UInt8((profile << 6) | (freqIdx << 2) | ((chCfg >> 2) & 0x01))
+        hdr[3] = UInt8(((chCfg & 0x03) << 6) | UInt8((frameLen >> 11) & 0x03))
+        hdr[4] = UInt8((frameLen >> 3) & 0xFF)
+        hdr[5] = UInt8(((frameLen & 0x07) << 5) | 0x1F)
+        hdr[6] = 0xFC
+        var out = Data(hdr)
+        out.append(d)
+        return out
     }
 
     private func decodeAAC(_ input: Data) {
-        let payload = stripADTS(input)
+        let payload = addADTS(input)
         guard let c = converter, let p = node, let fmt = pcmFormat else { return }
         guard !paused else { return }
 
@@ -1002,10 +1043,13 @@ final class LivePlayer: NSObject {
                                          frameCapacity: AVAudioFrameCount(maxFrames)) else { return }
         out.frameLength = AVAudioFrameCount(frames)
         guard let dst = out.floatChannelData else { return }
-        // fmt 是 interleaved：dst[0] 是唯一的 [L,R,L,R...] 交错区，dst[1] 为 nil。
-        // converter 输出的 pcm 也是交错，直接按字节拷贝 frames*ch 个 Float。
-        let n = frames * ch
-        for i in 0..<n { dst[0][i] = pcm[i] }
+        // outFmt 交错输出 [L,R,L,R...]；AVAudioFormat(standard) 的 floatChannelData
+        // 每声道一个平面，这里把交错 PCM 拆到各声道平面。
+        for c2 in 0..<ch {
+            for i in 0..<frames {
+                dst[c2][i] = pcm[i * ch + c2]
+            }
+        }
         p.scheduleBuffer(out, completionHandler: nil)
         if recorder.isRecording { recorder.append(audio: out) }
     }
@@ -1086,10 +1130,13 @@ final class AACFeed {
     let channels: UInt32
     var consumed = false
     let pktDesc: UnsafeMutablePointer<AudioStreamPacketDescription>
+    let bytes: UnsafeMutablePointer<UInt8>
 
     init(data: Data, channels: UInt32) {
         self.data = data
         self.channels = channels
+        self.bytes = UnsafeMutablePointer<UInt8>.allocate(capacity: max(1, data.count))
+        data.copyBytes(to: self.bytes, count: data.count)
         self.pktDesc = UnsafeMutablePointer<AudioStreamPacketDescription>.allocate(capacity: 1)
         self.pktDesc.initialize(to: AudioStreamPacketDescription())
     }
@@ -1097,6 +1144,7 @@ final class AACFeed {
     deinit {
         pktDesc.deinitialize(count: 1)
         pktDesc.deallocate()
+        bytes.deallocate()
     }
 }
 
@@ -1120,7 +1168,7 @@ func aacFeedProc(_ conv: AudioConverterRef,
     outList.pointee.mNumberBuffers = 1
     outList.pointee.mBuffers.mNumberChannels = feed.channels
     outList.pointee.mBuffers.mDataByteSize = UInt32(feed.data.count)
-    outList.pointee.mBuffers.mData = UnsafeMutableRawPointer(mutating: (feed.data as NSData).bytes)
+    outList.pointee.mBuffers.mData = UnsafeMutableRawPointer(feed.bytes)
     if let d = outDesc {
         // 输入是 raw AAC 帧（VBR），必须告诉 converter 每个 packet 的字节数，
         // 否则 FillComplexBuffer 认为输入包为 0 字节 → 产出 0 帧 → 无声（录屏也无）

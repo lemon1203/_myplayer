@@ -417,6 +417,13 @@ struct MediaView: View {
             .overlay {
                 CoverImage(item: item)
             }
+            .overlay {
+                // 检测中：斜向光条从封面扫过，提示正在抓帧/检测在线（对齐 iPlayer）
+                if store.probing.contains(item.url) {
+                    ShimmerBar()
+                        .clipped()
+                }
+            }
             .overlay(alignment: .bottom) {
                 ZStack(alignment: .bottomLeading) {
                     LinearGradient(colors: [.clear, .black.opacity(0.78)],
@@ -772,6 +779,36 @@ struct CoverImage: View {
         guard let (data, _) = try? await URLSession.shared.data(from: u),
               let img = UIImage(data: data) else { return }
         await MainActor.run { remote = img }
+    }
+}
+
+// MARK: - 检测中光条（对齐 iPlayer 添加瞬间的扫描动画）
+struct ShimmerBar: View {
+    @State private var moving = false
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            ZStack(alignment: .leading) {
+                Color.black.opacity(0.12)
+                Rectangle()
+                    .fill(LinearGradient(
+                        colors: [.clear, .white.opacity(0.45), .clear],
+                        startPoint: .leading, endPoint: .trailing))
+                    .frame(width: max(40, w * 0.6))
+                    .rotationEffect(.degrees(20))
+                    .offset(x: moving ? w * 1.2 : -w * 0.8)
+            }
+            .frame(width: w, height: h)
+            .clipped()
+            .onAppear {
+                withAnimation(.linear(duration: 1.1).repeatForever(autoreverses: false)) {
+                    moving = true
+                }
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
 

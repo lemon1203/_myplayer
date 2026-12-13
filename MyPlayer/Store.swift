@@ -119,7 +119,28 @@ final class StreamStore: ObservableObject {
         }
         items.insert(item, at: 0)
         save()
+        // 添加瞬间立即探测在线 + 抓封面（不等 60 秒定时器），对齐 iPlayer
+        probeItemImmediately(item)
         return true         // 新增
+    }
+
+    /// 单条即时探测：标记检测中 → 探测在线 → 在线则抓封面，完成后清标记。
+    /// 卡片据此显示 shimmer 光条与"检测中"角标。
+    private func probeItemImmediately(_ item: StreamItem) {
+        let low = item.url.lowercased()
+        if low.hasPrefix("file://") || low.contains("artc://") { return }
+        guard StreamProbe.kind(of: item.url) != .unsupported else { return }
+        probing.insert(item.url)
+        StreamProbe.onlineStatus(item.url) { [weak self] result in
+            guard let self = self else { return }
+            if case .online = result {
+                self.setOnline(item.url, true)
+                self.requestCoverIfNeeded(item)
+            } else if case .offline = result {
+                self.setOnline(item.url, false)
+            }
+            self.probing.remove(item.url)
+        }
     }
 
     func addBatch(_ list: [StreamItem]) -> (added: Int, updated: Int) {

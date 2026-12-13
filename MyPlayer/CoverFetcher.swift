@@ -27,9 +27,28 @@ final class CoverFetcher {
 
     private init() {}
 
+    /// 取消对指定 URL 的抓封面（播放开始时调用，避免与播放抢 token）
+    func cancel(_ urlString: String) {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            if self.currentURL == urlString, !self.saved {
+                self.client?.stop()
+                self.client = nil
+                if let s = self.session { VTDecompressionSessionInvalidate(s) }
+                self.session = nil
+                self.formatDesc = nil
+                self.busy = false
+                AppLog.shared.log("取消抓封面（开始播放）")
+            }
+        }
+    }
+
     func request(_ urlString: String) {
         queue.async { [weak self] in
             guard let self = self else { return }
+            // 正在播放的流跳过抓封面：同一 token 只推一路，抓封面会和播放抢流，
+            // 导致播放端拿到 Play.Start 却零视频数据（一会能播一会不行）
+            guard !LivePlayer.isPlaying(url: urlString) else { return }
             guard !self.busy else { return }
             let now = Date()
             if let t = self.lastTry[urlString], now.timeIntervalSince(t) < 60 { return }
