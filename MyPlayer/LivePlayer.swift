@@ -55,6 +55,7 @@ final class LivePlayer: NSObject {
     private var lastVideoAt: Date?
     private var decodeErrors = 0
     private var audioDecodeFails = 0
+    private var audioDiagCount = 0
     private var lastPixelSize: CGSize = .zero
     private let videoQueue = DispatchQueue(label: "liveplayer.video")
     private let videoQueueKey = DispatchSpecificKey<Bool>()
@@ -1032,18 +1033,20 @@ final class LivePlayer: NSObject {
                                           mDataByteSize: UInt32(pcmRaw.count),
                                           mData: pcmRaw.baseAddress))
                 let s = AudioConverterFillComplexBuffer(c, aacFeedProc, opaque, &packets, &abl, nil)
-                producedFrames = Int(abl.mBuffers.mDataByteSize) / (MemoryLayout<Float>.size * ch)
+                producedFrames = Int(packets)   // API 回填：实际产出的 packet(=帧)数
+                self.diagAAC("Fill 后 st=\(s) packets=\(packets) byteSize=\(abl.mBuffers.mDataByteSize) ch=\(ch)")
                 return s
             }
         }
         if st != noErr || producedFrames <= 0 {
             audioDecodeFails += 1
             if audioDecodeFails <= 3 {
-                AppLog.shared.log("AAC解码失败 st=\(st) 帧=\(producedFrames) 输入=\(payload.count)字节")
+                AppLog.shared.log("AAC解码失败 st=\(st) 帧=\(producedFrames) 输入=\(payload.count)字节 采样率=\(sampleRate) ch=\(channels)")
             }
             return
         }
         audioDecodeFails = 0
+        self.diagAAC("解码成功 帧=\(producedFrames)")
 
         let frames = min(producedFrames, maxFrames)
         guard let out = AVAudioPCMBuffer(pcmFormat: fmt,
@@ -1055,6 +1058,12 @@ final class LivePlayer: NSObject {
         for i in 0..<n { dst[0][i] = pcm[i] }
         p.scheduleBuffer(out, completionHandler: nil)
         if recorder.isRecording { recorder.append(audio: out) }
+    }
+
+    /// AAC 诊断日志（限流：前 12 条）
+    private func diagAAC(_ s: String) {
+        audioDiagCount += 1
+        if audioDiagCount <= 12 { AppLog.shared.log("AAC诊断#\(audioDiagCount) \(s)") }
     }
 
     private func teardownAudio() {
