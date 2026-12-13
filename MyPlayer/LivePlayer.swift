@@ -259,9 +259,9 @@ final class LivePlayer: NSObject {
         LivePlayer.preemptOtherPlayer(urlString: url.absoluteString, keep: self)
 
         // 标记该 URL 正在播放（供 CoverFetcher 避让）
-        registryLock.lock()
-        activePlayCount[url.absoluteString, default: 0] += 1
-        registryLock.unlock()
+        LivePlayer.registryLock.lock()
+        LivePlayer.activePlayCount[url.absoluteString, default: 0] += 1
+        LivePlayer.registryLock.unlock()
 
         let c = RTMPClient(url: url)
         c.appIncludesQuery = triedQueryApp
@@ -292,11 +292,11 @@ final class LivePlayer: NSObject {
         running = false
         // 取消该 URL 的播放标记（供 CoverFetcher 避让）
         if let u = currentURL {
-            registryLock.lock()
-            if let n = activePlayCount[u], n > 0 {
-                activePlayCount[u] = n - 1
+            LivePlayer.registryLock.lock()
+            if let n = LivePlayer.activePlayCount[u], n > 0 {
+                LivePlayer.activePlayCount[u] = n - 1
             }
-            registryLock.unlock()
+            LivePlayer.registryLock.unlock()
         }
         watchdog?.cancel()
         watchdog = nil
@@ -990,13 +990,18 @@ final class LivePlayer: NSObject {
         let profile = 1                    // AAC LC = objectType 2 → profile 1
         let freqIdx = ascFreqIdx
         let chCfg = ascChConfig
+        let b2 = (profile << 6) | (freqIdx << 2) | ((chCfg >> 2) & 0x01)
+        let b3Low = (frameLen >> 11) & 0x03
+        let b3 = ((chCfg & 0x03) << 6) | b3Low
+        let b4 = (frameLen >> 3) & 0xFF
+        let b5 = ((frameLen & 0x07) << 5) | 0x1F
         var hdr = [UInt8](repeating: 0, count: 7)
         hdr[0] = 0xFF
         hdr[1] = 0xF1                      // MPEG4, layer 0, protection absent
-        hdr[2] = UInt8((profile << 6) | (freqIdx << 2) | ((chCfg >> 2) & 0x01))
-        hdr[3] = UInt8(((chCfg & 0x03) << 6) | UInt8((frameLen >> 11) & 0x03))
-        hdr[4] = UInt8((frameLen >> 3) & 0xFF)
-        hdr[5] = UInt8(((frameLen & 0x07) << 5) | 0x1F)
+        hdr[2] = UInt8(b2)
+        hdr[3] = UInt8(b3)
+        hdr[4] = UInt8(b4)
+        hdr[5] = UInt8(b5)
         hdr[6] = 0xFC
         var out = Data(hdr)
         out.append(d)
