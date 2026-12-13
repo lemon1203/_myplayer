@@ -1009,14 +1009,16 @@ final class LivePlayer: NSObject {
     }
 
     private func decodeAAC(_ input: Data) {
-        let payload = addADTS(input)
+        let payload = input
         guard let c = converter, let p = node, let fmt = pcmFormat else { return }
         guard !paused else { return }
 
         let maxFrames = 2048
         let ch = Int(channels)
         var pcm = [Float](repeating: 0, count: maxFrames * ch)
-        var packets: UInt32 = 1
+        // ioOutputDataPacketSize：PCM 输出格式下 1 packet = 1 帧。
+        // AAC 一个输入帧解出 1024 帧 PCM，输出容量必须 >=1024，否则 converter 返回 noErr 但 0 帧。
+        var packets: UInt32 = UInt32(maxFrames)
 
         let feed = AACFeed(data: payload, channels: channels)
         let opaque = Unmanaged.passUnretained(feed).toOpaque()
@@ -1048,13 +1050,9 @@ final class LivePlayer: NSObject {
                                          frameCapacity: AVAudioFrameCount(maxFrames)) else { return }
         out.frameLength = AVAudioFrameCount(frames)
         guard let dst = out.floatChannelData else { return }
-        // outFmt 交错输出 [L,R,L,R...]；AVAudioFormat(standard) 的 floatChannelData
-        // 每声道一个平面，这里把交错 PCM 拆到各声道平面。
-        for c2 in 0..<ch {
-            for i in 0..<frames {
-                dst[c2][i] = pcm[i * ch + c2]
-            }
-        }
+        // outFmt 与 pcmFormat 都是交错 [L,R,L,R...]：dst[0] 是整块交错数据，直接拷
+        let n = frames * ch
+        for i in 0..<n { dst[0][i] = pcm[i] }
         p.scheduleBuffer(out, completionHandler: nil)
         if recorder.isRecording { recorder.append(audio: out) }
     }
@@ -1179,6 +1177,7 @@ func aacFeedProc(_ conv: AudioConverterRef,
         // 否则 FillComplexBuffer 认为输入包为 0 字节 → 产出 0 帧 → 无声（录屏也无）
         feed.pktDesc.pointee.mStartOffset = 0
         feed.pktDesc.pointee.mDataByteSize = UInt32(feed.data.count)
+        feed.pktDesc.pointee.mSampleDuration = 1024
         d.pointee = feed.pktDesc
     }
     return noErr
