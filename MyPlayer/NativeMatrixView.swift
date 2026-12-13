@@ -357,16 +357,13 @@ struct NativeMatrixView: View {
 
                 Spacer(minLength: 0)
 
-                // 2x2 / 3x3 切换
-                Picker("", selection: Binding(
-                    get: { board.columns },
-                    set: { board.setColumns($0) }
-                )) {
-                    Text("2x2").tag(2)
-                    Text("3x3").tag(3)
+                // 2x2 / 3x3 切换（胶囊分段，照 iPlayer）
+                HStack(spacing: 2) {
+                    segmentButton("2x2", on: board.columns == 2) { board.setColumns(2) }
+                    segmentButton("3x3", on: board.columns == 3) { board.setColumns(3) }
                 }
-                .pickerStyle(.segmented)
-                .frame(width: 132)
+                .padding(3)
+                .liquidCapsule()
 
                 Spacer(minLength: 0)
 
@@ -428,8 +425,8 @@ struct NativeMatrixView: View {
 
             if let p = board.players[index] {
                 LiveSurface(view: board.cellViews[index] ?? p.displayView)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
                     .frame(width: w, height: h)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
                 // 点击后出现的叠加控件（照 iPlayer：左上通道、右上关闭、底部 dock）
                 if focusedCell == index {
@@ -474,15 +471,15 @@ struct NativeMatrixView: View {
         }
     }
 
-    /// 格子叠加控件：左上「通道 N」、右上关闭、底部 dock
+    /// 格子叠加控件：左上「通道 N」、右上关闭、底部 dock（全部毛玻璃，和单播页一致）
     private func overlayControls(index: Int, player p: LivePlayer) -> some View {
         VStack(spacing: 0) {
             HStack(alignment: .top) {
                 Text("通道 \(index + 1)")
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 9).padding(.vertical, 4)
-                    .background(.white.opacity(0.22), in: Capsule())
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .liquidCapsule()
 
                 Spacer()
 
@@ -491,10 +488,10 @@ struct NativeMatrixView: View {
                     focusedCell = nil
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .bold))
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(.white)
-                        .frame(width: 28, height: 28)
-                        .background(.black.opacity(0.45), in: Circle())
+                        .frame(width: 34, height: 34)
+                        .liquidCircle()
                 }
             }
             .padding(8)
@@ -513,8 +510,8 @@ struct NativeMatrixView: View {
                     expanded = SlotIndex(id: index)
                 }
             }
-            .padding(.horizontal, 6).padding(.vertical, 5)
-            .background(.black.opacity(0.38), in: Capsule())
+            .padding(.horizontal, 4).padding(.vertical, 2)
+            .liquidCapsule()
             .padding(.bottom, 8)
         }
     }
@@ -522,10 +519,27 @@ struct NativeMatrixView: View {
     private func dockButton(_ symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(.white)
-                .frame(width: 40, height: 34)
+                .frame(width: 44, height: 40)
         }
+    }
+
+    /// 胶囊分段按钮（选中项用主题色胶囊底）
+    private func segmentButton(_ title: String, on: Bool,
+                               action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(on ? Theme.accent : .white.opacity(0.75))
+                .padding(.horizontal, 14).padding(.vertical, 7)
+                .background {
+                    if on {
+                        Capsule().fill(Color.white.opacity(0.16))
+                    }
+                }
+        }
+        .buttonStyle(.plain)
     }
 
     private func picker(index: Int) -> some View {
