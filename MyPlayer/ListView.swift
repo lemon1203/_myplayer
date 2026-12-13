@@ -22,7 +22,7 @@ struct MediaView: View {
     @State private var showNativeMatrix = false
     @State private var playingNative: StreamItem?
     @State private var playingAV: StreamItem?
-    @State private var showHiddenSheet = false
+    @State private var showHiddenMode = false
     @State private var editMode = false
     @State private var selected: Set<UUID> = []
     @State private var shareItems: [Any] = []
@@ -43,9 +43,9 @@ struct MediaView: View {
         return Array(repeating: GridItem(.flexible(), spacing: n == 1 ? 0 : 5), count: n)
     }
 
-    /// 主页只显示未隐藏项（隐藏项在独立页面里看）
+    /// 正常模式显示未隐藏项；隐藏模式只显示隐藏项（同一套卡片布局）
     private var visibleItems: [StreamItem] {
-        var list = store.items.filter { !$0.isHidden }
+        var list = store.items.filter { showHiddenMode ? $0.isHidden : !$0.isHidden }
         list.sort { $0.addedAt > $1.addedAt }
         return list
     }
@@ -191,9 +191,6 @@ struct MediaView: View {
                 flash(added ? "已添加" : "已存在，已更新")
             }
         }
-        .sheet(isPresented: $showHiddenSheet) {
-            HiddenItemsView()
-        }
         .sheet(isPresented: $showShare) {
             ShareSheet(items: shareItems)
         }
@@ -281,9 +278,12 @@ struct MediaView: View {
 
                         Menu {
                             Button {
-                                showHiddenSheet = true
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    showHiddenMode.toggle()
+                                }
                             } label: {
-                                Label("查看隐藏项", systemImage: "eye")
+                                Label(showHiddenMode ? "退出隐藏模式" : "查看隐藏项",
+                                      systemImage: showHiddenMode ? "eye.slash" : "eye")
                             }
 
                             Button {
@@ -292,11 +292,17 @@ struct MediaView: View {
                                 Label("编辑", systemImage: "checkmark.circle")
                             }
 
-                            // 用 Picker 让系统渲染勾选：勾在最前、图标齐全、文字自动对齐
-                            Picker(selection: $gridColumns) {
-                                Label("单列布局", systemImage: "rectangle.grid.1x2").tag(1)
-                                Label("双列布局", systemImage: "square.grid.2x2").tag(2)
-                                Label("三列布局", systemImage: "square.grid.3x3").tag(3)
+                            // 二级菜单：外层只显示「排列方式 >」，点进去才是三项 + 勾选
+                            Menu {
+                                Picker(selection: $gridColumns) {
+                                    Label("单列布局", systemImage: "rectangle.grid.1x2").tag(1)
+                                    Label("双列布局", systemImage: "square.grid.2x2").tag(2)
+                                    Label("三列布局", systemImage: "square.grid.3x3").tag(3)
+                                } label: {
+                                    EmptyView()
+                                }
+                                .pickerStyle(.inline)
+                                .labelsHidden()
                             } label: {
                                 Label("排列方式", systemImage: "123.rectangle")
                             }
@@ -308,13 +314,8 @@ struct MediaView: View {
                                       systemImage: groupByPlatform ? "square.grid.3x3" : "square.grid.2x2")
                             }
 
-                            Divider()
-
-                            Button { showFilePicker = true } label: {
-                                Label("从文件导入", systemImage: "folder")
-                            }
                         } label: {
-                            Image(systemName: "ellipsis")
+                            Image(systemName: showHiddenMode ? "eye.slash" : "ellipsis")
                                 .font(.system(size: 16, weight: .semibold))
                                 .foregroundStyle(Theme.accent)
                                 .frame(width: 44, height: 44)
@@ -586,22 +587,25 @@ struct MediaView: View {
     // MARK: - 空状态
 
     private var emptyState: some View {
-        // 不区分"是否全被隐藏"：隐藏项的存在本身就不该被暴露
+        // 正常模式的空状态不暴露"有隐藏项"；隐藏模式用专门的文案
         VStack(spacing: 16) {
-            Image(systemName: "play.slash")
+            Image(systemName: showHiddenMode ? "eye.slash" : "play.slash")
                 .font(.system(size: Theme.iconHero, weight: .ultraLight))
                 .foregroundStyle(Theme.textTertiary)
 
             VStack(spacing: 7) {
-                Text("媒体库空空如也")
+                Text(showHiddenMode ? "暂无隐藏数据" : "媒体库空空如也")
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(Theme.textPrimary)
-                Text("点击下方按钮或右上角 + 添加新的播放流")
+                Text(showHiddenMode
+                     ? "你隐藏的播放地址将会安全地存放在这里"
+                     : "点击下方按钮或右上角 + 添加新的播放流")
                     .font(.footnote)
                     .foregroundStyle(Theme.textSecondary)
                     .multilineTextAlignment(.center)
             }
 
+            if !showHiddenMode {
             Button { showAdd = true } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "plus")
@@ -614,6 +618,7 @@ struct MediaView: View {
                 .foregroundStyle(Theme.textPrimary)
             }
             .padding(.top, 6)
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 40)

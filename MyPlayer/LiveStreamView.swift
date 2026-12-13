@@ -388,13 +388,13 @@ struct LiveStreamView: View {
 
             Menu {
                 Button("不限") { maxRecordSeconds = 0 }
-                Button("每 5 分钟分段") { maxRecordSeconds = 300 }
-                Button("每 10 分钟分段") { maxRecordSeconds = 600 }
-                Button("每 30 分钟分段") { maxRecordSeconds = 1800 }
-                Button("每 60 分钟分段") { maxRecordSeconds = 3600 }
+                Button("5 分钟") { maxRecordSeconds = 300 }
+                Button("10 分钟") { maxRecordSeconds = 600 }
+                Button("30 分钟") { maxRecordSeconds = 1800 }
+                Button("60 分钟") { maxRecordSeconds = 3600 }
             } label: {
-                menuRow(maxRecordSeconds == 0 ? "最大录像时间（不限）"
-                        : "最大录像时间（每 \(maxRecordSeconds / 60) 分分段）",
+                menuRow(maxRecordSeconds == 0 ? "最大录制时长（不限）"
+                        : "最大录制时长（\(maxRecordSeconds / 60) 分钟）",
                         "clock.arrow.circlepath", chevron: false)
             }
 

@@ -95,6 +95,12 @@ final class LivePlayer: NSObject {
 
     // 看门狗
     private var watchdog: DispatchSourceTimer?
+    // 自动重连（照 FFmpeg reconnect 语义）
+    private var retryCount = 0
+    private var retryTask: DispatchWorkItem?
+    private static let maxRetries = 6
+    // 积压丢帧计数（照 ffplay -framedrop）
+    private var droppedFrames = 0
     private var currentURL: String?
     private var coverPending = false
     private var presentedCount = 0
@@ -171,6 +177,9 @@ final class LivePlayer: NSObject {
         watchdog?.cancel()
         watchdog = nil
         client?.onEvent = nil
+        retryTask?.cancel()
+        retryTask = nil
+        retryCount = 0
         flvClient?.onEvent = nil
         flvClient?.stop()
         flvClient = nil
@@ -277,6 +286,11 @@ final class LivePlayer: NSObject {
         LivePlayer.activePlayCount[url.absoluteString, default: 0] += 1
         LivePlayer.registryLock.unlock()
 
+        connectOnly(url)
+    }
+
+    /// 只建立连接（不重置播放状态），首次开播和自动重连共用
+    private func connectOnly(_ url: URL) {
         let low = url.absoluteString.lowercased()
         let isFLV = (low.hasPrefix("http://") || low.hasPrefix("https://"))
             && URLComponents(url: url, resolvingAgainstBaseURL: false)?.path.lowercased().hasSuffix(".flv") == true
@@ -295,10 +309,57 @@ final class LivePlayer: NSObject {
         }
     }
 
+    // MARK: 自动重连（指数退避 1→2→4→8→16→30 秒）
+
+    /// 断流后按指数退避重连；重连期间保留最后一帧，不黑屏
+    private func startReconnect() {
+        guard running, retryTask == nil else { return }
+        retryCount += 1
+        guard retryCount <= LivePlayer.maxRetries else {
+            running = false
+            stopRecordingAndSave("重连失败")
+            setState(.closed, "重连 \(LivePlayer.maxRetries) 次均失败")
+            return
+        }
+        let delay = min(pow(2.0, Double(retryCount - 1)), 30)
+        AppLog.shared.log("第 \(retryCount) 次重连，\(Int(delay)) 秒后")
+        setState(.connecting, "\(Int(delay)) 秒后重连（第 \(retryCount) 次）")
+
+        // 先清掉旧连接，避免两条连接抢 token
+        client?.onEvent = nil
+        client?.stop()
+        client = nil
+        flvClient?.onEvent = nil
+        flvClient?.stop()
+        flvClient = nil
+
+        let task = DispatchWorkItem { [weak self] in
+            guard let self = self, self.running,
+                  let s = self.currentURL, let u = URL(string: s) else { return }
+            self.retryTask = nil
+            // 给本次重连 12 秒窗口：收到视频会刷新，收不到就由 watchdog 触发下一次
+            self.lastVideoAt = Date()
+            self.connectOnly(u)
+        }
+        retryTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: task)
+    }
+
+    /// 收到数据后清零重试计数
+    private func resetRetry() {
+        if retryCount != 0 { AppLog.shared.log("连接恢复，重试计数归零") }
+        retryCount = 0
+        retryTask?.cancel()
+        retryTask = nil
+    }
+
     /// 播放中直接切换播放源（不重建页面）
     func switchTo(_ urlString: String) {
         triedQueryApp = false
         guard let u = URL(string: urlString) else { return }
+        retryTask?.cancel()
+        retryTask = nil
+        retryCount = 0
         client?.onEvent = nil      // 断开回调，避免旧连接报 closed 影响新连接
         flvClient?.onEvent = nil
         flvClient?.stop()
@@ -328,6 +389,9 @@ final class LivePlayer: NSObject {
         }
         watchdog?.cancel()
         watchdog = nil
+        retryTask?.cancel()
+        retryTask = nil
+        retryCount = 0
         client?.onEvent = nil
         flvClient?.onEvent = nil
         flvClient?.stop()
@@ -385,6 +449,7 @@ final class LivePlayer: NSObject {
         case .video(let bytes, _):
             bytesReceived += bytes.count
             lastVideoAt = Date()
+            resetRetry()
             // onStatus 没来时靠第一帧推进到 playing，避免界面一直转圈
             if state != .playing {
                 if playStartedAt == nil { playStartedAt = Date() }
@@ -398,11 +463,14 @@ final class LivePlayer: NSObject {
 
         case .failed(let msg):
             running = false
+            stopRecordingAndSave("播放失败")
             setState(.failed, msg)
             AppLog.shared.post("播放失败：\(msg)")
 
         case .closed:
             guard running else { return }
+            // 主播下播 / 链接失效：先把录像落盘，再报断开
+            stopRecordingAndSave("连接已断开")
             setState(.closed, "连接已断开")
         }
 
@@ -443,7 +511,7 @@ final class LivePlayer: NSObject {
             if let t0 = self.startedAt { self.elapsed = Date().timeIntervalSince(t0) }
             // 后台期间不做断流检测（后台没有视频包是正常的，回来靠 flush 恢复）
             guard !self.suspended else { return }
-            self.checkRecordSegment()
+            self.checkRecordLimit()
             self.checkSilentKeepAlive()
 
             // 有画面数据但 VT 一直没出图 → 切系统解码通道
@@ -457,8 +525,8 @@ final class LivePlayer: NSObject {
             guard let last = self.lastVideoAt else { return }
             let gap = Date().timeIntervalSince(last)
             if gap > 12 {
-                self.running = false
-                self.setState(.closed, "长时间没有画面数据")
+                // 断流：走指数退避重连，不直接判死
+                self.startReconnect()
             } else if gap > 3, self.state == .playing {
                 self.setState(.stalled, "已 \(Int(gap)) 秒没有画面")
             } else if gap < 1.5, self.state == .stalled {
@@ -469,36 +537,23 @@ final class LivePlayer: NSObject {
         watchdog = timer
     }
 
-    /// 分段录制：达到 maxRecordSeconds 就结束当前段并立刻开新段
-    /// （iPlayer 原文：每隔 X 秒开启新的录像段直到停止，这会增加文件数量）
-    private func checkRecordSegment() {
+    /// 录制时长上限（对齐 iPlayer 的 maxRecordDuration）：到点停止并提示，
+    /// 不再分段续录（iPlayer 没有分段功能，字符串证据只有 maxRecordDuration + recordLimitAlert）
+    private func checkRecordLimit() {
         guard recorder.isRecording, let t0 = recordStartedAt else { return }
         let limit = UserDefaults.standard.object(forKey: "maxRecordSeconds") == nil
             ? 0 : UserDefaults.standard.integer(forKey: "maxRecordSeconds")
         guard limit > 0, Date().timeIntervalSince(t0) >= Double(limit) else { return }
+        stopRecordingAndSave("已达录制时长上限（\(limit / 60) 分钟）")
+    }
 
-        let old = recorder
-        old.stop()
-
-        let ms = Int(Date().timeIntervalSince1970 * 1000)
-        let rnd = Int.random(in: 1000...9999)
-        // 分段也带 tag+room，与第一段归到同一个文件夹
-        let path = CaptureStore.shared.recordsDir
-            .appendingPathComponent("rec_seg_\(itemTag)_\(itemRoom)_\(ms)_\(rnd).mp4")
-        let fresh = NativeRecorder()
-        recorder = fresh
-        attachRecorderCallbacks()
-
-        var size = pictureSize
-        if size.width < 16 || size.height < 16 { size = CGSize(width: 720, height: 1280) }
-        if fresh.start(path: path, size: size,
-                       audioFormat: currentAudioFormat, bitrate: nil) {
-            recordStartedAt = Date()
-            AppLog.shared.post("已按 \(limit) 秒分段，开始新录像段")
-        } else {
-            recordStartedAt = nil
-            AppLog.shared.post("分段失败，录像已停止")
-        }
+    /// 统一停止录制并保存（时长上限 / 断流 / 下播 / 播放失败都会走这里）
+    private func stopRecordingAndSave(_ reason: String) {
+        guard recorder.isRecording else { return }
+        recorder.stop()
+        recordStartedAt = nil
+        AppLog.shared.log("\(reason)：停止录制并保存")
+        AppLog.shared.post("\(reason)，录像已保存")
     }
 
     /// 无音轨时用静音循环保活，保证后台不被挂起（后台录屏依赖）
@@ -776,9 +831,24 @@ final class LivePlayer: NSObject {
             if directErrors <= 3 { AppLog.shared.log("直投样本创建失败 st=\(st)") }
             return
         }
+        // H264 IDR：AVCC 第一个 NAL 的 header 低 5 位 = 5
+        let isKeyframe = payload.count > 4 && (payload[4] & 0x1F) == 5
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             if layer.status == .failed { layer.flush() }
+            // 积压丢帧（照 ffplay -framedrop）：图层来不及消费时丢非关键帧，
+            // 遇到关键帧则清空队列从关键帧重开，保证实时性
+            if !layer.isReadyForMoreMediaData {
+                if !isKeyframe {
+                    self.droppedFrames += 1
+                    if self.droppedFrames <= 3 {
+                        AppLog.shared.log("积压丢帧 #\(self.droppedFrames)")
+                    }
+                    return
+                }
+                layer.flush()
+                AppLog.shared.log("积压严重，清空后从关键帧重开")
+            }
             layer.enqueue(s)
             self.directCount += 1
             if self.directCount <= 3 {

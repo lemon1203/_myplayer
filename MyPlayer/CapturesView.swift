@@ -555,12 +555,7 @@ struct ShotsView: View {
             Spacer()
             Text(store.totalText(.shots))
                 .font(.caption).foregroundStyle(Theme.textTertiary)
-            if !store.shots.isEmpty {
-                PlayerCapsuleButton(title: selecting ? "完成" : "选择", isOn: selecting) {
-                    selecting.toggle()
-                    if !selecting { picked.removeAll() }
-                }
-            }
+
         }
         .padding(.horizontal, 20)
         .padding(.top, 14)
@@ -944,12 +939,7 @@ struct RecordsView: View {
             Spacer()
             Text(store.totalText(.records))
                 .font(.caption).foregroundStyle(Theme.textTertiary)
-            if !store.records.isEmpty {
-                PlayerCapsuleButton(title: selecting ? "完成" : "选择", isOn: selecting) {
-                    selecting.toggle()
-                    if !selecting { picked.removeAll() }
-                }
-            }
+
         }
         .padding(.horizontal, 20)
         .padding(.top, 14)
