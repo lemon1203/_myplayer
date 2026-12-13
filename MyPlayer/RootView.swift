@@ -62,7 +62,7 @@ struct RootView: View {
                         Text(t.title)
                             .font(.caption2.weight(.medium))
                     }
-                    .foregroundStyle(tab == t ? Theme.accent : Color.white.opacity(0.5))
+                    .foregroundStyle(tab == t ? Theme.accent : Theme.textSecondary)
                     .frame(maxWidth: .infinity)
                     .frame(height: 52)
                     .contentShape(Rectangle())

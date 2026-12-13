@@ -54,6 +54,7 @@ final class LivePlayer: NSObject {
     private let sampleLock = NSLock()
     private var lastVideoAt: Date?
     private var decodeErrors = 0
+    private var audioDecodeFails = 0
     private var lastPixelSize: CGSize = .zero
     private let videoQueue = DispatchQueue(label: "liveplayer.video")
     private let videoQueueKey = DispatchSpecificKey<Bool>()
@@ -975,17 +976,26 @@ final class LivePlayer: NSObject {
         let opaque = Unmanaged.passUnretained(feed).toOpaque()
 
         var producedFrames = 0
-        let st: OSStatus = pcm.withUnsafeMutableBytes { pcmRaw -> OSStatus in
-            var abl = AudioBufferList(
-                mNumberBuffers: 1,
-                mBuffers: AudioBuffer(mNumberChannels: channels,
-                                      mDataByteSize: UInt32(pcmRaw.count),
-                                      mData: pcmRaw.baseAddress))
-            let s = AudioConverterFillComplexBuffer(c, aacFeedProc, opaque, &packets, &abl, nil)
-            producedFrames = Int(abl.mBuffers.mDataByteSize) / (MemoryLayout<Float>.size * ch)
-            return s
+        let st: OSStatus = withExtendedLifetime(feed) {
+            pcm.withUnsafeMutableBytes { pcmRaw -> OSStatus in
+                var abl = AudioBufferList(
+                    mNumberBuffers: 1,
+                    mBuffers: AudioBuffer(mNumberChannels: channels,
+                                          mDataByteSize: UInt32(pcmRaw.count),
+                                          mData: pcmRaw.baseAddress))
+                let s = AudioConverterFillComplexBuffer(c, aacFeedProc, opaque, &packets, &abl, nil)
+                producedFrames = Int(abl.mBuffers.mDataByteSize) / (MemoryLayout<Float>.size * ch)
+                return s
+            }
         }
-        guard st == noErr, producedFrames > 0 else { return }
+        if st != noErr || producedFrames <= 0 {
+            audioDecodeFails += 1
+            if audioDecodeFails <= 3 {
+                AppLog.shared.log("AAC解码失败 st=\(st) 帧=\(producedFrames) 输入=\(payload.count)字节")
+            }
+            return
+        }
+        audioDecodeFails = 0
 
         let frames = min(producedFrames, maxFrames)
         guard let out = AVAudioPCMBuffer(pcmFormat: fmt,
@@ -1076,6 +1086,7 @@ final class AACFeed {
     let data: Data
     let channels: UInt32
     var consumed = false
+    var pktDesc = AudioStreamPacketDescription()
 
     init(data: Data, channels: UInt32) {
         self.data = data
@@ -1104,6 +1115,12 @@ func aacFeedProc(_ conv: AudioConverterRef,
     outList.pointee.mBuffers.mNumberChannels = feed.channels
     outList.pointee.mBuffers.mDataByteSize = UInt32(feed.data.count)
     outList.pointee.mBuffers.mData = UnsafeMutableRawPointer(mutating: (feed.data as NSData).bytes)
-    if let d = outDesc { d.pointee = nil }
+    if let d = outDesc {
+        // 输入是 raw AAC 帧（VBR），必须告诉 converter 每个 packet 的字节数，
+        // 否则 FillComplexBuffer 认为输入包为 0 字节 → 产出 0 帧 → 无声（录屏也无）
+        feed.pktDesc.mStartOffset = 0
+        feed.pktDesc.mDataByteSize = UInt32(feed.data.count)
+        d.pointee = &feed.pktDesc
+    }
     return noErr
 }

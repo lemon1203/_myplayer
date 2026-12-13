@@ -372,14 +372,13 @@ struct ShotsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if let group = selectedGroup {
-                        // 房间内：该房间的截图网格
-                        folderHeader(name: group.name, count: group.urls.count)
-                        LazyVGrid(columns: cols, spacing: 4) {
+                        // 房间内：顶部留白给固定页眉，下面是该房间的截图网格
+                        Color.clear.frame(height: 60)
+                        LazyVGrid(columns: cols, spacing: 2) {
                             ForEach(group.urls, id: \.self) { url in
                                 cell(url)
                             }
                         }
-                        .padding(.horizontal, 16)
                     } else {
                         header
                         if store.shots.isEmpty {
@@ -399,6 +398,11 @@ struct ShotsView: View {
             }
             .scrollIndicators(.hidden)
             .onAppear { store.reload() }
+
+            // 房间页眉固定在顶部，不随滚动、不被缩略图抢点击（返回按钮绝对可见）
+            if let group = selectedGroup {
+                folderHeader(name: group.name, count: group.urls.count)
+            }
 
             if selecting, let group = selectedGroup {
                 VStack {
@@ -521,27 +525,21 @@ struct ShotsView: View {
                         .resizable()
                         .scaledToFill()
                 } else {
-                    Color.white.opacity(0.06)
+                    Color(uiColor: .secondarySystemBackground)
                 }
             }
             .aspectRatio(1, contentMode: .fill)
-            .frame(maxWidth: .infinity)
             .clipped()
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay {
-                if selecting && picked.contains(url) {
-                    RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(Theme.accent, lineWidth: 3)
-                }
-            }
 
             if selecting {
                 Image(systemName: picked.contains(url) ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 18))
-                    .foregroundStyle(picked.contains(url) ? Theme.accent : .white.opacity(0.8))
+                    .font(.system(size: 20))
+                    .foregroundStyle(picked.contains(url) ? Theme.accent : .white)
+                    .shadow(radius: 2)
                     .padding(6)
             }
         }
+        .contentShape(Rectangle())
         .onTapGesture {
             if selecting {
                 if picked.contains(url) { picked.remove(url) } else { picked.insert(url) }
@@ -700,7 +698,8 @@ struct RecordsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if let group = selectedGroup {
-                        recordFolderHeader(name: group.name, count: group.urls.count)
+                        // 房间内：顶部留白给固定页眉
+                        Color.clear.frame(height: 60)
                         LazyVStack(spacing: 10) {
                             ForEach(group.urls, id: \.self) { url in
                                 row(url)
@@ -725,6 +724,11 @@ struct RecordsView: View {
             }
             .scrollIndicators(.hidden)
             .onAppear { store.reload() }
+
+            // 房间页眉固定在顶部，不随滚动、不被缩略图抢点击（返回按钮绝对可见）
+            if let group = selectedGroup {
+                recordFolderHeader(name: group.name, count: group.urls.count)
+            }
 
             if selecting, let group = selectedGroup {
                 VStack {
