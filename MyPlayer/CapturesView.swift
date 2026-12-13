@@ -365,7 +365,7 @@ struct ShotsView: View {
     @State private var confirmClear = false
     @State private var selectedGroup: CaptureStore.Group?
 
-    private let cols = Array(repeating: GridItem(.flexible(), spacing: 4), count: 3)
+    private let cols = Array(repeating: GridItem(.flexible(), spacing: 4), count: 4)
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -455,11 +455,21 @@ struct ShotsView: View {
     /// 房间内页眉：返回 + 房间名 + 张数
     private func folderHeader(name: String, count: Int) -> some View {
         HStack(spacing: 10) {
-            Button { selectedGroup = nil; picked.removeAll() } label: {
+            Button {
+                preview = nil                 // 防止残留的预览盖住返回后的主界面
+                selectedGroup = nil
+                picked.removeAll()
+            } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .background(Theme.accent.opacity(0.85), in: Circle())
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
             VStack(alignment: .leading, spacing: 2) {
                 Text(name).font(.title3.weight(.bold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
                 Text("\(count) 张截图").font(.caption).foregroundStyle(Theme.textTertiary)
@@ -497,7 +507,10 @@ struct ShotsView: View {
             }
             .padding(10)
         }
-        .onTapGesture { selectedGroup = g }
+        .onTapGesture {
+            preview = nil                    // 进文件夹先清掉可能残留的预览
+            selectedGroup = g
+        }
     }
 
     private func cell(_ url: URL) -> some View {
@@ -768,11 +781,21 @@ struct RecordsView: View {
     /// 房间内页眉：返回 + 房间名 + 个数
     private func recordFolderHeader(name: String, count: Int) -> some View {
         HStack(spacing: 10) {
-            Button { selectedGroup = nil; picked.removeAll() } label: {
+            Button {
+                playing = nil                 // 防止残留的播放页盖住返回后的主界面
+                selectedGroup = nil
+                picked.removeAll()
+            } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .background(Theme.accent.opacity(0.85), in: Circle())
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
             VStack(alignment: .leading, spacing: 2) {
                 Text(name).font(.title3.weight(.bold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
                 Text("\(count) 个录像").font(.caption).foregroundStyle(Theme.textTertiary)
@@ -808,7 +831,10 @@ struct RecordsView: View {
         }
         .padding(10)
         .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
-        .onTapGesture { selectedGroup = g }
+        .onTapGesture {
+            playing = nil                    // 进文件夹先清掉可能残留的播放页
+            selectedGroup = g
+        }
     }
 
     private func row(_ url: URL) -> some View {

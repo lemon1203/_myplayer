@@ -18,30 +18,25 @@ import UIKit
 enum Theme {
 
     // MARK: 背景
-    /// 近黑但不到纯黑，避免 OLED 上的"死黑"边界感
+    /// 近黑但不到纯黑，避免 OLED 上的"死黑"边界感；浅色模式换近白
     static var bgGradient: LinearGradient {
-        LinearGradient(
-            colors: [Color(hex: 0x0B0B0D), Color(hex: 0x111114), Color(hex: 0x0B0B0D)],
-            startPoint: .top,
-            endPoint: .bottom
-        )
+        let c = ThemeManager.shared.isDark
+            ? [Color(hex: 0x0B0B0D), Color(hex: 0x111114), Color(hex: 0x0B0B0D)]
+            : [Color(hex: 0xF2F2F7), Color(hex: 0xFFFFFF), Color(hex: 0xF2F2F7)]
+        return LinearGradient(colors: c, startPoint: .top, endPoint: .bottom)
     }
-    static let bg = Color(hex: 0x0B0B0D)
+    static var bg: Color { ThemeManager.shared.isDark ? Color(hex: 0x0B0B0D) : Color(hex: 0xF2F2F7) }
 
     // MARK: 材质（内容层用半透明叠加，不用实心色块）
-    static let cardFill    = Color.white.opacity(0.045)
-    static let cardStroke  = Color.white.opacity(0.075)
-    static let cardPressed = Color.white.opacity(0.09)
+    static var cardFill: Color { ThemeManager.shared.isDark ? Color.white.opacity(0.045) : Color.black.opacity(0.04) }
+    static var cardStroke: Color { ThemeManager.shared.isDark ? Color.white.opacity(0.075) : Color.black.opacity(0.08) }
+    static var cardPressed: Color { ThemeManager.shared.isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.07) }
 
     // MARK: 文字
-    /// 对 #0B0B0D：21:1
-    static let textPrimary   = Color.white
-    /// 对 #0B0B0D：约 6.4:1（HIG 要求 ≤17pt 文字 ≥4.5:1）
-    static let textSecondary = Color(hex: 0x9E9EA6)
-    /// 对 #0B0B0D：约 4.9:1 —— 仅用于装饰性文字（版本号、计数），不承载必须读到的信息
-    static let textDecorative = Color(hex: 0x86868C)
-    /// 别名（旧代码沿用）
-    static let textTertiary = Color(hex: 0x86868C)
+    static var textPrimary: Color { ThemeManager.shared.isDark ? .white : Color(hex: 0x1C1C1E) }
+    static var textSecondary: Color { ThemeManager.shared.isDark ? Color(hex: 0x9E9EA6) : Color(hex: 0x6E6E73) }
+    static var textDecorative: Color { ThemeManager.shared.isDark ? Color(hex: 0x86868C) : Color(hex: 0x8E8E93) }
+    static var textTertiary: Color { textDecorative }
 
     // MARK: 强调
     /// 强调色由用户在设置里选（默认玫红），改 ThemeManager.accentHex 全局生效
@@ -52,8 +47,8 @@ enum Theme {
     static let live = Color(hex: 0x34C759)
 
     // MARK: 图标（统一灰度，与相邻文字同重量）
-    static let iconBg     = Color.white.opacity(0.07)
-    static let iconSymbol = Color.white.opacity(0.85)
+    static var iconBg: Color { ThemeManager.shared.isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.05) }
+    static var iconSymbol: Color { ThemeManager.shared.isDark ? Color.white.opacity(0.85) : Color.black.opacity(0.75) }
 
     // MARK: 尺寸
     static let cardRadius: CGFloat   = 18

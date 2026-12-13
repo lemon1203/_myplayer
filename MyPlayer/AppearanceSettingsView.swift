@@ -114,9 +114,8 @@ struct AppearanceSettingsView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .popover(isPresented: $showPicker) {
-                    ColorPicker("选择颜色", selection: $customColor, supportsOpacity: false)
-                        .padding(16)
+                .sheet(isPresented: $showPicker) {
+                    ColorPickerSheet(color: $customColor)
                         .onChange(of: customColor) { c in
                             tm.accentHex = c.hexString
                         }
@@ -156,5 +155,43 @@ extension Color {
         ui.getRed(&r, green: &g, blue: &b, alpha: &a)
         return String(format: "%02X%02X%02X",
                       Int((r * 255).rounded()), Int((g * 255).rounded()), Int((b * 255).rounded()))
+    }
+}
+
+/// 自定义颜色选择：系统内联色盘（可直接拖动）+ 当前色预览 + 十六进制
+struct ColorPickerSheet: View {
+    @Binding var color: Color
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 24) {
+                // 当前颜色预览
+                RoundedRectangle(cornerRadius: 16)
+                    .fill(color)
+                    .frame(height: 90)
+                    .overlay(RoundedRectangle(cornerRadius: 16)
+                        .strokeBorder(Color.white.opacity(0.15), lineWidth: 1))
+
+                // 内联色盘：直接拖动选色
+                ColorPicker("选择颜色", selection: $color, supportsOpacity: false)
+                    .colorPickerStyle(.inline)
+
+                Text("当前：#" + color.hexString)
+                    .font(.footnote.monospaced())
+                    .foregroundStyle(Theme.textSecondary)
+
+                Spacer()
+            }
+            .padding(20)
+            .background(Theme.bg.ignoresSafeArea())
+            .navigationTitle("自定义颜色")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
     }
 }

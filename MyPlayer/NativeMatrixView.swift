@@ -12,6 +12,8 @@ import UIKit
 ///   · 整屏录制：定时把各格最新画面拼到一张画布上，再编码成一个 mp4
 final class NativeMatrixBoard: ObservableObject {
     @Published var players: [Int: LivePlayer] = [:]
+    /// 每格独立的显示层：不随 player 在矩阵/单播间转移，返回后不空白
+    @Published var cellViews: [Int: SBDisplayView] = [:]
     /// 每格对应的条目（点进去要用它的名字/配置）
     @Published var items: [Int: StreamItem] = [:]
     @Published var recordingCells: Set<Int> = []
@@ -31,6 +33,9 @@ final class NativeMatrixBoard: ObservableObject {
     func attach(_ item: StreamItem, to index: Int) {
         detach(index)
         let p = LivePlayer()
+        let view = SBDisplayView()
+        cellViews[index] = view
+        p.bindDisplayView(view)
         p.start(url: URL(string: item.url) ?? URL(string: "rtmp://invalid")!)
         players[index] = p
         items[index] = item
@@ -45,6 +50,7 @@ final class NativeMatrixBoard: ObservableObject {
         }
         players[index] = nil
         items[index] = nil
+        cellViews[index] = nil
         applyMutePolicy()
     }
 
@@ -56,7 +62,17 @@ final class NativeMatrixBoard: ObservableObject {
         }
         players.removeAll()
         items.removeAll()
+        cellViews.removeAll()
         stopComposite()
+    }
+
+    /// 后台录播关闭时切后台：停掉所有格录制 + 整屏合成录制（文件异步落盘保住）
+    func stopRecordingForBackground() {
+        for (i, p) in players where p.isRecordingNow {
+            p.stopRecording()
+            recordingCells.remove(i)
+        }
+        if compositeRecording { stopComposite() }
     }
 
     /// 只让第一格出声
@@ -218,9 +234,8 @@ struct NativeMatrixView: View {
         }
         .fullScreenCover(item: $expanded) { idx in
             if let p = board.players[idx.id], let item = board.items[idx.id] {
-                // 复用单播放器的完整界面（所有菜单/手势/录制/截图/画中画都在），
-                // adopted 模式：返回矩阵时不停这条流
-                LiveStreamView(item: item, adopting: p)
+                // 进单播：把渲染目标切到单播专用 view，矩阵格保留自己的 cellView 不受影响
+                MatrixDetailView(item: item, player: p, board: board, slot: idx.id)
             }
         }
         .alert("关闭矩阵将断开所有播放，是否继续？", isPresented: $confirmClose) {
@@ -228,6 +243,13 @@ struct NativeMatrixView: View {
             Button("继续播放", role: .cancel) {}
         }
         .onDisappear { board.stopAll() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+            let bg = UserDefaults.standard.object(forKey: "bgRecord") == nil
+                ? false : UserDefaults.standard.bool(forKey: "bgRecord")
+            if !bg {
+                board.stopRecordingForBackground()
+            }
+        }
     }
 
     private var header: some View {
@@ -297,7 +319,8 @@ struct NativeMatrixView: View {
             RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.06))
 
             if let p = board.players[index] {
-                LiveSurface(view: p.displayView)
+                // 用该格独立的显示层，不与单播页共享 UIView
+                LiveSurface(view: board.cellViews[index] ?? p.displayView)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .frame(width: w, height: h)
 
@@ -392,4 +415,26 @@ struct NativeMatrixView: View {
 /// 矩阵格子索引（给 sheet(item:) 用，避免给 Int 加全局 conformance）
 struct SlotIndex: Identifiable {
     let id: Int
+}
+
+/// 矩阵格子点进去的单播页包装：
+/// 进入时把 player 的渲染目标切到本页专用 view，
+/// 退出时切回矩阵的格子 view —— 两者互不转移，返回后矩阵格不空白。
+struct MatrixDetailView: View {
+    let item: StreamItem
+    let player: LivePlayer
+    let board: NativeMatrixBoard
+    let slot: Int
+
+    @State private var detailView = SBDisplayView()
+
+    var body: some View {
+        LiveStreamView(item: item, adopting: player, displayOverride: detailView)
+            .onAppear { player.bindDisplayView(detailView) }
+            .onDisappear {
+                if let cellView = board.cellViews[slot] {
+                    player.bindDisplayView(cellView)
+                }
+            }
+    }
 }

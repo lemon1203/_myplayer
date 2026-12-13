@@ -33,7 +33,9 @@ final class LivePlayer: NSObject {
     var elapsedSeconds: Double { elapsed }
     private(set) var paused = false
 
-    let displayView = SBDisplayView()
+    /// 当前上屏目标。矩阵格与单播页各自持有 displayView，进入/退出单播时切换绑定，
+    /// 避免同一个 UIView 在两个视图层级间转移导致 returns 后显示空白/尺寸错乱。
+    var displayView = SBDisplayView()
 
     // MARK: 内部状态
 
@@ -114,6 +116,16 @@ final class LivePlayer: NSObject {
 
     @objc private func appDidEnterBackground() {
         suspended = true
+        // 后台录播开关（bgRecord，默认关）：关闭时切后台立即停止录制并保存，
+        // App 有 audio 后台模式，finishWriting 的异步落盘会在后台完成。
+        let bg = UserDefaults.standard.object(forKey: "bgRecord") == nil
+            ? false : UserDefaults.standard.bool(forKey: "bgRecord")
+        if !bg, recorder.isRecording {
+            AppLog.shared.log("后台录播关闭：切后台，停止录制并保存")
+            recorder.stop()
+            recordStartedAt = nil
+            AppLog.shared.post("已切后台，录像已自动保存")
+        }
     }
 
     @objc private func appDidBecomeActive() {
@@ -163,6 +175,20 @@ final class LivePlayer: NSObject {
             videoQueue.sync(execute: work)
         }
         AppLog.shared.log("播放器已销毁，连接已释放")
+    }
+
+    // MARK: 显示目标切换（矩阵 ↔ 单播）
+
+    /// 把解码结果的上屏目标切到指定视图；切换后 flush 一次让新层立即接收帧
+    func bindDisplayView(_ view: SBDisplayView) {
+        guard view !== displayView else { return }
+        displayView = view
+        DispatchQueue.main.async {
+            if let layer = view.layer as? AVSampleBufferDisplayLayer {
+                layer.videoGravity = .resizeAspect
+                layer.flush()
+            }
+        }
     }
 
     // MARK: 生命周期

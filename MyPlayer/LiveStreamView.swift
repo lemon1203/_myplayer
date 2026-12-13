@@ -13,6 +13,8 @@ import UIKit
 /// 把 LivePlayer 包成 SwiftUI 可观察对象（重写播放页时被覆盖，这里补回）
 final class LivePlayerController: ObservableObject {
     let player: LivePlayer
+    /// 矩阵进入单播时传入专用显示层；nil 表示用 player 自带 displayView
+    var displayOverride: UIView?
 
     @Published var stateName: String = "idle"
     @Published var detail: String?
@@ -43,7 +45,7 @@ final class LivePlayerController: ObservableObject {
         }
     }
 
-    var displayView: UIView { player.displayView }
+    var displayView: UIView { displayOverride ?? player.displayView }
 
     func start(_ url: String) {
         guard let u = URL(string: url) else {
@@ -92,11 +94,13 @@ struct LiveStreamView: View {
     private let controlsHideDelay: TimeInterval = 5
     @State private var hideControlsTask: DispatchWorkItem?
 
-    init(item: StreamItem, adopting player: LivePlayer? = nil) {
+    init(item: StreamItem, adopting player: LivePlayer? = nil, displayOverride: UIView? = nil) {
         self.item = item
         self.adopted = (player != nil)
         _current = State(initialValue: item)
-        _ctl = StateObject(wrappedValue: LivePlayerController(player: player ?? LivePlayer()))
+        let controller = LivePlayerController(player: player ?? LivePlayer())
+        controller.displayOverride = displayOverride
+        _ctl = StateObject(wrappedValue: controller)
     }
 
     var body: some View {
@@ -227,7 +231,13 @@ struct LiveStreamView: View {
             if recording { ctl.player.stopRecording() }
             // 从矩阵"领养"的播放器：返回矩阵时不能停，那格还要继续播
             guard !adopted else {
-                AppLog.shared.log("矩阵格子返回：保留该格播放")
+                // displayView 从单播页移回矩阵格，layer 内容会被清空，flush 一次让它重新接收帧
+                DispatchQueue.main.async {
+                    if let layer = ctl.player.displayView.layer as? AVSampleBufferDisplayLayer {
+                        layer.flush()
+                    }
+                }
+                AppLog.shared.log("矩阵格子返回：保留该格播放并重置显示层")
                 return
             }
             let exitPiP = UserDefaults.standard.object(forKey: "exitAutoPiP") == nil
@@ -739,6 +749,21 @@ struct LiveStreamView: View {
 /// 承载显示层的 SwiftUI 包装（矩阵与播放页共用）
 struct LiveSurface: UIViewRepresentable {
     let view: UIView
-    func makeUIView(context: Context) -> UIView { view }
-    func updateUIView(_ uiView: UIView, context: Context) {}
+
+    func makeUIView(context: Context) -> UIView {
+        // 同一个 displayView 会在矩阵格与单播页之间转移宿主。
+        // 必须让 UIView 跟随 SwiftUI 分配的 frame，否则转移后保留旧尺寸撑大格子。
+        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.frame = CGRect(x: 0, y: 0, width: 320, height: 320)
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        // 视图尺寸变化时，确保它铺满宿主并恢复显示层
+        uiView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        if let layer = uiView.layer as? AVSampleBufferDisplayLayer,
+           layer.status == .failed {
+            layer.flush()
+        }
+    }
 }

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 主题管理：强调色 + 显示模式，全局立即生效
 final class ThemeManager: ObservableObject {
@@ -35,6 +36,16 @@ final class ThemeManager: ObservableObject {
         case "light": return .light
         case "dark":  return .dark
         default:      return nil
+        }
+    }
+
+    /// 当前实际是否深色：显式选择优先，system 跟随系统
+    var isDark: Bool {
+        switch appearance {
+        case "light": return false
+        case "dark":  return true
+        default:
+            return UITraitCollection.current.userInterfaceStyle == .dark
         }
     }
 

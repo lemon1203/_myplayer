@@ -40,7 +40,7 @@ struct RootView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .id(tm.accentHex)          // 主题色变化时重建内容区，tab 状态保留
+            .id(tm.accentHex + "|" + tm.appearance)   // 主题色/外观变化时重建，Theme 颜色重算
 
             tabBar
 
