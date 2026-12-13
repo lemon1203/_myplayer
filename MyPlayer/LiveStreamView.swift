@@ -669,8 +669,7 @@ struct LiveStreamView: View {
     /// 无操作 controlsHideDelay 秒后自动淡出；菜单/列表/调试打开时不隐藏
     private func scheduleControlsHide() {
         hideControlsTask?.cancel()
-        let task = DispatchWorkItem { [weak self] in
-            guard let self = self else { return }
+        let task = DispatchWorkItem {
             guard self.controlsVisible, !self.showMenu,
                   !self.showPlaylist, !self.showDebug else { return }
             withAnimation(.easeInOut(duration: 0.25)) { self.controlsVisible = false }

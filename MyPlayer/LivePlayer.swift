@@ -69,7 +69,7 @@ final class LivePlayer: NSObject {
     var recorder = NativeRecorder()
     private(set) var lastPixel: CVPixelBuffer?
     /// 解码当场生成的快照，避免截图时 VT 缓冲已被复用导致画面错乱
-    private var lastSnapshot: UIImage?
+    fileprivate var lastSnapshot: UIImage?
     private(set) var pictureSize: CGSize = .zero
     var recordURL: URL?
     /// 当前流的短哈希，用于把截图/录像归到条目上
@@ -695,7 +695,7 @@ final class LivePlayer: NSObject {
 
         // 截图必须在解码回调当场生成 UIImage：VT 的 imageBuffer 之后会被复用，
         // 只存引用、等到点截图时再转，拿到的是被覆盖后的错乱画面
-        if let img = Self.image(from: imageBuffer) { lastSnapshot = img }
+        if let img = LiveCaptureSupport.image(from: imageBuffer) { lastSnapshot = img }
 
         if coverPending, allowCoverCapture, let urlStr = currentURL {
             coverPending = false
