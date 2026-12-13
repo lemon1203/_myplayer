@@ -173,9 +173,8 @@ struct ColorPickerSheet: View {
                     .overlay(RoundedRectangle(cornerRadius: 16)
                         .strokeBorder(Color.white.opacity(0.15), lineWidth: 1))
 
-                // 内联色盘：直接拖动选色
+                // 系统色盘：点色块展开，可拖动选色（默认样式，全平台可用）
                 ColorPicker("选择颜色", selection: $color, supportsOpacity: false)
-                    .colorPickerStyle(.inline)
 
                 Text("当前：#" + color.hexString)
                     .font(.footnote.monospaced())
