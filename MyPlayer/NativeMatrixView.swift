@@ -264,7 +264,7 @@ struct NativeMatrixView: View {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.white)
-                    .frame(width: 38, height: 38)
+                    .frame(width: 44, height: 44)
                     .liquidCircle()
             }
 
@@ -286,9 +286,9 @@ struct NativeMatrixView: View {
                 toast = willStart ? "整屏录制中" : "整屏录制已停止"
             } label: {
                 Image(systemName: board.compositeRecording ? "stop.circle.fill" : "record.circle")
-                    .font(.system(size: 18, weight: .semibold))
+                    .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(board.compositeRecording ? Theme.accent : .white)
-                    .frame(width: 38, height: 38)
+                    .frame(width: 44, height: 44)
                     .liquidCircle()
             }
             .accessibilityLabel(board.compositeRecording ? "停止整屏录制" : "开始整屏录制")

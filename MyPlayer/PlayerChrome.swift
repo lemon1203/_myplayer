@@ -61,16 +61,37 @@ struct PlayerIconButton: View {
 struct PlayerCircleButton: View {
     let symbol: String
     let label: String
+    /// 覆盖在视频上时用白色；覆盖在普通页面上用 Theme.textPrimary（浅色主题下可见）
+    var tint: Color = .white
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(tint)
                 .frame(width: 44, height: 44)
                 .liquidCircle()
         }
         .accessibilityLabel(label)
+    }
+}
+
+/// 顶栏文字胶囊按钮（"选择"/"完成"这类），与圆形按钮同为毛玻璃材质
+struct PlayerCapsuleButton: View {
+    let title: String
+    var isOn = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(isOn ? Theme.accent : Theme.textPrimary)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .liquidCapsule()
+        }
+        .accessibilityLabel(title)
     }
 }

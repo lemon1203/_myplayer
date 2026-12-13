@@ -258,9 +258,9 @@ struct AVStreamView: View {
                 HStack(spacing: 12) {
                     Button { dismiss() } label: {
                         Image(systemName: "chevron.left")
-                            .font(.system(size: 17, weight: .semibold))
+                            .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(.white)
-                            .frame(width: 40, height: 40)
+                            .frame(width: 44, height: 44)
                             .liquidCircle()
                     }
                     Spacer(minLength: 0)
@@ -283,7 +283,7 @@ struct AVStreamView: View {
                         Text("\(rate, specifier: "%g")x")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
-                            .frame(width: 40, height: 40)
+                            .frame(width: 44, height: 44)
                             .liquidCircle()
                     }
                 }

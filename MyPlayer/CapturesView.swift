@@ -505,9 +505,14 @@ struct ShotsView: View {
                             }
                         },
                         onDelete: {
+                            let tag = selectedGroup?.tag
                             store.delete(Array(picked))
                             picked.removeAll()
                             selecting = false
+                            // 该文件夹已删空 → 退回文件夹首页（否则会留下空白方格）
+                            if let tag = tag, !store.shots.contains(where: { store.tag(of: $0) == tag }) {
+                                selectedGroup = nil
+                            }
                             flash("已删除")
                         }
                     )
@@ -537,12 +542,10 @@ struct ShotsView: View {
             Text(store.totalText(.shots))
                 .font(.caption).foregroundStyle(Theme.textTertiary)
             if !store.shots.isEmpty {
-                Button(selecting ? "完成" : "选择") {
+                PlayerCapsuleButton(title: selecting ? "完成" : "选择", isOn: selecting) {
                     selecting.toggle()
                     if !selecting { picked.removeAll() }
                 }
-                .font(.subheadline)
-                .foregroundStyle(Theme.accent)
             }
         }
         .padding(.horizontal, 20)
@@ -552,7 +555,7 @@ struct ShotsView: View {
     /// 房间内页眉：返回 + 房间名 + 张数
     private func folderHeader(name: String, count: Int) -> some View {
         HStack(spacing: 10) {
-            PlayerCircleButton(symbol: "chevron.left", label: "返回") {
+            PlayerCircleButton(symbol: "chevron.left", label: "返回", tint: Theme.textPrimary) {
                 preview = nil                 // 防止残留的预览盖住返回后的主界面
                 selectedGroup = nil
                 picked.removeAll()
@@ -562,11 +565,10 @@ struct ShotsView: View {
                 Text("\(count) 张截图").font(.caption).foregroundStyle(Theme.textTertiary)
             }
             Spacer()
-            Button(selecting ? "完成" : "选择") {
+            PlayerCapsuleButton(title: selecting ? "完成" : "选择", isOn: selecting) {
                 selecting.toggle()
                 if !selecting { picked.removeAll() }
             }
-            .font(.subheadline).foregroundStyle(Theme.accent)
         }
         .padding(.horizontal, 20).padding(.top, 14)
     }
@@ -601,49 +603,50 @@ struct ShotsView: View {
     }
 
     private func cell(_ url: URL) -> some View {
-        ZStack(alignment: .topTrailing) {
-            Group {
+        // Color.clear + aspectRatio 建立正方形格子，overlay 填图再 clip。
+        // 直接把 aspectRatio 加在 Image 上，在 ScrollView 里高度无约束会撑成竖长条。
+        Color.clear
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
                 if let img = UIImage(contentsOfFile: url.path) {
                     Image(uiImage: img)
                         .resizable()
                         .scaledToFill()
                 } else {
-                    Color(uiColor: .secondarySystemBackground)
+                    Theme.overlay(0.06)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .aspectRatio(1, contentMode: .fill)
             .clipped()
-
-            if selecting {
-                Image(systemName: picked.contains(url) ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 20))
-                    .foregroundStyle(picked.contains(url) ? Theme.accent : .white)
-                    .shadow(radius: 2)
-                    .padding(6)
-            }
-        }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if selecting {
-                if picked.contains(url) { picked.remove(url) } else { picked.insert(url) }
-            } else {
-                preview = PreviewItem(url: url)
-            }
-        }
-        .contextMenu {
-            Button {
-                if let img = UIImage(contentsOfFile: url.path) {
-                    CaptureStore.shared.saveImageToAlbum(img) { ok in
-                        flash(ok ? "已存入相册" : "存相册失败")
-                    }
+            .overlay(alignment: .topTrailing) {
+                if selecting {
+                    Image(systemName: picked.contains(url) ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 20))
+                        .foregroundStyle(picked.contains(url) ? Theme.accent : .white)
+                        .shadow(radius: 2)
+                        .padding(6)
                 }
-            } label: { Label("存入相册", systemImage: "square.and.arrow.down") }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if selecting {
+                    if picked.contains(url) { picked.remove(url) } else { picked.insert(url) }
+                } else {
+                    preview = PreviewItem(url: url)
+                }
+            }
+            .contextMenu {
+                Button {
+                    if let img = UIImage(contentsOfFile: url.path) {
+                        CaptureStore.shared.saveImageToAlbum(img) { ok in
+                            flash(ok ? "已存入相册" : "存相册失败")
+                        }
+                    }
+                } label: { Label("存入相册", systemImage: "square.and.arrow.down") }
 
-            Button(role: .destructive) {
-                store.delete(url)
-            } label: { Label("删除", systemImage: "trash") }
-        }
+                Button(role: .destructive) {
+                    store.delete(url)
+                } label: { Label("删除", systemImage: "trash") }
+            }
     }
 
     private var emptyBlock: some View {
@@ -687,6 +690,8 @@ struct ShotPreview: View {
     @State private var index: Int = 0
     @State private var scale: CGFloat = 1
     @State private var offset: CGSize = .zero
+    @State private var controlsVisible = true
+    @State private var hideTask: DispatchWorkItem?
 
     var body: some View {
         ZStack {
@@ -712,45 +717,62 @@ struct ShotPreview: View {
                                 }
                             }
                     )
+                    // 单击图片切换控件显隐（不影响缩放/滑动）
+                    .simultaneousGesture(TapGesture().onEnded { toggleControls() })
             }
 
-            VStack {
-                HStack {
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 36, height: 36)
-                            .liquidCircle()
-                    }
-                    Spacer()
-                    Text("\(index + 1) / \(all.count)")
-                        .font(.caption).foregroundStyle(.white.opacity(0.7))
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .liquidCapsule()
-                    Spacer()
-                    Button {
-                        if let img = UIImage(contentsOfFile: current.path) {
-                            CaptureStore.shared.saveImageToAlbum(img) { ok in
-                                onToast(ok ? "已存入相册" : "存相册失败")
+            if controlsVisible {
+                VStack {
+                    HStack {
+                        PlayerCircleButton(symbol: "xmark", label: "关闭") { dismiss() }
+                        Spacer()
+                        Text("\(index + 1) / \(all.count)")
+                            .font(.caption).foregroundStyle(.white.opacity(0.7))
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .liquidCapsule()
+                        Spacer()
+                        PlayerCircleButton(symbol: "square.and.arrow.down", label: "存入相册") {
+                            if let img = UIImage(contentsOfFile: current.path) {
+                                CaptureStore.shared.saveImageToAlbum(img) { ok in
+                                    onToast(ok ? "已存入相册" : "存相册失败")
+                                }
                             }
                         }
-                    } label: {
-                        Image(systemName: "square.and.arrow.down")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 36, height: 36)
-                            .liquidCircle()
                     }
+                    .padding(.horizontal, 16).padding(.top, 8)
+                    Spacer()
                 }
-                .padding(.horizontal, 16).padding(.top, 8)
-                Spacer()
+                .transition(.opacity)
             }
         }
         .statusBarHidden(true)
         .onAppear {
             index = all.firstIndex(of: url) ?? 0
+            scheduleHide()
         }
+        .onDisappear {
+            hideTask?.cancel()
+            hideTask = nil
+        }
+    }
+
+    /// 点图片：切换控件显隐；显示时重新计时
+    private func toggleControls() {
+        withAnimation(.easeInOut(duration: 0.2)) { controlsVisible.toggle() }
+        if controlsVisible { scheduleHide() } else {
+            hideTask?.cancel(); hideTask = nil
+        }
+    }
+
+    /// 4 秒无操作自动淡出
+    private func scheduleHide() {
+        hideTask?.cancel()
+        let task = DispatchWorkItem { [self] in
+            guard controlsVisible else { return }
+            withAnimation(.easeInOut(duration: 0.25)) { controlsVisible = false }
+        }
+        hideTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: task)
     }
 
     private var current: URL {
@@ -832,9 +854,14 @@ struct RecordsView: View {
                             }
                         },
                         onDelete: {
+                            let tag = selectedGroup?.tag
                             store.delete(Array(picked))
                             picked.removeAll()
                             selecting = false
+                            // 该文件夹已删空 → 退回文件夹首页（否则会留下空白方格）
+                            if let tag = tag, !store.records.contains(where: { store.tag(of: $0) == tag }) {
+                                selectedGroup = nil
+                            }
                             flash("已删除")
                         }
                     )
@@ -864,12 +891,10 @@ struct RecordsView: View {
             Text(store.totalText(.records))
                 .font(.caption).foregroundStyle(Theme.textTertiary)
             if !store.records.isEmpty {
-                Button(selecting ? "完成" : "选择") {
+                PlayerCapsuleButton(title: selecting ? "完成" : "选择", isOn: selecting) {
                     selecting.toggle()
                     if !selecting { picked.removeAll() }
                 }
-                .font(.subheadline)
-                .foregroundStyle(Theme.accent)
             }
         }
         .padding(.horizontal, 20)
@@ -879,7 +904,7 @@ struct RecordsView: View {
     /// 房间内页眉：返回 + 房间名 + 个数
     private func recordFolderHeader(name: String, count: Int) -> some View {
         HStack(spacing: 10) {
-            PlayerCircleButton(symbol: "chevron.left", label: "返回") {
+            PlayerCircleButton(symbol: "chevron.left", label: "返回", tint: Theme.textPrimary) {
                 playing = nil                 // 防止残留的播放页盖住返回后的主界面
                 selectedGroup = nil
                 picked.removeAll()
@@ -889,11 +914,10 @@ struct RecordsView: View {
                 Text("\(count) 个录像").font(.caption).foregroundStyle(Theme.textTertiary)
             }
             Spacer()
-            Button(selecting ? "完成" : "选择") {
+            PlayerCapsuleButton(title: selecting ? "完成" : "选择", isOn: selecting) {
                 selecting.toggle()
                 if !selecting { picked.removeAll() }
             }
-            .font(.subheadline).foregroundStyle(Theme.accent)
         }
         .padding(.horizontal, 20).padding(.top, 14)
     }

@@ -250,9 +250,9 @@ struct MediaView: View {
                     }
                 } label: {
                     Image(systemName: showHidden ? "eye.slash" : "ellipsis")
-                        .font(.system(size: 17, weight: .semibold))
+                        .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(Theme.accent)
-                        .frame(width: 38, height: 38)
+                        .frame(width: 44, height: 44)   // 与全站按钮统一的 44pt 触控区
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("更多")
@@ -276,9 +276,9 @@ struct MediaView: View {
     private func headerButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 17, weight: .semibold))
+                .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(Theme.accent)
-                .frame(width: 38, height: 38)
+                .frame(width: 44, height: 44)      // 与全站按钮统一的 44pt 触控区
                 .contentShape(Rectangle())
         }
         .accessibilityLabel(label)
@@ -563,9 +563,9 @@ struct AddStreamView: View {
                 HStack {
                     Button { dismiss() } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 17, weight: .semibold))
+                            .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(Theme.accent)
-                            .frame(width: 40, height: 40)
+                            .frame(width: 44, height: 44)
                             .liquidCircle()
                     }
                     .accessibilityLabel("关闭")
@@ -578,9 +578,9 @@ struct AddStreamView: View {
 
                     Button { save() } label: {
                         Image(systemName: "checkmark")
-                            .font(.system(size: 17, weight: .semibold))
+                            .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(canSave ? .white : Theme.textTertiary)
-                            .frame(width: 40, height: 40)
+                            .frame(width: 44, height: 44)
                             .background(canSave ? Theme.accent : Theme.overlay(0.08), in: Circle())
                     }
                     .disabled(!canSave)
