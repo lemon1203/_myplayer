@@ -414,7 +414,7 @@ struct MediaView: View {
         // 用 Color.clear + aspectRatio 建立格子尺寸，overlay 填内容再 clip——
         // 这是唯一不会把图片拉变形的写法：
         //   scaledToFill 只裁不拉伸，clipShape 负责裁掉溢出部分。
-        Color.white.opacity(0.06)
+        Theme.overlay(0.06)
             .aspectRatio(1, contentMode: .fit)
             .overlay {
                 CoverImage(item: item)
@@ -450,7 +450,7 @@ struct MediaView: View {
             .overlay(alignment: .topTrailing) {
                 if let online = item.isOnline {
                     Circle()
-                        .fill(online ? Theme.live : Color.white.opacity(0.25))
+                        .fill(online ? Theme.live : Theme.overlay(0.25))
                         .frame(width: 7, height: 7)
                         .padding(7)
                 }
@@ -458,7 +458,7 @@ struct MediaView: View {
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.07), lineWidth: 0.5)
+                    .strokeBorder(Theme.cardStroke, lineWidth: 0.5)
             )
             .contentShape(Rectangle())
     }
@@ -470,7 +470,7 @@ struct MediaView: View {
         return VStack(spacing: 16) {
             Image(systemName: allHidden ? "eye.slash" : "play.slash")
                 .font(.system(size: Theme.iconHero, weight: .ultraLight))
-                .foregroundStyle(Color.white.opacity(0.28))
+                .foregroundStyle(Theme.textTertiary)
 
             VStack(spacing: 7) {
                 Text(allHidden ? "全部条目已隐藏" : "媒体库空空如也")
@@ -492,7 +492,7 @@ struct MediaView: View {
                         .font(.subheadline.weight(.semibold))
                 }
                 .padding(.horizontal, 24).padding(.vertical, 13)
-                .background(Color.white.opacity(0.1), in: Capsule())
+                .background(Theme.overlay(0.1), in: Capsule())
                 .foregroundStyle(Theme.textPrimary)
             }
             .padding(.top, 6)
@@ -579,9 +579,9 @@ struct AddStreamView: View {
                     Button { save() } label: {
                         Image(systemName: "checkmark")
                             .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(canSave ? .white : Color.white.opacity(0.3))
+                            .foregroundStyle(canSave ? .white : Theme.textTertiary)
                             .frame(width: 40, height: 40)
-                            .background(canSave ? Theme.accent : Color.white.opacity(0.08), in: Circle())
+                            .background(canSave ? Theme.accent : Theme.overlay(0.08), in: Circle())
                     }
                     .disabled(!canSave)
                     .accessibilityLabel("保存")
@@ -616,7 +616,7 @@ struct AddStreamView: View {
 
                             ZStack(alignment: .topLeading) {
                                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .fill(Color.white.opacity(0.06))
+                                    .fill(Theme.overlay(0.06))
                                 if url.isEmpty {
                                     Text("请输入流媒体 URL…\n支持 http(s)、rtmp、rtsp、m3u8")
                                         .font(.system(.footnote, design: .monospaced))
@@ -639,7 +639,7 @@ struct AddStreamView: View {
                             }
                             .overlay(
                                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .strokeBorder(Color.white.opacity(0.07), lineWidth: 0.5)
+                                    .strokeBorder(Theme.cardStroke, lineWidth: 0.5)
                             )
                             .padding(.horizontal, 16)
                         }
@@ -678,18 +678,18 @@ struct AddStreamView: View {
 
     private var rowDivider: some View {
         Rectangle()
-            .fill(Color.white.opacity(0.06))
+            .fill(Theme.overlay(0.06))
             .frame(height: 0.5)
             .padding(.leading, 76)
     }
 
     private func fieldGroup<C: View>(@ViewBuilder content: () -> C) -> some View {
         VStack(spacing: 0) { content() }
-            .background(Color.white.opacity(0.06),
+            .background(Theme.overlay(0.06),
                         in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.07), lineWidth: 0.5)
+                    .strokeBorder(Theme.cardStroke, lineWidth: 0.5)
             )
             .padding(.horizontal, 16)
     }
@@ -758,7 +758,7 @@ struct CoverImage: View {
                 } else {
                     Image(systemName: "play.rectangle")
                         .font(.system(size: Theme.iconInline, weight: .light))
-                        .foregroundStyle(Color.white.opacity(0.22))
+                        .foregroundStyle(Theme.textTertiary)
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)

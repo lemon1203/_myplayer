@@ -335,23 +335,23 @@ struct LiveStreamView: View {
 
     private var bottomBar: some View {
         HStack(spacing: 0) {
-            iconButton("camera", label: "截图") {
+            PlayerIconButton(symbol: "camera", label: "截图") {
                 toast = ctl.player.captureSnapshot() ? "已存入截图册" : "截图失败"
             }
-            iconButton(recording ? "record.circle.fill" : "record.circle",
+            PlayerIconButton(symbol: recording ? "record.circle.fill" : "record.circle",
                        label: recording ? "停止录制" : "录制",
                        tint: recording ? Color(red: 1.0, green: 0.24, blue: 0.42) : .white) {
                 toggleRecord()
             }
-            iconButton(ctl.isPlaying ? "pause.fill" : "play.fill", label: ctl.isPlaying ? "暂停" : "播放") {
+            PlayerIconButton(symbol: ctl.isPlaying ? "pause.fill" : "play.fill", label: ctl.isPlaying ? "暂停" : "播放") {
                 ctl.togglePlay()
             }
-            iconButton("pip.enter", label: "画中画") {
+            PlayerIconButton(symbol: "pip.enter", label: "画中画") {
                 ctl.player.startPictureInPicture()
                 toast = ctl.player.pipSupported ? "已请求画中画" : "设备不支持画中画"
             }
-            iconButton("iphone.landscape", label: "全屏") {
-                toggleFullscreen()
+            PlayerIconButton(symbol: "iphone.landscape", label: "全屏") {
+                PlayerChrome.toggleFullscreen()
             }
         }
         .padding(.vertical, 8)
@@ -370,30 +370,12 @@ struct LiveStreamView: View {
     }
 
 
-    // MARK: ⋯ 菜单（照截图：播放倍速 / 画面填充 / 最大录像时间 / 调试信息）
+    // MARK: ⋯ 菜单（画面填充 / 最大录像时间 / 调试信息）
 
     @AppStorage("maxRecordSeconds") private var maxRecordSeconds: Int = 0
-    @State private var rateLabel: String = "1x"
 
     private var moreMenuPanel: some View {
         VStack(spacing: 0) {
-            if ctl.player.isLiveStream {
-                menuRow("播放倍速（直播不可用）", "gauge.with.needle", chevron: false)
-                    .opacity(0.4)
-                    .allowsHitTesting(false)
-            } else {
-                Menu {
-                    Button("1x") { rateLabel = "1x"; ctl.player.setRate(1) }
-                    Button("1.25x") { rateLabel = "1.25x"; ctl.player.setRate(1.25) }
-                    Button("1.5x") { rateLabel = "1.5x"; ctl.player.setRate(1.5) }
-                    Button("2x") { rateLabel = "2x"; ctl.player.setRate(2) }
-                } label: {
-                    menuRow("播放倍速（\(rateLabel)）", "gauge.with.needle", chevron: true)
-                }
-            }
-
-            Divider().opacity(0.15)
-
             Menu {
                 Button("适应") { setFill(0) }
                 Button("填充") { setFill(1) }
@@ -565,7 +547,7 @@ struct LiveStreamView: View {
 
     private var audioPlaceholder: some View {
         ZStack {
-            Color.white.opacity(0.06)
+            Theme.overlay(0.06)
             Image(systemName: "waveform.circle.fill")
                 .font(.system(size: 30, weight: .semibold))
                 .foregroundStyle(Color(red: 1.0, green: 0.24, blue: 0.42))
@@ -607,18 +589,6 @@ struct LiveStreamView: View {
                 .foregroundStyle(.white)
                 .frame(width: 44, height: 44)
                 .liquidCircle()
-        }
-        .accessibilityLabel(label)
-    }
-
-    private func iconButton(_ symbol: String, label: String, tint: Color = .white,
-                            action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 20, weight: .medium))
-                .foregroundStyle(tint)
-                .frame(maxWidth: .infinity)
-                .frame(height: 44)
         }
         .accessibilityLabel(label)
     }
@@ -720,37 +690,6 @@ struct LiveStreamView: View {
         }
     }
 
-    private func toggleFullscreen() {
-        guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }
-        let landscape = scene.interfaceOrientation.isLandscape
-        let target: UIInterfaceOrientationMask = landscape ? .portrait : .landscapeRight
-
-        // 手动全屏与自动旋转解耦：设置锁定方向到目标，并临时关闭自动旋转，
-        // 否则 AppDelegate 返回 .allButUpsideDown 时系统不保证切到指定方向。
-        AppDelegate.manualOrientation = target
-        AppDelegate.allowRotation = false
-
-        topViewController()?.setNeedsUpdateOfSupportedInterfaceOrientations()
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: target))
-    }
-
-    /// 找到当前界面最顶层的 UIViewController（SwiftUI 的 fullScreenCover 也是 VC present 出来的）
-    private func topViewController(from base: UIViewController? = nil) -> UIViewController? {
-        let vc: UIViewController?
-        if let base = base {
-            vc = base
-        } else {
-            vc = UIApplication.shared.connectedScenes
-                .compactMap { $0 as? UIWindowScene }
-                .flatMap { $0.windows }
-                .first(where: { $0.isKeyWindow })?.rootViewController
-        }
-        guard let v = vc else { return nil }
-        if let presented = v.presentedViewController { return topViewController(from: presented) }
-        if let nav = v as? UINavigationController { return topViewController(from: nav.visibleViewController) }
-        if let tab = v as? UITabBarController { return topViewController(from: tab.selectedViewController) }
-        return v
-    }
 }
 
 

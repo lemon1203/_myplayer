@@ -50,6 +50,19 @@ enum Theme {
     static var iconBg: Color { ThemeManager.shared.isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.05) }
     static var iconSymbol: Color { ThemeManager.shared.isDark ? Color.white.opacity(0.85) : Color.black.opacity(0.75) }
 
+    /// 分隔线：深色用淡白，浅色用淡黑。硬编码白色会在浅色主题下完全看不见。
+    static var divider: Color {
+        ThemeManager.shared.isDark ? Color.white.opacity(0.055) : Color.black.opacity(0.10)
+    }
+
+    /// 通用叠层：深色主题叠白、浅色主题叠黑。
+    /// 用于占位背景、按钮底色、卡片描边这类"在底色上再加一层"的场景。
+    static func overlay(_ opacity: Double) -> Color {
+        ThemeManager.shared.isDark
+            ? Color.white.opacity(opacity)
+            : Color.black.opacity(min(0.5, opacity * 1.6))
+    }
+
     // MARK: 尺寸
     static let cardRadius: CGFloat   = 18
     static let innerRadius: CGFloat  = 12
@@ -213,7 +226,7 @@ struct RowDivider: View {
     var inset: CGFloat = 62
     var body: some View {
         Rectangle()
-            .fill(Color.white.opacity(0.055))
+            .fill(Theme.divider)
             .frame(height: 0.5)
             .padding(.leading, inset)
             .accessibilityHidden(true)

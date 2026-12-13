@@ -222,7 +222,7 @@ struct SettingsView: View {
                     .foregroundStyle(tm.accent)
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.white.opacity(0.06),
+                    .background(Theme.overlay(0.06),
                                 in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                 Text("编码管线：JSON 字符串 → Base64 → URLEncode。\n支持单条对象 {...} 或数组 [{...},{...}]。")
@@ -303,7 +303,7 @@ struct SettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     Capsule()
-                        .fill(Color.white.opacity(0.2))
+                        .fill(Theme.overlay(0.2))
                         .frame(width: 36, height: 5)
                         .frame(maxWidth: .infinity)
                         .padding(.top, 10)

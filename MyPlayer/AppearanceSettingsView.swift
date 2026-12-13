@@ -106,7 +106,7 @@ struct AppearanceSettingsView: View {
                                 AngularGradient(colors: [.purple, .blue, .green, .yellow, .orange, .red, .purple],
                                                 center: .center),
                                 lineWidth: 3)
-                            Circle().strokeBorder(Color.white.opacity(0.06), lineWidth: 1)
+                            Circle().strokeBorder(Theme.overlay(0.06), lineWidth: 1)
                         }
                         .frame(width: 26, height: 26)
                     }
@@ -171,7 +171,7 @@ struct ColorPickerSheet: View {
                     .fill(color)
                     .frame(height: 90)
                     .overlay(RoundedRectangle(cornerRadius: 16)
-                        .strokeBorder(Color.white.opacity(0.15), lineWidth: 1))
+                        .strokeBorder(Theme.overlay(0.15), lineWidth: 1))
 
                 // 系统色盘：点色块展开，可拖动选色（默认样式，全平台可用）
                 ColorPicker("选择颜色", selection: $color, supportsOpacity: false)
