@@ -1086,11 +1086,18 @@ final class AACFeed {
     let data: Data
     let channels: UInt32
     var consumed = false
-    var pktDesc = AudioStreamPacketDescription()
+    let pktDesc: UnsafeMutablePointer<AudioStreamPacketDescription>
 
     init(data: Data, channels: UInt32) {
         self.data = data
         self.channels = channels
+        self.pktDesc = UnsafeMutablePointer<AudioStreamPacketDescription>.allocate(capacity: 1)
+        self.pktDesc.initialize(to: AudioStreamPacketDescription())
+    }
+
+    deinit {
+        pktDesc.deinitialize(count: 1)
+        pktDesc.deallocate()
     }
 }
 
@@ -1118,9 +1125,9 @@ func aacFeedProc(_ conv: AudioConverterRef,
     if let d = outDesc {
         // 输入是 raw AAC 帧（VBR），必须告诉 converter 每个 packet 的字节数，
         // 否则 FillComplexBuffer 认为输入包为 0 字节 → 产出 0 帧 → 无声（录屏也无）
-        feed.pktDesc.mStartOffset = 0
-        feed.pktDesc.mDataByteSize = UInt32(feed.data.count)
-        d.pointee = &feed.pktDesc
+        feed.pktDesc.pointee.mStartOffset = 0
+        feed.pktDesc.pointee.mDataByteSize = UInt32(feed.data.count)
+        d.pointee = feed.pktDesc
     }
     return noErr
 }
