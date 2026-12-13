@@ -105,7 +105,7 @@ final class LivePlayer: NSObject {
     private var droppedFrames = 0
     // 上一次的 avcC，用于参数去重（HaishinKit 的做法：参数没变不重建会话）
     private var lastAvcC: Data?
-    private var currentURL: String?
+    var currentURL: String?      // 矩阵用它判断某个链接是否已在播放
     private var coverPending = false
     private var presentedCount = 0
     /// 显示通道：vt = 我自己的 VideoToolbox 解码 → 上屏；
