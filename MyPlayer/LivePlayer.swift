@@ -185,11 +185,14 @@ final class LivePlayer: NSObject {
     func bindDisplayView(_ view: SBDisplayView) {
         guard view !== displayView else { return }
         displayView = view
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
             if let layer = view.layer as? AVSampleBufferDisplayLayer {
                 layer.videoGravity = .resizeAspect
                 layer.flush()
             }
+            // PiP 若已存在，重新绑定新的显示层，否则 PiP 继续喂旧 layer
+            if self.pipController != nil { _ = self.preparePictureInPicture() }
         }
     }
 

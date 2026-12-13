@@ -28,6 +28,8 @@ final class NativeRecorder {
     private let expectedPixelFormat: OSType = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
     private var targetSize: CGSize = .zero
     private var transferSession: VTPixelTransferSession?
+    private var sessionID: UInt64 = 0
+    private var isFinishing = false
     private let queue = DispatchQueue(label: "nativerecorder")
     private var sessionStarted = false
     private var baseTime: CMTime = .zero
@@ -44,7 +46,7 @@ final class NativeRecorder {
     func start(path: URL, size: CGSize, audioFormat: AVAudioFormat?,
                bitrate requestedBitrate: Int? = nil) -> Bool {
         let bitrate = requestedBitrate ?? 4_000_000
-        guard !isRecording else { return false }
+        guard !isRecording, !isFinishing else { return false }
         guard size.width >= 16, size.height >= 16 else {
             onError?("画面尺寸无效")
             return false
@@ -116,6 +118,8 @@ final class NativeRecorder {
             w.startSession(atSourceTime: .zero)
 
             queue.sync {
+                sessionID &+= 1
+                isFinishing = false
                 writer = w
                 videoInput = vi
                 audioInput = ai
@@ -157,7 +161,7 @@ final class NativeRecorder {
     func append(pixelBuffer: CVPixelBuffer) {
         guard isRecording else { return }
         queue.async { [weak self] in
-            guard let self = self, let adaptor = self.adaptor,
+            guard let self = self, self.isRecording, let adaptor = self.adaptor,
                   let input = self.videoInput, input.isReadyForMoreMediaData else { return }
 
             let now = CMTime(value: Int64(CACurrentMediaTime() * 1000), timescale: 1000)
@@ -177,7 +181,7 @@ final class NativeRecorder {
     func append(audio buffer: AVAudioPCMBuffer) {
         guard isRecording else { return }
         queue.async { [weak self] in
-            guard let self = self, let input = self.audioInput,
+            guard let self = self, self.isRecording, let input = self.audioInput,
                   input.isReadyForMoreMediaData else { return }
             guard let sb = Self.makeSampleBuffer(from: buffer, at: self.lastAudioTime) else { return }
             if input.append(sb) {
@@ -191,29 +195,34 @@ final class NativeRecorder {
     // MARK: 结束
 
     func stop() {
-        guard isRecording else { return }
-        isRecording = false
-        let url = outputURL
-        let frames = frameCount
-
         queue.async { [weak self] in
-            guard let self = self, let w = self.writer else { return }
+            guard let self = self, self.isRecording, let w = self.writer else { return }
+            self.isRecording = false
+            self.isFinishing = true
+            let sid = self.sessionID
+            let url = self.outputURL
+            let end = CMTimeMaximum(self.lastVideoTime, self.lastAudioTime)
+            let seconds = CMTimeGetSeconds(end)
+
             self.videoInput?.markAsFinished()
             self.audioInput?.markAsFinished()
-            w.endSession(atSourceTime: CMTimeMaximum(self.lastVideoTime, self.lastAudioTime))
-            w.finishWriting {
-                // AVAssetWriter 没有 currentTime；时长用录制中记录的最后一个时间戳
-                let end = CMTimeMaximum(self.lastVideoTime, self.lastAudioTime)
-                let seconds = CMTimeGetSeconds(end)
+            w.endSession(atSourceTime: end)
+            w.finishWriting { [weak self] in
+                guard let self = self else { return }
+                let ok = w.status == .completed
                 DispatchQueue.main.async {
-                    self.onFinish?(w.status == .completed ? url : nil, seconds)
+                    self.onFinish?(ok ? url : nil, seconds)
                 }
-                _ = frames
-                self.writer = nil
-                self.videoInput = nil
-                self.audioInput = nil
-                self.adaptor = nil
-                self.transferSession = nil
+                // 只有当前会话才清理状态；旧会话的延迟回调不碰新录制
+                self.queue.async {
+                    guard self.sessionID == sid else { return }
+                    self.writer = nil
+                    self.videoInput = nil
+                    self.audioInput = nil
+                    self.adaptor = nil
+                    self.transferSession = nil
+                    self.isFinishing = false
+                }
             }
         }
     }

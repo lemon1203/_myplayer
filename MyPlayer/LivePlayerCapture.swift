@@ -90,8 +90,18 @@ extension LivePlayer {
     @discardableResult
     func preparePictureInPicture() -> Bool {
         guard pipSupported else { return false }
-        if pipController != nil { return true }
         guard let layer = displayView.layer as? AVSampleBufferDisplayLayer else { return false }
+
+        // 切换显示目标（矩阵↔单播）后 displayView 会变，PiP 必须重新绑定当前 layer，
+        // 否则继续喂旧 layer、PiP 画面停住/黑屏
+        if let controller = pipController {
+            if controller.contentSource?.sampleBufferDisplayLayer === layer { return true }
+            let delegate = PiPDelegate(player: self)
+            controller.contentSource = AVPictureInPictureController.ContentSource(
+                sampleBufferDisplayLayer: layer, playbackDelegate: delegate)
+            pipDelegate = delegate
+            return true
+        }
 
         let delegate = PiPDelegate(player: self)
         let source = AVPictureInPictureController.ContentSource(
@@ -99,6 +109,8 @@ extension LivePlayer {
             playbackDelegate: delegate)
         let controller = AVPictureInPictureController(contentSource: source)
         controller.delegate = delegate
+        // 直播是线性内容：不显示可跳转的 skip 控件
+        controller.requiresLinearPlayback = true
 
         // 后台自动画中画：允许系统在 App 进入后台时自动接管
         let d = UserDefaults.standard
@@ -135,18 +147,32 @@ extension LivePlayer {
         c.playCommand.removeTarget(nil)
         c.pauseCommand.removeTarget(nil)
         c.togglePlayPauseCommand.removeTarget(nil)
+        // 锁屏/耳机按键要真正控制播放/暂停，不是调音量
         _ = c.playCommand.addTarget { [weak self] _ in
-            self?.setVolume(1)
+            guard let self = self, self.paused else { return .success }
+            self.togglePlay()
+            self.syncPlaybackRate()
             return .success
         }
         _ = c.pauseCommand.addTarget { [weak self] _ in
-            self?.setVolume(0)
+            guard let self = self, !self.paused else { return .success }
+            self.togglePlay()
+            self.syncPlaybackRate()
             return .success
         }
         _ = c.togglePlayPauseCommand.addTarget { [weak self] _ in
-            self?.setVolume(0)
+            guard let self = self else { return .success }
+            self.togglePlay()
+            self.syncPlaybackRate()
             return .success
         }
+    }
+
+    /// 同步锁屏播放速率显示
+    private func syncPlaybackRate() {
+        var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+        info[MPNowPlayingInfoPropertyPlaybackRate] = paused ? 0 : 1
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
     func disableNowPlaying() {
@@ -186,7 +212,9 @@ final class PiPDelegate: NSObject,
 
     func pictureInPictureController(_ controller: AVPictureInPictureController,
                                     setPlaying playing: Bool) {
-        // 直播没有"暂停"语义，这里只记录，画面继续走
+        // 用户在 PiP 窗口点了播放/暂停：同步到播放器状态
+        if let p = player, p.paused == playing { p.togglePlay() }
+        controller.invalidatePlaybackState()
     }
 
     func pictureInPictureControllerTimeRangeForPlayback(
@@ -197,7 +225,7 @@ final class PiPDelegate: NSObject,
 
     func pictureInPictureControllerIsPlaybackPaused(
         _ controller: AVPictureInPictureController) -> Bool {
-        false
+        player?.paused ?? false
     }
 
     func pictureInPictureController(_ controller: AVPictureInPictureController,
