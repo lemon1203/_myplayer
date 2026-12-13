@@ -55,21 +55,19 @@ final class LivePlayer: NSObject {
     private var lastVideoAt: Date?
     private var decodeErrors = 0
     private var audioDecodeFails = 0
-    private var audioDiagCount = 0
     private var lastPixelSize: CGSize = .zero
     private let videoQueue = DispatchQueue(label: "liveplayer.video")
     private let videoQueueKey = DispatchSpecificKey<Bool>()
 
-    // 音频
-    private var converter: AudioConverterRef?
+    // 音频（AVAudioConverter 模式，参考 HaishinKit 生产实现）
+    private var converter: AVAudioConverter?
+    private var aacInputFormat: AVAudioFormat?
     private var engine: AVAudioEngine?
     private var node: AVAudioPlayerNode?
     private var pcmFormat: AVAudioFormat?
     private var audioReady = false
     private var sampleRate: Double = 44100
     private var channels: UInt32 = 1
-    private var ascFreqIdx: Int = 3       // 48000
-    private var ascChConfig: Int = 2      // stereo
 
     // 录制 / 截图 / 画中画（扩展文件会用到，必须是存储属性）
     var recorder = NativeRecorder()
@@ -166,8 +164,8 @@ final class LivePlayer: NSObject {
         client?.onEvent = nil
         client?.stop()
         client = nil
-        if let c = converter { AudioConverterDispose(c) }
         converter = nil
+        aacInputFormat = nil
 
         let existing = session
         let work: () -> Void = {
@@ -886,61 +884,54 @@ final class LivePlayer: NSObject {
 
     private func configureAudio(_ asc: Data) {
         guard asc.count >= 2 else { return }
-        let freqTable: [Int] = [96000, 88200, 64000, 48000, 44100, 32000, 24000,
-                                22050, 16000, 12000, 11025, 8000, 7350]
-        // ASC: 5 位 objectType | 4 位 samplingFrequencyIndex | 4 位 channelConfig
-        let idx = Int(((asc[0] & 0x07) << 1) | ((asc[1] & 0x80) >> 7))
-        let rate = idx < freqTable.count ? freqTable[idx] : 44100
-        var ch = Int((asc[1] & 0x78) >> 3)
-        if ch <= 0 { ch = 1 }
-        sampleRate = Double(rate)
-        channels = UInt32(ch)
-        ascFreqIdx = idx < freqTable.count ? idx : 3
-        ascChConfig = ch
-        AppLog.shared.log("AAC诊断 ASC字节=\(asc.map { String(format: "%02x", $0) }.joined()) objType=\(Int(asc[0] >> 3)) freqIdx=\(idx) rate=\(rate) ch=\(ch)")
-
-        var inFmt = AudioStreamBasicDescription(
-            mSampleRate: Double(rate),
+        // ASC → AudioSpecificConfig，交给 CMAudioFormatDescription 的 magic cookie
+        var asbd = AudioStreamBasicDescription(
+            mSampleRate: 0,
             mFormatID: kAudioFormatMPEG4AAC,
             mFormatFlags: 0,
             mBytesPerPacket: 0,
             mFramesPerPacket: 1024,
             mBytesPerFrame: 0,
-            mChannelsPerFrame: UInt32(ch),
+            mChannelsPerFrame: 1,
             mBitsPerChannel: 0,
             mReserved: 0)
-
-        var outFmt = AudioStreamBasicDescription(
-            mSampleRate: Double(rate),
-            mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
-            mBytesPerPacket: 4 * UInt32(ch),
-            mFramesPerPacket: 1,
-            mBytesPerFrame: 4 * UInt32(ch),
-            mChannelsPerFrame: UInt32(ch),
-            mBitsPerChannel: 32,
-            mReserved: 0)
-
-        var conv: AudioConverterRef?
-        let newSt = AudioConverterNew(&inFmt, &outFmt, &conv)
-        AppLog.shared.log("AAC诊断 converter创建 st=\(newSt)")
-        guard newSt == noErr, let c = conv else {
+        var cookie = asc
+        var desc: CMAudioFormatDescription?
+        let st = cookie.withUnsafeMutableBytes { raw -> OSStatus in
+            CMAudioFormatDescriptionCreate(
+                allocator: kCFAllocatorDefault,
+                asbd: &asbd,
+                layoutSize: 0, layout: nil,
+                magicCookieSize: UInt32(asc.count),
+                magicCookie: raw.baseAddress,
+                extensions: nil,
+                formatDescriptionOut: &desc)
+        }
+        guard st == noErr, let d = desc else {
+            AppLog.shared.log("AAC输入格式创建失败 st=\(st)")
+            setState(.failed, "音频格式创建失败")
+            return
+        }
+        let inputFmt = AVAudioFormat(cmAudioFormatDescription: d)
+        guard let inFmt = inputFmt else {
+            setState(.failed, "AAC输入格式无效")
+            return
+        }
+        aacInputFormat = inFmt
+        sampleRate = inFmt.sampleRate
+        channels = inFmt.channelCount
+        // 输出格式：PCM float，采样率/声道跟随输入
+        guard let outFmt = AVAudioFormat(commonFormat: .pcmFormatFloat32,
+                                         sampleRate: inFmt.sampleRate,
+                                         channels: inFmt.channelCount,
+                                         interleaved: false) else { return }
+        pcmFormat = outFmt
+        guard let conv = AVAudioConverter(from: inFmt, to: outFmt) else {
             setState(.failed, "音频转换器创建失败")
             return
         }
-        var cookie = asc
-        let csize = UInt32(asc.count)
-        var cookieSt: OSStatus = -1
-        cookie.withUnsafeMutableBytes { raw in
-            if let base = raw.baseAddress {
-                cookieSt = AudioConverterSetProperty(c, kAudioConverterDecompressionMagicCookie, csize, base)
-            }
-        }
-        AppLog.shared.log("AAC诊断 magicCookie设置 st=\(cookieSt) 大小=\(csize)")
-
-        converter = c
-        pcmFormat = AVAudioFormat(standardFormatWithSampleRate: Double(rate),
-                                  channels: AVAudioChannelCount(ch))
+        converter = conv
+        AppLog.shared.log("AVAudioConverter 建好 采样率=\(inFmt.sampleRate) ch=\(inFmt.channelCount)")
         startEngine()
     }
 
@@ -950,7 +941,6 @@ final class LivePlayer: NSObject {
         let p = AVAudioPlayerNode()
         e.attach(p)
         e.connect(p, to: e.mainMixerNode, format: fmt)
-        AppLog.shared.log("AAC诊断 引擎连接 format=\(fmt) 声道=\(fmt.channelCount) 交错=\(fmt.isInterleaved)")
         do {
             try e.start()
             p.play()
@@ -989,90 +979,40 @@ final class LivePlayer: NSObject {
         }
     }
 
-    /// 给 raw AAC 帧加 7 字节 ADTS 头（无 CRC），让 AudioConverter 按 ADTS 自描述解码。
-    /// 已是 ADTS（0xFF 0xFx）则原样返回。
-    private func addADTS(_ d: Data) -> Data {
-        if d.count >= 2, d[0] == 0xFF, (d[1] & 0xF0) == 0xF0 { return d }
-        let frameLen = d.count + 7
-        guard frameLen < 8192 else { return d }
-        let profile = 1                    // AAC LC = objectType 2 → profile 1
-        let freqIdx = ascFreqIdx
-        let chCfg = ascChConfig
-        let b2 = (profile << 6) | (freqIdx << 2) | ((chCfg >> 2) & 0x01)
-        let b3Low = (frameLen >> 11) & 0x03
-        let b3 = ((chCfg & 0x03) << 6) | b3Low
-        let b4 = (frameLen >> 3) & 0xFF
-        let b5 = ((frameLen & 0x07) << 5) | 0x1F
-        var hdr = [UInt8](repeating: 0, count: 7)
-        hdr[0] = 0xFF
-        hdr[1] = 0xF1                      // MPEG4, layer 0, protection absent
-        hdr[2] = UInt8(b2)
-        hdr[3] = UInt8(b3)
-        hdr[4] = UInt8(b4)
-        hdr[5] = UInt8(b5)
-        hdr[6] = 0xFC
-        var out = Data(hdr)
-        out.append(d)
-        return out
-    }
-
     private func decodeAAC(_ input: Data) {
-        let payload = input
-        guard let c = converter, let p = node, let fmt = pcmFormat else { return }
-        guard !paused else { return }
-
-        let maxFrames = 2048
-        let ch = Int(channels)
-        var pcm = [Float](repeating: 0, count: maxFrames * ch)
-        // 关键：AAC-LC 一帧 = 1024 帧 PCM。输出容量必须恰好 1024：
-        //   给 2048 时首帧解出 1024 后 converter 会二次回调要数据，
-        //   而回调 consumed 后返回 EOF → converter 进入结束态 → 之后永远 0 帧（无声）。
-        //   给 1024 时一次填满、不二次回调、不触发 EOF，converter 保持活跃。
-        var packets: UInt32 = 1024
-
-        let feed = AACFeed(data: payload, channels: channels)
-        let opaque = Unmanaged.passUnretained(feed).toOpaque()
-
-        var producedFrames = 0
-        let st: OSStatus = withExtendedLifetime(feed) {
-            pcm.withUnsafeMutableBytes { pcmRaw -> OSStatus in
-                var abl = AudioBufferList(
-                    mNumberBuffers: 1,
-                    mBuffers: AudioBuffer(mNumberChannels: channels,
-                                          mDataByteSize: UInt32(pcmRaw.count),
-                                          mData: pcmRaw.baseAddress))
-                let s = AudioConverterFillComplexBuffer(c, aacFeedProc, opaque, &packets, &abl, nil)
-                producedFrames = Int(packets)   // API 回填：实际产出的 packet(=帧)数
-                self.diagAAC("Fill 后 st=\(s) packets=\(packets) byteSize=\(abl.mBuffers.mDataByteSize) ch=\(ch)")
-                return s
+        guard let conv = converter, let p = node, let outFmt = pcmFormat,
+              let inFmt = aacInputFormat, !paused else { return }
+        // 一帧 AAC = 1024 帧 PCM
+        guard let outBuf = AVAudioPCMBuffer(pcmFormat: outFmt, frameCapacity: 1024) else { return }
+        guard let compressed = AVAudioCompressedBuffer(format: inFmt, packetCapacity: 1, maximumPacketSize: UInt32(input.count)) else { return }
+        compressed.packetCount = 1
+        compressed.byteLength = UInt32(input.count)
+        if let pd = compressed.packetDescriptions {
+            pd.pointee.mStartOffset = 0
+            pd.pointee.mVariableFramesInPacket = 0
+            pd.pointee.mDataByteSize = UInt32(input.count)
+        }
+        input.withUnsafeBytes { raw in
+            if let base = raw.baseAddress {
+                compressed.data.copyMemory(from: base, byteCount: input.count)
             }
         }
-        if st != noErr || producedFrames <= 0 {
+        var err: NSError?
+        var status: AVAudioConverterOutputStatus = .endOfStream
+        status = conv.convert(to: outBuf, error: &err) { _, inStatus in
+            inStatus.pointee = .haveData
+            return compressed
+        }
+        if status == .haveData, outBuf.frameLength > 0 {
+            audioDecodeFails = 0
+            p.scheduleBuffer(outBuf, completionHandler: nil)
+            if recorder.isRecording { recorder.append(audio: outBuf) }
+        } else {
             audioDecodeFails += 1
             if audioDecodeFails <= 3 {
-                AppLog.shared.log("AAC解码失败 st=\(st) 帧=\(producedFrames) 输入=\(payload.count)字节 采样率=\(sampleRate) ch=\(channels)")
+                AppLog.shared.log("AVAudioConverter解码 status=\(status.rawValue) err=\(err?.localizedDescription ?? "无") 输入=\(input.count)")
             }
-            return
         }
-        audioDecodeFails = 0
-        self.diagAAC("解码成功 帧=\(producedFrames)")
-
-        let frames = min(producedFrames, maxFrames)
-        guard let out = AVAudioPCMBuffer(pcmFormat: fmt,
-                                         frameCapacity: AVAudioFrameCount(maxFrames)) else { return }
-        out.frameLength = AVAudioFrameCount(frames)
-        guard let dst = out.floatChannelData else { return }
-        // outFmt 与 pcmFormat 都是交错 [L,R,L,R...]：dst[0] 是整块交错数据，直接拷
-        let n = frames * ch
-        for i in 0..<n { dst[0][i] = pcm[i] }
-        p.scheduleBuffer(out, completionHandler: nil)
-        if recorder.isRecording { recorder.append(audio: out) }
-    }
-
-    /// AAC 诊断日志（限流：前 12 条）
-    private func diagAAC(_ s: String) {
-        audioDiagCount += 1
-        if audioDiagCount <= 12 { AppLog.shared.log("AAC诊断#\(audioDiagCount) \(s)") }
     }
 
     private func teardownAudio() {
@@ -1081,8 +1021,8 @@ final class LivePlayer: NSObject {
         node = nil
         engine = nil
         audioReady = false
-        if let c = converter { AudioConverterDispose(c) }
         converter = nil
+        aacInputFormat = nil
     }
 
     // MARK: 录制回调
@@ -1146,59 +1086,3 @@ final class SBDisplayView: UIView {
 }
 
 /// AAC 单包输入上下文（C 回调不能捕获上下文）
-final class AACFeed {
-    let data: Data
-    let channels: UInt32
-    var consumed = false
-    let pktDesc: UnsafeMutablePointer<AudioStreamPacketDescription>
-    let bytes: UnsafeMutablePointer<UInt8>
-
-    init(data: Data, channels: UInt32) {
-        self.data = data
-        self.channels = channels
-        self.bytes = UnsafeMutablePointer<UInt8>.allocate(capacity: max(1, data.count))
-        data.copyBytes(to: self.bytes, count: data.count)
-        self.pktDesc = UnsafeMutablePointer<AudioStreamPacketDescription>.allocate(capacity: 1)
-        self.pktDesc.initialize(to: AudioStreamPacketDescription())
-    }
-
-    deinit {
-        pktDesc.deinitialize(count: 1)
-        pktDesc.deallocate()
-        bytes.deallocate()
-    }
-}
-
-/// AudioConverter 的输入回调（必须是顶层无捕获函数）
-func aacFeedProc(_ conv: AudioConverterRef,
-                 _ ioNumberPackets: UnsafeMutablePointer<UInt32>,
-                 _ outList: UnsafeMutablePointer<AudioBufferList>,
-                 _ outDesc: UnsafeMutablePointer<UnsafeMutablePointer<AudioStreamPacketDescription>?>?,
-                 _ userData: UnsafeMutableRawPointer?) -> OSStatus {
-    guard let userData = userData else {
-        AppLog.shared.log("AAC诊断 回调userData=nil")
-        ioNumberPackets.pointee = 0
-        return noErr
-    }
-    let feed = Unmanaged<AACFeed>.fromOpaque(userData).takeUnretainedValue()
-    if feed.consumed {
-        AppLog.shared.log("AAC诊断 回调EOF(consumed)")
-        ioNumberPackets.pointee = 0
-        return noErr
-    }
-    feed.consumed = true
-    AppLog.shared.log("AAC诊断 回调供给 \(feed.data.count)字节 ch=\(feed.channels) outDesc=\(outDesc != nil)")
-    ioNumberPackets.pointee = 1
-    outList.pointee.mNumberBuffers = 1
-    outList.pointee.mBuffers.mNumberChannels = feed.channels
-    outList.pointee.mBuffers.mDataByteSize = UInt32(feed.data.count)
-    outList.pointee.mBuffers.mData = UnsafeMutableRawPointer(feed.bytes)
-    if let d = outDesc {
-        // 输入是 raw AAC 帧（VBR），必须告诉 converter 每个 packet 的字节数，
-        // 否则 FillComplexBuffer 认为输入包为 0 字节 → 产出 0 帧 → 无声（录屏也无）
-        feed.pktDesc.pointee.mStartOffset = 0
-        feed.pktDesc.pointee.mDataByteSize = UInt32(feed.data.count)
-        d.pointee = feed.pktDesc
-    }
-    return noErr
-}
