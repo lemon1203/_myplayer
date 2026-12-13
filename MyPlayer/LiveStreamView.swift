@@ -584,8 +584,10 @@ struct LiveStreamView: View {
     private func performSwitch(to it: StreamItem) {
         current = it
         store.markPlayed(it)
-        if it.url.lowercased().hasPrefix("rtmp") {
-            ctl.player.switchTo(it.url)
+        let low = it.url.lowercased()
+        let isFLV = (low.hasPrefix("http://") || low.hasPrefix("https://")) && low.hasSuffix(".flv")
+        if low.hasPrefix("rtmp") || isFLV {
+            ctl.player.switchTo(it.url)     // switchTo 内部 start() 会按 rtmp/flv 自动选内核
         } else {
             ctl.stop()
             ctl.start(it.url)

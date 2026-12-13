@@ -40,6 +40,7 @@ final class LivePlayer: NSObject {
     // MARK: 内部状态
 
     private var client: RTMPClient?
+    private var flvClient: FLVClient?
     private var running = false
     private var bytesReceived = 0
     private var bytesAtLastTick = 0
@@ -162,6 +163,9 @@ final class LivePlayer: NSObject {
         watchdog?.cancel()
         watchdog = nil
         client?.onEvent = nil
+        flvClient?.onEvent = nil
+        flvClient?.stop()
+        flvClient = nil
         client?.stop()
         client = nil
         converter = nil
@@ -265,11 +269,22 @@ final class LivePlayer: NSObject {
         LivePlayer.activePlayCount[url.absoluteString, default: 0] += 1
         LivePlayer.registryLock.unlock()
 
-        let c = RTMPClient(url: url)
-        c.appIncludesQuery = triedQueryApp
-        c.onEvent = { [weak self] e in self?.handle(e) }
-        client = c
-        c.start()
+        let low = url.absoluteString.lowercased()
+        let isFLV = (low.hasPrefix("http://") || low.hasPrefix("https://"))
+            && URLComponents(url: url, resolvingAgainstBaseURL: false)?.path.lowercased().hasSuffix(".flv") == true
+        if isFLV {
+            // HTTP-FLV：流式拉流 + FLV tag 解封装，复用同一套 ingest/解码链
+            let f = FLVClient(url: url)
+            f.onEvent = { [weak self] e in self?.handle(e) }
+            flvClient = f
+            f.start()
+        } else {
+            let c = RTMPClient(url: url)
+            c.appIncludesQuery = triedQueryApp
+            c.onEvent = { [weak self] e in self?.handle(e) }
+            client = c
+            c.start()
+        }
     }
 
     /// 播放中直接切换播放源（不重建页面）
@@ -277,6 +292,9 @@ final class LivePlayer: NSObject {
         triedQueryApp = false
         guard let u = URL(string: urlString) else { return }
         client?.onEvent = nil      // 断开回调，避免旧连接报 closed 影响新连接
+        flvClient?.onEvent = nil
+        flvClient?.stop()
+        flvClient = nil
         client?.stop()
         client = nil
         running = false
@@ -303,6 +321,9 @@ final class LivePlayer: NSObject {
         watchdog?.cancel()
         watchdog = nil
         client?.onEvent = nil
+        flvClient?.onEvent = nil
+        flvClient?.stop()
+        flvClient = nil
         client?.stop()
         client = nil
         if recorder.isRecording { recorder.stop() }

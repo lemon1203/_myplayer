@@ -349,8 +349,10 @@ struct MediaView: View {
                     playingAV = nil
                     store.markPlayed(item)
                     let low = item.url.lowercased()
-                    // 直播流走原生 RTMP 内核
-                    let isRTMP = low.hasPrefix("rtmp")
+                    // 直播流走原生内核：rtmp 全程 + http(s) 的 .flv
+                    let isFLV = (low.hasPrefix("http://") || low.hasPrefix("https://"))
+                        && item.url.lowercased().hasSuffix(".flv")
+                    let isRTMP = low.hasPrefix("rtmp") || isFLV
                     StreamProbe.probe(item.url) { ok in
                         if !ok { flash("地址暂时连不上，仍尝试播放") }
                         if isRTMP {
