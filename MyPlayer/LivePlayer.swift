@@ -118,20 +118,25 @@ final class LivePlayer: NSObject {
 
     @objc private func appDidBecomeActive() {
         suspended = false
-        guard running else { return }
-        // 回到前台：显示层可能被系统 flush，重置一次让它重新接收帧
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            if let layer = self.displayView.layer as? AVSampleBufferDisplayLayer {
-                if layer.status == .failed { layer.flush() }
-            }
-            // 连接若已在后台断开，重新拉起
-            if self.state == .closed || self.state == .failed,
-               let u = URL(string: self.currentURL ?? "") {
-                AppLog.shared.log("后台返回：连接已断，自动重连")
-                self.start(url: u)
-            } else {
-                AppLog.shared.log("后台返回：flush 显示层恢复")
+        guard running, let u = URL(string: currentURL ?? "") else { return }
+        // 后台期间 socket 会被系统挂起：连接状态可能还是 .playing，但数据流已经死了
+        // 所以不能只看 state，要看"距最后一帧多久"——超过 1.5 秒就重连
+        let stale: Bool
+        if let last = lastVideoAt {
+            stale = Date().timeIntervalSince(last) > 1.5
+        } else {
+            stale = true
+        }
+        AppLog.shared.log("后台返回：距末帧 \(stale ? "超时" : "新鲜")，state=\(state.rawValue)")
+        if stale {
+            AppLog.shared.log("后台返回：数据流已停，重新拉流")
+            start(url: u)          // start() 内部会 stop() 干净断开旧连接再重连
+        } else {
+            // 数据流还活着，只是显示层可能被系统 flush，重置一次
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                if let layer = self.displayView.layer as? AVSampleBufferDisplayLayer,
+                   layer.status == .failed { layer.flush() }
             }
         }
     }

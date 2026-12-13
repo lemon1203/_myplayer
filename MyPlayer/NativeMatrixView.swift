@@ -12,6 +12,8 @@ import UIKit
 ///   · 整屏录制：定时把各格最新画面拼到一张画布上，再编码成一个 mp4
 final class NativeMatrixBoard: ObservableObject {
     @Published var players: [Int: LivePlayer] = [:]
+    /// 每格对应的条目（点进去要用它的名字/配置）
+    @Published var items: [Int: StreamItem] = [:]
     @Published var recordingCells: Set<Int> = []
     @Published var compositeRecording = false
     @Published var compositePath: String = ""
@@ -31,6 +33,7 @@ final class NativeMatrixBoard: ObservableObject {
         let p = LivePlayer()
         p.start(url: URL(string: item.url) ?? URL(string: "rtmp://invalid")!)
         players[index] = p
+        items[index] = item
         applyMutePolicy()
     }
 
@@ -41,6 +44,7 @@ final class NativeMatrixBoard: ObservableObject {
             recordingCells.remove(index)
         }
         players[index] = nil
+        items[index] = nil
         applyMutePolicy()
     }
 
@@ -51,6 +55,7 @@ final class NativeMatrixBoard: ObservableObject {
             recordingCells.remove(i)
         }
         players.removeAll()
+        items.removeAll()
         stopComposite()
     }
 
@@ -180,6 +185,7 @@ struct NativeMatrixView: View {
 
     @StateObject private var board: NativeMatrixBoard
     @State private var picking: SlotIndex?
+    @State private var expanded: SlotIndex?
     @State private var toast: String?
     @State private var confirmClose = false
 
@@ -209,6 +215,13 @@ struct NativeMatrixView: View {
         .statusBarHidden(true)
         .sheet(item: $picking) { idx in
             picker(index: idx.id)
+        }
+        .fullScreenCover(item: $expanded) { idx in
+            if let p = board.players[idx.id], let item = board.items[idx.id] {
+                // 复用单播放器的完整界面（所有菜单/手势/录制/截图/画中画都在），
+                // adopted 模式：返回矩阵时不停这条流
+                LiveStreamView(item: item, adopting: p)
+            }
         }
         .alert("关闭矩阵将断开所有播放，是否继续？", isPresented: $confirmClose) {
             Button("关闭并断开", role: .destructive) { dismiss() }
@@ -290,7 +303,7 @@ struct NativeMatrixView: View {
 
                 VStack {
                     HStack {
-                        if board.recordingCells.contains(index) {
+                        if p.isRecordingNow {
                             Circle().fill(Theme.accent).frame(width: 8, height: 8)
                         }
                         Spacer()
@@ -313,13 +326,20 @@ struct NativeMatrixView: View {
         }
         .frame(width: w, height: h)
         .contentShape(Rectangle())
-        .contextMenu {
+        .onTapGesture {
             if board.players[index] != nil {
+                expanded = SlotIndex(id: index)      // 点进去 = 单播全屏页
+            } else {
+                picking = SlotIndex(id: index)       // 空格 = 选择添加
+            }
+        }
+        .contextMenu {
+            if let p = board.players[index] {
                 Button {
                     board.toggleCellRecord(index)
-                    toast = board.recordingCells.contains(index) ? "该格录制中" : "该格录制已停止"
+                    toast = p.isRecordingNow ? "该格录制中" : "该格录制已停止"
                 } label: {
-                    Label(board.recordingCells.contains(index) ? "停止本格录制" : "录制本格",
+                    Label(p.isRecordingNow ? "停止本格录制" : "录制本格",
                           systemImage: "record.circle")
                 }
                 Button {

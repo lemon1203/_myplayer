@@ -136,6 +136,45 @@ final class CaptureStore: ObservableObject {
         return String(format: "%.0f KB", b / 1024)
     }
 
+    // MARK: 按房间(标签)分组
+
+    /// 从文件名取 tag：shot_<tag>_<ms>_<rnd>.jpg / rec_<tag>_<ms>_<rnd>.mp4
+    func tag(of url: URL) -> String {
+        let parts = url.deletingPathExtension().lastPathComponent.split(separator: "_")
+        if parts.count >= 4 { return String(parts[1]) }   // shot_<tag>_<ms>_<rnd>
+        return ""
+    }
+
+    /// 分组结果：tag + 该组文件 + 显示名
+    struct Group: Identifiable {
+        let tag: String
+        let urls: [URL]
+        let name: String
+        var id: String { tag }
+        var latest: Date {
+            urls.compactMap { try? $0.resourceValues(forKeys: [.creationDateKey]).creationDate }.max() ?? .distantPast
+        }
+    }
+
+    /// 按 tag 分组，并从列表按 url 反查房间/主播名
+    func groups(_ kind: Kind) -> [Group] {
+        let files = kind == .shots ? shots : records
+        var byTag: [String: [URL]] = [:]
+        for u in files { byTag[tag(of: u), default: []].append(u) }
+        let items = StreamStore.shared.items
+        return byTag.map { t, urls -> Group in
+            let name: String
+            if t.isEmpty {
+                name = "其他"
+            } else if let item = items.first(where: { $0.url.stableHash.prefix(8) == t }) {
+                name = item.displayName
+            } else {
+                name = t
+            }
+            return Group(tag: t, urls: urls, name: name)
+        }.sorted { $0.latest > $1.latest }
+    }
+
     func dateText(_ url: URL) -> String {
         let d = (try? url.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? Date()
         let f = DateFormatter()
@@ -324,6 +363,7 @@ struct ShotsView: View {
     @State private var selecting = false
     @State private var picked: Set<URL> = []
     @State private var confirmClear = false
+    @State private var selectedGroup: CaptureStore.Group?
 
     private let cols = Array(repeating: GridItem(.flexible(), spacing: 4), count: 3)
 
@@ -331,17 +371,28 @@ struct ShotsView: View {
         ZStack(alignment: .top) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    header
-
-                    if store.shots.isEmpty {
-                        emptyBlock
-                    } else {
+                    if let group = selectedGroup {
+                        // 房间内：该房间的截图网格
+                        folderHeader(name: group.name, count: group.urls.count)
                         LazyVGrid(columns: cols, spacing: 4) {
-                            ForEach(store.shots, id: \.self) { url in
+                            ForEach(group.urls, id: \.self) { url in
                                 cell(url)
                             }
                         }
                         .padding(.horizontal, 16)
+                    } else {
+                        header
+                        if store.shots.isEmpty {
+                            emptyBlock
+                        } else {
+                            // 首页：按房间分组的文件夹网格
+                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 2), spacing: 12) {
+                                ForEach(store.groups(.shots)) { g in
+                                    folderCell(g)
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                        }
                     }
                 }
                 .padding(.bottom, 110)
@@ -349,13 +400,13 @@ struct ShotsView: View {
             .scrollIndicators(.hidden)
             .onAppear { store.reload() }
 
-            if selecting {
+            if selecting, let group = selectedGroup {
                 VStack {
                     Spacer()
                     SelectionBar(
                         count: picked.count,
-                        total: store.shots.count,
-                        onAll: { picked = picked.count == store.shots.count ? [] : Set(store.shots) },
+                        total: group.urls.count,
+                        onAll: { picked = picked.count == group.urls.count ? [] : Set(group.urls) },
                         onDelete: {
                             store.delete(Array(picked))
                             picked.removeAll()
@@ -369,7 +420,7 @@ struct ShotsView: View {
             if let t = toast { toastView(t) }
         }
         .fullScreenCover(item: $preview) { p in
-            ShotPreview(url: p.url, all: store.shots, onToast: { flash($0) })
+            ShotPreview(url: p.url, all: selectedGroup?.urls ?? store.shots, onToast: { flash($0) })
         }
         .alert("清空全部截图？", isPresented: $confirmClear) {
             Button("清空", role: .destructive) {
@@ -399,6 +450,54 @@ struct ShotsView: View {
         }
         .padding(.horizontal, 20)
         .padding(.top, 14)
+    }
+
+    /// 房间内页眉：返回 + 房间名 + 张数
+    private func folderHeader(name: String, count: Int) -> some View {
+        HStack(spacing: 10) {
+            Button { selectedGroup = nil; picked.removeAll() } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(Theme.accent)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).font(.title3.weight(.bold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
+                Text("\(count) 张截图").font(.caption).foregroundStyle(Theme.textTertiary)
+            }
+            Spacer()
+            Button(selecting ? "完成" : "选择") {
+                selecting.toggle()
+                if !selecting { picked.removeAll() }
+            }
+            .font(.subheadline).foregroundStyle(Theme.accent)
+        }
+        .padding(.horizontal, 20).padding(.top, 14)
+    }
+
+    /// 房间文件夹格子：封面用该组第一张，角标显示张数
+    private func folderCell(_ g: CaptureStore.Group) -> some View {
+        ZStack(alignment: .bottomLeading) {
+            Group {
+                if let first = g.urls.first, let img = UIImage(contentsOfFile: first.path) {
+                    Image(uiImage: img).resizable().scaledToFill()
+                } else {
+                    Color.white.opacity(0.06)
+                }
+            }
+            .frame(height: 120)
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+
+            LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .top, endPoint: .bottom)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(g.name).font(.subheadline.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
+                Text("\(g.urls.count) 张").font(.caption2).foregroundStyle(.white.opacity(0.75))
+            }
+            .padding(10)
+        }
+        .onTapGesture { selectedGroup = g }
     }
 
     private func cell(_ url: URL) -> some View {
@@ -502,7 +601,6 @@ struct ShotPreview: View {
                 Image(uiImage: img)
                     .resizable()
                     .scaledToFit()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .scaleEffect(scale)
                     .offset(offset)
                     .gesture(
@@ -582,22 +680,32 @@ struct RecordsView: View {
     @State private var selecting = false
     @State private var picked: Set<URL> = []
     @State private var confirmClear = false
+    @State private var selectedGroup: CaptureStore.Group?
 
     var body: some View {
         ZStack(alignment: .top) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    header
-
-                    if store.records.isEmpty {
-                        emptyBlock
-                    } else {
+                    if let group = selectedGroup {
+                        recordFolderHeader(name: group.name, count: group.urls.count)
                         LazyVStack(spacing: 10) {
-                            ForEach(store.records, id: \.self) { url in
+                            ForEach(group.urls, id: \.self) { url in
                                 row(url)
                             }
                         }
                         .padding(.horizontal, 16)
+                    } else {
+                        header
+                        if store.records.isEmpty {
+                            emptyBlock
+                        } else {
+                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 2), spacing: 12) {
+                                ForEach(store.groups(.records)) { g in
+                                    recordFolderCell(g)
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                        }
                     }
                 }
                 .padding(.bottom, 110)
@@ -605,13 +713,13 @@ struct RecordsView: View {
             .scrollIndicators(.hidden)
             .onAppear { store.reload() }
 
-            if selecting {
+            if selecting, let group = selectedGroup {
                 VStack {
                     Spacer()
                     SelectionBar(
                         count: picked.count,
-                        total: store.records.count,
-                        onAll: { picked = picked.count == store.records.count ? [] : Set(store.records) },
+                        total: group.urls.count,
+                        onAll: { picked = picked.count == group.urls.count ? [] : Set(group.urls) },
                         onDelete: {
                             store.delete(Array(picked))
                             picked.removeAll()
@@ -655,6 +763,52 @@ struct RecordsView: View {
         }
         .padding(.horizontal, 20)
         .padding(.top, 14)
+    }
+
+    /// 房间内页眉：返回 + 房间名 + 个数
+    private func recordFolderHeader(name: String, count: Int) -> some View {
+        HStack(spacing: 10) {
+            Button { selectedGroup = nil; picked.removeAll() } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(Theme.accent)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).font(.title3.weight(.bold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
+                Text("\(count) 个录像").font(.caption).foregroundStyle(Theme.textTertiary)
+            }
+            Spacer()
+            Button(selecting ? "完成" : "选择") {
+                selecting.toggle()
+                if !selecting { picked.removeAll() }
+            }
+            .font(.subheadline).foregroundStyle(Theme.accent)
+        }
+        .padding(.horizontal, 20).padding(.top, 14)
+    }
+
+    /// 房间文件夹格子：视频图标 + 名字 + 个数
+    private func recordFolderCell(_ g: CaptureStore.Group) -> some View {
+        VStack(spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(Color.white.opacity(0.06))
+                Image(systemName: "video.fill")
+                    .font(.system(size: 34, weight: .light))
+                    .foregroundStyle(Theme.accent.opacity(0.8))
+            }
+            .frame(height: 100)
+            HStack {
+                Text(g.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
+                Spacer()
+                Text("\(g.urls.count)").font(.caption2).foregroundStyle(.white)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(Theme.accent, in: Capsule())
+            }
+        }
+        .padding(10)
+        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+        .onTapGesture { selectedGroup = g }
     }
 
     private func row(_ url: URL) -> some View {

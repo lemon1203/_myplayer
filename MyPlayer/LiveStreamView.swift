@@ -211,6 +211,10 @@ struct LiveStreamView: View {
             ctl.player.allowCoverCapture = auto && !hasCustom
 
             if !adopted { ctl.start(current.url) }
+            else {
+                ctl.isPlaying = !ctl.player.paused
+                recording = ctl.player.isRecordingNow      // 矩阵格子若已在录，按钮要显示红点
+            }
             ctl.player.enableNowPlaying(title: current.displayName)
             AppLog.shared.log("原生内核开播 \(current.url.stableHash)")
             controlsVisible = true
@@ -221,6 +225,11 @@ struct LiveStreamView: View {
             hideControlsTask = nil
             ctl.player.disableNowPlaying()
             if recording { ctl.player.stopRecording() }
+            // 从矩阵"领养"的播放器：返回矩阵时不能停，那格还要继续播
+            guard !adopted else {
+                AppLog.shared.log("矩阵格子返回：保留该格播放")
+                return
+            }
             let exitPiP = UserDefaults.standard.object(forKey: "exitAutoPiP") == nil
                 ? false : UserDefaults.standard.bool(forKey: "exitAutoPiP")
             if exitPiP { ctl.player.startPictureInPicture() }
@@ -319,7 +328,9 @@ struct LiveStreamView: View {
             iconButton("camera", label: "截图") {
                 toast = ctl.player.captureSnapshot() ? "已存入截图册" : "截图失败"
             }
-            iconButton("smallcircle.filled.circle", label: recording ? "停止录制" : "录制") {
+            iconButton(recording ? "record.circle.fill" : "smallcircle.filled.circle",
+                       label: recording ? "停止录制" : "录制",
+                       tint: recording ? Color(red: 1.0, green: 0.24, blue: 0.42) : .white) {
                 toggleRecord()
             }
             iconButton(ctl.isPlaying ? "pause" : "play.fill", label: ctl.isPlaying ? "暂停" : "播放") {
@@ -588,12 +599,12 @@ struct LiveStreamView: View {
         .accessibilityLabel(label)
     }
 
-    private func iconButton(_ symbol: String, label: String,
+    private func iconButton(_ symbol: String, label: String, tint: Color = .white,
                             action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 20, weight: .medium))
-                .foregroundStyle(.white)
+                .foregroundStyle(tint)
                 .frame(maxWidth: .infinity)
                 .frame(height: 44)
         }
@@ -700,7 +711,27 @@ struct LiveStreamView: View {
     private func toggleFullscreen() {
         guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }
         let landscape = scene.interfaceOrientation.isLandscape
+        // iOS 16+ 必须在当前显示的 VC 上先请求重新评估支持方向，否则 requestGeometryUpdate 会被忽略
+        topViewController()?.setNeedsUpdateOfSupportedInterfaceOrientations()
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: landscape ? .portrait : .landscapeRight))
+    }
+
+    /// 找到当前界面最顶层的 UIViewController（SwiftUI 的 fullScreenCover 也是 VC present 出来的）
+    private func topViewController(from base: UIViewController? = nil) -> UIViewController? {
+        let vc: UIViewController?
+        if let base = base {
+            vc = base
+        } else {
+            vc = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .flatMap { $0.windows }
+                .first(where: { $0.isKeyWindow })?.rootViewController
+        }
+        guard let v = vc else { return nil }
+        if let presented = v.presentedViewController { return topViewController(from: presented) }
+        if let nav = v as? UINavigationController { return topViewController(from: nav.visibleViewController) }
+        if let tab = v as? UITabBarController { return topViewController(from: tab.selectedViewController) }
+        return v
     }
 }
 
