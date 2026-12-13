@@ -884,15 +884,23 @@ final class LivePlayer: NSObject {
 
     private func configureAudio(_ asc: Data) {
         guard asc.count >= 2 else { return }
-        // ASC → AudioSpecificConfig，交给 CMAudioFormatDescription 的 magic cookie
+        // 从 ASC(AudioSpecificConfig) 解析真实采样率/声道，填进 ASBD。
+        // 写死 sampleRate=0/ch=1 会与 magic cookie 矛盾，导致 CMAudioFormatDescriptionCreate
+        // 返回 -12710（kCMInvalidMediaFormatDataErr）—— 无声且误触发 failed 状态。
+        let freqTable: [Int] = [96000, 88200, 64000, 48000, 44100, 32000, 24000,
+                                22050, 16000, 12000, 11025, 8000, 7350]
+        let idx = Int(((asc[0] & 0x07) << 1) | ((asc[1] & 0x80) >> 7))
+        let rate = idx < freqTable.count ? freqTable[idx] : 48000
+        var ch = Int((asc[1] & 0x78) >> 3)
+        if ch <= 0 { ch = 1 }
         var asbd = AudioStreamBasicDescription(
-            mSampleRate: 0,
+            mSampleRate: Double(rate),
             mFormatID: kAudioFormatMPEG4AAC,
             mFormatFlags: 0,
             mBytesPerPacket: 0,
             mFramesPerPacket: 1024,
             mBytesPerFrame: 0,
-            mChannelsPerFrame: 1,
+            mChannelsPerFrame: UInt32(ch),
             mBitsPerChannel: 0,
             mReserved: 0)
         var cookie = asc
@@ -908,8 +916,8 @@ final class LivePlayer: NSObject {
                 formatDescriptionOut: &desc)
         }
         guard st == noErr, let d = desc else {
-            AppLog.shared.log("AAC输入格式创建失败 st=\(st)")
-            setState(.failed, "音频格式创建失败")
+            // 音频失败不该中断视频播放，只记日志，不进 .failed
+            AppLog.shared.log("AAC输入格式创建失败 st=\(st)，跳过音频")
             return
         }
         let inFmt = AVAudioFormat(cmAudioFormatDescription: d)
@@ -923,7 +931,7 @@ final class LivePlayer: NSObject {
                                          interleaved: false) else { return }
         pcmFormat = outFmt
         guard let conv = AVAudioConverter(from: inFmt, to: outFmt) else {
-            setState(.failed, "音频转换器创建失败")
+            AppLog.shared.log("音频转换器创建失败，跳过音频")
             return
         }
         converter = conv
