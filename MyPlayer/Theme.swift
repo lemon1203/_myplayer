@@ -176,6 +176,28 @@ extension View {
         }
     }
 
+    /// 固定圆角的毛玻璃（大尺寸面板用：胶囊在高度大时两端圆角会过大）
+    @ViewBuilder
+    func liquidRoundedRect(_ radius: CGFloat) -> some View {
+        if #available(iOS 26.0, *) {
+            self.glassEffect(.regular, in: .rect(cornerRadius: radius))
+        } else {
+            self
+                .background(.ultraThinMaterial,
+                            in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.30), Color.white.opacity(0.05)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing),
+                            lineWidth: 0.8)
+                )
+                .shadow(color: .black.opacity(0.32), radius: 14, y: 5)
+        }
+    }
+
 }
 
 // MARK: - 卡片

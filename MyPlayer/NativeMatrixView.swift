@@ -424,8 +424,10 @@ struct NativeMatrixView: View {
             RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.06))
 
             if let p = board.players[index] {
-                LiveSurface(view: board.cellViews[index] ?? p.displayView)
+                LiveSurface(view: board.cellViews[index] ?? p.displayView,
+                            size: CGSize(width: w, height: h))
                     .frame(width: w, height: h)
+                    .clipped()
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
                 // 点击后出现的叠加控件（照 iPlayer：左上通道、右上关闭、底部 dock）
@@ -474,11 +476,12 @@ struct NativeMatrixView: View {
     /// 格子叠加控件：左上「通道 N」、右上关闭、底部 dock（全部毛玻璃，和单播页一致）
     private func overlayControls(index: Int, player p: LivePlayer) -> some View {
         VStack(spacing: 0) {
-            HStack(alignment: .top) {
+            HStack(alignment: .center) {
                 Text("通道 \(index + 1)")
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .frame(height: 34)
+                    .padding(.horizontal, 12)
                     .liquidCapsule()
 
                 Spacer()
@@ -499,7 +502,7 @@ struct NativeMatrixView: View {
             Spacer()
 
             // 底部 dock：音量 / 暂停 / 全屏（录制在单播页里，和 iPlayer 一致）
-            HStack(spacing: 0) {
+            HStack(spacing: 4) {
                 dockButton(board.mutedCells.contains(index) ? "speaker.slash.fill" : "speaker.wave.2.fill") {
                     board.toggleMute(index)
                 }
@@ -510,8 +513,9 @@ struct NativeMatrixView: View {
                     expanded = SlotIndex(id: index)
                 }
             }
-            .padding(.horizontal, 4).padding(.vertical, 2)
-            .liquidCapsule()
+            .padding(.horizontal, 6).padding(.vertical, 3)
+            .liquidRoundedRect(18)
+            .padding(.horizontal, 10)
             .padding(.bottom, 8)
         }
     }
@@ -519,9 +523,10 @@ struct NativeMatrixView: View {
     private func dockButton(_ symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(.white)
-                .frame(width: 44, height: 40)
+                .frame(maxWidth: .infinity)
+                .frame(height: 42)
         }
     }
 

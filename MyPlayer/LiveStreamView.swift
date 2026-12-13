@@ -323,6 +323,12 @@ struct LiveStreamView: View {
 
     }
 
+    /// 录制时长 mm:ss
+    private func recTimeText(_ s: Double) -> String {
+        let n = max(0, Int(s))
+        return String(format: "%02d:%02d", n / 60, n % 60)
+    }
+
     private var timeText: String {
         let s = Int(ctl.player.elapsedSeconds)
         if ctl.player.isLiveStream {
@@ -338,10 +344,31 @@ struct LiveStreamView: View {
             PlayerIconButton(symbol: "camera", label: "截图") {
                 toast = ctl.player.captureSnapshot() ? "已存入截图册" : "截图失败"
             }
-            PlayerIconButton(symbol: recording ? "record.circle.fill" : "record.circle",
-                       label: recording ? "停止录制" : "录制",
-                       tint: recording ? Color(red: 1.0, green: 0.24, blue: 0.42) : .white) {
-                toggleRecord()
+            if recording {
+                // 录制中：闪烁绿点 + 时长（照 iPlayer）
+                Button { toggleRecord() } label: {
+                    TimelineView(.periodic(from: .now, by: 0.5)) { ctx in
+                        let elapsed = recordStartedAt.map { max(0, ctx.date.timeIntervalSince($0)) } ?? 0
+                        let on = Int(ctx.date.timeIntervalSince1970 * 2) % 2 == 0
+                        VStack(spacing: 1) {
+                            // 缩小版的 record.circle（绿色），照 iPlayer
+                            Image(systemName: "record.circle")
+                                .font(.system(size: 20, weight: .medium))
+                                .foregroundStyle(Color.green)
+                                .opacity(on ? 1 : 0.35)
+                            Text(recTimeText(elapsed))
+                                .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(Color.green)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                    }
+                }
+                .accessibilityLabel("停止录制")
+            } else {
+                PlayerIconButton(symbol: "record.circle", label: "录制") {
+                    toggleRecord()
+                }
             }
             PlayerIconButton(symbol: ctl.isPlaying ? "pause.fill" : "play.fill", label: ctl.isPlaying ? "暂停" : "播放") {
                 ctl.togglePlay()
@@ -696,18 +723,25 @@ struct LiveStreamView: View {
 /// 承载显示层的 SwiftUI 包装（矩阵与播放页共用）
 struct LiveSurface: UIViewRepresentable {
     let view: UIView
+    /// 显式尺寸：SwiftUI 不会把 frame 传给 UIViewRepresentable 内部的 UIView，
+    /// 不强制设置的话视频会按自己的尺寸渲染，撑破格子的圆角。
+    var size: CGSize = .zero
 
     func makeUIView(context: Context) -> UIView {
-        // 同一个 displayView 会在矩阵格与单播页之间转移宿主。
-        // 必须让 UIView 跟随 SwiftUI 分配的 frame，否则转移后保留旧尺寸撑大格子。
         view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        view.frame = CGRect(x: 0, y: 0, width: 320, height: 320)
+        if size != .zero {
+            view.frame = CGRect(origin: .zero, size: size)
+        } else {
+            view.frame = CGRect(x: 0, y: 0, width: 320, height: 320)
+        }
         return view
     }
 
     func updateUIView(_ uiView: UIView, context: Context) {
-        // 视图尺寸变化时，确保它铺满宿主并恢复显示层
         uiView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        if size != .zero, uiView.frame.size != size {
+            uiView.frame = CGRect(origin: .zero, size: size)
+        }
         if let layer = uiView.layer as? AVSampleBufferDisplayLayer,
            layer.status == .failed {
             layer.flush()
