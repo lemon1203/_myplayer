@@ -897,6 +897,7 @@ final class LivePlayer: NSObject {
         channels = UInt32(ch)
         ascFreqIdx = idx < freqTable.count ? idx : 3
         ascChConfig = ch
+        AppLog.shared.log("AAC诊断 ASC字节=\(asc.map { String(format: "%02x", $0) }.joined()) objType=\(Int(asc[0] >> 3)) freqIdx=\(idx) rate=\(rate) ch=\(ch)")
 
         var inFmt = AudioStreamBasicDescription(
             mSampleRate: Double(rate),
@@ -921,17 +922,22 @@ final class LivePlayer: NSObject {
             mReserved: 0)
 
         var conv: AudioConverterRef?
-        guard AudioConverterNew(&inFmt, &outFmt, &conv) == noErr, let c = conv else {
+        let newSt = AudioConverterNew(&inFmt, &outFmt, &conv)
+        AppLog.shared.log("AAC诊断 converter创建 st=\(newSt)")
+        guard newSt == noErr, let c = conv else {
             setState(.failed, "音频转换器创建失败")
             return
         }
         var cookie = asc
         let csize = UInt32(asc.count)
+        var cookieSt: OSStatus = -1
         cookie.withUnsafeMutableBytes { raw in
             if let base = raw.baseAddress {
-                _ = AudioConverterSetProperty(c, kAudioConverterDecompressionMagicCookie, csize, base)
+                cookieSt = AudioConverterSetProperty(c, kAudioConverterDecompressionMagicCookie, csize, base)
             }
         }
+        AppLog.shared.log("AAC诊断 magicCookie设置 st=\(cookieSt) 大小=\(csize)")
+
         converter = c
         pcmFormat = AVAudioFormat(standardFormatWithSampleRate: Double(rate),
                                   channels: AVAudioChannelCount(ch))
@@ -944,6 +950,7 @@ final class LivePlayer: NSObject {
         let p = AVAudioPlayerNode()
         e.attach(p)
         e.connect(p, to: e.mainMixerNode, format: fmt)
+        AppLog.shared.log("AAC诊断 引擎连接 format=\(fmt) 声道=\(fmt.channelCount) 交错=\(fmt.isInterleaved)")
         do {
             try e.start()
             p.play()
@@ -1167,15 +1174,18 @@ func aacFeedProc(_ conv: AudioConverterRef,
                  _ outDesc: UnsafeMutablePointer<UnsafeMutablePointer<AudioStreamPacketDescription>?>?,
                  _ userData: UnsafeMutableRawPointer?) -> OSStatus {
     guard let userData = userData else {
+        AppLog.shared.log("AAC诊断 回调userData=nil")
         ioNumberPackets.pointee = 0
         return noErr
     }
     let feed = Unmanaged<AACFeed>.fromOpaque(userData).takeUnretainedValue()
     if feed.consumed {
+        AppLog.shared.log("AAC诊断 回调EOF(consumed)")
         ioNumberPackets.pointee = 0
         return noErr
     }
     feed.consumed = true
+    AppLog.shared.log("AAC诊断 回调供给 \(feed.data.count)字节 ch=\(feed.channels) outDesc=\(outDesc != nil)")
     ioNumberPackets.pointee = 1
     outList.pointee.mNumberBuffers = 1
     outList.pointee.mBuffers.mNumberChannels = feed.channels
