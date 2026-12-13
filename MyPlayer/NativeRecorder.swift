@@ -234,7 +234,7 @@ final class NativeRecorder {
             makeDataReadyCallback: nil,
             refcon: nil,
             formatDescription: buffer.format.formatDescription,
-            sampleCount: buffer.frameLength,
+            sampleCount: CMItemCount(buffer.frameLength),
             presentationTimeStamp: pts,
             packetDescriptions: nil,
             sampleBufferOut: &sb
