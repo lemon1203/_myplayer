@@ -268,13 +268,20 @@ struct NativeMatrixView: View {
             Theme.matrixBackground.ignoresSafeArea()
 
             VStack(spacing: 10) {
-                if showPerfWarning { perfWarningBanner }
                 header
                 grid
             }
             .padding(.horizontal, 12)
             .padding(.top, 8)
             .padding(.bottom, max(0, 20 - UIApplication.shared.bottomSafeInset))
+            .alert("性能预警", isPresented: $showPerfWarning) {
+                Button("我知道了") {}
+                Button("不再提示") {
+                    UserDefaults.standard.set(true, forKey: "matrixPerfWarned")
+                }
+            } message: {
+                Text("启用多路并发拉流将大幅拉升底层硬件 CPU/GPU 的负载。您可能会感知到设备发热量显著增加、电量加速消耗，网络带宽不足引起卡顿，这属于高并发解码下的正常物理现象。")
+            }
 
             if let t = toast { toastView(t) }
         }
@@ -326,37 +333,6 @@ struct NativeMatrixView: View {
                 board.stopRecordingForBackground()
             }
         }
-    }
-
-    /// 非打断式性能提示：保留 iPlayer 的告知信息，但不抢焦点。
-    private var perfWarningBanner: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.yellow)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("多路播放会增加发热与耗电")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Theme.textPrimary)
-                Text("并发拉流会提高 CPU/GPU 与带宽占用。")
-                    .font(.caption2)
-                    .foregroundStyle(Theme.textSecondary)
-                HStack(spacing: 14) {
-                    Button("知道了") { showPerfWarning = false }
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(Theme.accentAccessible)
-                    Button("不再提示") {
-                        UserDefaults.standard.set(true, forKey: "matrixPerfWarned")
-                        showPerfWarning = false
-                    }
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(Theme.textSecondary)
-                }
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(10)
-        .liquidRoundedRect(12)
     }
 
     private func requestClose() {

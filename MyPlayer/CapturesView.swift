@@ -467,9 +467,7 @@ struct CaptureFolderHeader: View {
 struct FolderUpArrowIcon: View {
     var body: some View {
         Image(systemName: "arrow.up.folder")
-            .font(.system(size: 22,
-                          weight: .medium,
-                          relativeTo: .body))
+            .font(.title3.weight(.medium))
             .accessibilityHidden(true)
     }
 }

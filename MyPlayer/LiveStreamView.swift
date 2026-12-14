@@ -882,12 +882,11 @@ struct LiveStreamView: View {
 /// 承载显示层的 SwiftUI 包装（矩阵与播放页共用）
 struct LiveSurface: UIViewRepresentable {
     let view: UIView
-    /// 显式尺寸：SwiftUI 不会把 frame 传给 UIViewRepresentable 内部的 UIView，
-    /// 不强制设置的话视频会按自己的尺寸渲染，撑破格子的圆角。
+    /// 矩阵格的显式尺寸；直播 / 全屏页传 .zero，表示跟随宿主 bounds。
     var size: CGSize = .zero
 
     func makeUIView(context: Context) -> UIView {
-        let host = UIView(frame: .zero)
+        let host = LiveSurfaceHostView(frame: .zero)
         host.backgroundColor = .clear
         host.clipsToBounds = true
         context.coordinator.install(view, in: host, size: size)
@@ -895,7 +894,8 @@ struct LiveSurface: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: UIView, context: Context) {
-        context.coordinator.install(view, in: uiView, size: size)
+        guard let host = uiView as? LiveSurfaceHostView else { return }
+        context.coordinator.install(view, in: host, size: size)
         if let layer = context.coordinator.current?.layer as? AVSampleBufferDisplayLayer,
            layer.status == .failed {
             layer.flush()
@@ -907,35 +907,45 @@ struct LiveSurface: UIViewRepresentable {
     final class Coordinator {
         private(set) weak var current: UIView?
 
-        func install(_ view: UIView, in host: UIView, size: CGSize) {
-            guard current !== view else {
-                layout(view, in: host, size: size)
-                return
+        func install(_ view: UIView, in host: LiveSurfaceHostView, size: CGSize) {
+            // 同一播放器在 2×2 → 3×3 时格子的 UIView 会被 SwiftUI 复用；
+            // 这里同时检查宿主是否更换，并直接按 cell 尺寸重排显示层，避免沿用旧尺寸。
+            if current !== view || view.superview !== host {
+                current = view
+                view.translatesAutoresizingMaskIntoConstraints = true
+                view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                host.contentView = view
             }
-
-            if let old = current {
-                host.removeConstraints(host.constraints.filter {
-                    $0.firstItem === old || $0.secondItem === old
-                })
-                old.removeFromSuperview()
-            }
-            current = view
-            view.translatesAutoresizingMaskIntoConstraints = false
-            host.addSubview(view)
-            NSLayoutConstraint.activate([
-                view.leadingAnchor.constraint(equalTo: host.leadingAnchor),
-                view.trailingAnchor.constraint(equalTo: host.trailingAnchor),
-                view.topAnchor.constraint(equalTo: host.topAnchor),
-                view.bottomAnchor.constraint(equalTo: host.bottomAnchor)
-            ])
+            host.contentSize = size
+            host.setNeedsLayout()
+            host.layoutIfNeeded()
         }
+    }
+}
 
-        private func layout(_ view: UIView, in host: UIView, size: CGSize) {
-            // 显示层用约束铺满宿主；这里只负责失败图层恢复。
-            if let layer = view.layer as? AVSampleBufferDisplayLayer,
-               layer.status == .failed {
-                layer.flush()
-            }
+/// 显示层宿主：显式按目标尺寸设置子 view frame。
+/// SwiftUI 在切换矩阵列数时会复用前两格的宿主，直接重排比依赖 autoresizing / Auto Layout 更稳。
+private final class LiveSurfaceHostView: UIView {
+    var contentView: UIView? {
+        didSet {
+            if let old = oldValue, old !== contentView { old.removeFromSuperview() }
+            if let contentView, contentView.superview !== self { addSubview(contentView) }
+            setNeedsLayout()
         }
+    }
+
+    var contentSize: CGSize = .zero {
+        didSet {
+            if oldValue != contentSize { setNeedsLayout() }
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let contentView else { return }
+        let target = contentSize.width > 0 && contentSize.height > 0 ? contentSize : bounds.size
+        guard target.width > 0, target.height > 0 else { return }
+        let rect = CGRect(origin: .zero, size: target)
+        if contentView.frame != rect { contentView.frame = rect }
     }
 }
