@@ -185,16 +185,16 @@ struct OnlineStatusSettingsView: View {
             Text("状态图例").font(.footnote.weight(.semibold)).foregroundStyle(Theme.textSecondary)
 
             VStack(spacing: 0) {
-                legendRow(color: Theme.live, title: "在线",
+                legendRow(state: .online, title: "在线",
                           detail: "流媒体握手或响应正常，可尝试播放")
                 RowDivider()
-                legendRow(color: Theme.textTertiary, title: "离线",
+                legendRow(state: .offline, title: "离线",
                           detail: "当前无法连通、超时或源站返回错误状态")
                 RowDivider()
-                legendRow(color: Color(hex: 0x3E9BFF), title: "检测中",
+                legendRow(state: .checking, title: "检测中",
                           detail: "正在执行轻量探测，完成后自动刷新状态")
                 RowDivider()
-                legendRow(color: .clear, title: "隐藏时",
+                legendRow(state: .hidden, title: "隐藏时",
                           detail: "脚本、本地文件、声网（artc://）及录像/截图页不展示标记（不检测）")
             }
             .padding(.horizontal, 14).padding(.vertical, 4)
@@ -204,12 +204,12 @@ struct OnlineStatusSettingsView: View {
         }
     }
 
-    private func legendRow(color: Color, title: String, detail: String) -> some View {
+    private func legendRow(state: OnlineStatusState, title: String, detail: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
-            if color == .clear {
+            if state == .hidden {
                 Text("无标记").font(.caption2).foregroundStyle(Theme.textTertiary).frame(width: 46)
             } else {
-                Circle().fill(color).frame(width: 8, height: 8)
+                OnlineStatusBadge(state: state, compact: true)
                     .frame(width: 46, alignment: .leading)
                     .padding(.top, 6)
             }

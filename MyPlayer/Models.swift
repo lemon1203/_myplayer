@@ -33,7 +33,8 @@ extension StreamItem {
 
         addedAt      = (try? c.decode(Date.self, forKey: .addedAt)) ?? Date()
         lastPlayedAt = (try? c.decodeIfPresent(Date.self, forKey: .lastPlayedAt)) ?? nil
-        isOnline     = (try? c.decodeIfPresent(Bool.self, forKey: .isOnline)) ?? nil
+        // 在线状态是运行时数据：冷启动一律从未知开始，避免旧存档先闪绿点。
+        isOnline     = nil
         isHidden     = (try? c.decodeIfPresent(Bool.self, forKey: .isHidden)) ?? false
     }
 }

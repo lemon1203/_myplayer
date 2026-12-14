@@ -7,7 +7,6 @@ struct SettingsView: View {
 
     @AppStorage("readClipboard")  private var readClipboard: Bool = false
     @AppStorage("coverRefresh")   private var coverRefresh: Int = 60
-    @AppStorage("onlineCheck")    private var onlineCheck: Int = 60
     @AppStorage("autoRotate")     private var autoRotate: Bool = true
     @AppStorage("recordBitrate")   private var recordBitrate: Int = 4_000_000
     @AppStorage("maxRecordSeconds") private var maxRecordSeconds: Int = 0

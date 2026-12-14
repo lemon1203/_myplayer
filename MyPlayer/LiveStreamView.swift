@@ -546,11 +546,12 @@ struct LiveStreamView: View {
                 .frame(height: 150)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
 
-                // 右上在线绿点
-                Circle()
-                    .fill(it.isOnline == false ? Color.gray : Color.green)
-                    .frame(width: 9, height: 9)
-                    .padding(8)
+                OnlineStatusBadge(
+                    state: OnlineStatusBadge.state(
+                        for: it,
+                        checking: store.probing.contains(it.url)
+                    )
+                )
 
                 VStack {
                     Spacer()

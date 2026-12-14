@@ -601,10 +601,12 @@ struct NativeMatrixView: View {
                 .frame(height: 150)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
 
-                Circle()
-                    .fill(item.isOnline == false ? Color.gray : Color.green)
-                    .frame(width: 9, height: 9)
-                    .padding(8)
+                OnlineStatusBadge(
+                    state: OnlineStatusBadge.state(
+                        for: item,
+                        checking: store.probing.contains(item.url)
+                    )
+                )
 
                 VStack {
                     Spacer()

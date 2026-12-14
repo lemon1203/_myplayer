@@ -76,6 +76,7 @@ final class StreamStore: ObservableObject {
         loadMessages()
         do {
             items = try dec.decode([StreamItem].self, from: data)
+            for i in items.indices { items[i].isOnline = nil }
         } catch {
             // 解不出来先备份原文件：否则下一次 save() 会直接把用户数据覆盖掉
             let bak = fileURL.appendingPathExtension("bak")

@@ -53,16 +53,14 @@ enum StreamProbe {
             completion(.unsupported)
         case .http:
             httpProbe(urlString, timeout: timeout) { ok in
-                if ok { completion(.online); return }
-                tcpProbe(urlString, timeout: timeout) { tcpOK in
-                    completion(tcpOK ? .online : .offline)
-                }
+                // 在线状态必须拿到真实字节；端口可达但流已过期一律判离线。
+                completion(ok ? .online : .offline)
             }
         case .tcp:
             let low = urlString.lowercased()
             if low.hasPrefix("rtmp") {
-                // RTMP 用真实连接探测：能连上并拿到 Play.Start 或音视频数据才算在线。
-                // 这样 token 过期/流关闭会判离线，不再只看 TCP 端口通不通。
+                // RTMP 用真实连接探测：只有收到音视频数据才算在线。
+                // token 过期/流关闭可能先回 Play.Start，不能据此点绿灯。
                 rtmpProbe(urlString, timeout: timeout, completion: completion)
             } else {
                 // rtsp 等仍用 TCP 连通性（无轻量 RTSP 探测栈）
@@ -73,9 +71,10 @@ enum StreamProbe {
         }
     }
 
-    /// 真实 RTMP 探测：连一次流，收到 onStatus(Play.Start) 或任意音视频数据即在线。
+    /// 真实 RTMP 探测：只有收到音视频数据才算在线。
+    /// Play.Start 只代表握手成功，过期 token 也可能先回 Start，不能再据此点绿灯。
     private static func rtmpProbe(_ urlString: String, timeout: TimeInterval,
-                                  completion: @escaping (Result) -> Void) {
+                                   completion: @escaping (Result) -> Void) {
         guard let u = URL(string: urlString) else { completion(.offline); return }
         let client = RTMPClient(url: u)
         var finished = false
@@ -93,9 +92,13 @@ enum StreamProbe {
             switch e {
             case .status(let s):
                 let low = s.lowercased()
-                if low.contains("play") || low.contains("start") { finish(.online) }
-            case .video, .audio:
-                finish(.online)
+                if low.contains("fail") || low.contains("error")
+                    || low.contains("reject") || low.contains("denied")
+                    || low.contains("invalid") || low.contains("expired") {
+                    finish(.offline)
+                }
+            case .video(let bytes, _), .audio(let bytes, _):
+                if !bytes.isEmpty { finish(.online) }
             case .failed:
                 finish(.offline)
             case .closed:
@@ -128,7 +131,7 @@ enum StreamProbe {
                 let code = http.statusCode
                 // 对齐 iPlayer 的 didReceiveData：必须真的收到字节才算在线，
                 // 只看状态码会把"服务在但流已过期/无内容"误判成在线
-                guard code < 500 else { completion(false); return }
+                guard (200..<300).contains(code) else { completion(false); return }
                 completion((data?.count ?? 0) > 0)
             } else {
                 completion(error == nil && (data?.count ?? 0) > 0)

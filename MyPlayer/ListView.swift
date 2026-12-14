@@ -35,7 +35,7 @@ struct MediaView: View {
     @State private var confirmDeleteMedia = false
     @State private var groupByPlatform = false
     @AppStorage("coverRefresh") private var coverRefresh: Int = 60
-    @AppStorage("onlineCheck") private var onlineCheck: Int = 60
+    @AppStorage("onlineStatusCheckInterval") private var onlineInterval: Int = 60
 
     /// 首页栅格：3 列正方形卡片（实测 118pt / 间距 5pt / 边距 15pt）
     private var columns: [GridItem] {
@@ -106,7 +106,7 @@ struct MediaView: View {
         }
         .onDisappear { store.stopTimers() }
         .onChange(of: coverRefresh) { _ in store.startTimers() }
-        .onChange(of: onlineCheck) { _ in store.startTimers() }
+        .onChange(of: onlineInterval) { _ in store.startTimers() }
         .alert("发现流地址", isPresented: Binding(
             get: { store.pendingURL != nil },
             set: { if !$0 { store.pendingURL = nil } }
@@ -407,35 +407,12 @@ struct MediaView: View {
 
     @ViewBuilder
     private func statusBadge(_ item: StreamItem) -> some View {
-        let low = item.url.lowercased()
-        let probeable = !low.hasPrefix("file://") && !low.contains("artc://")
-            && StreamProbe.kind(of: item.url) != .unsupported
-
-        if probeable {
-            let checking = store.probing.contains(item.url)
-            let style = UserDefaults.standard.object(forKey: "onlineStatusBadgeStyle") == nil
-                ? 0 : UserDefaults.standard.integer(forKey: "onlineStatusBadgeStyle")
-
-            if checking || item.isOnline != nil {
-                let color: Color = checking
-                    ? Color(hex: 0x3E9BFF)
-                    : (item.isOnline == true ? Theme.live : Theme.textTertiary)
-                let text = checking ? "检测中" : (item.isOnline == true ? "在线" : "离线")
-
-                if style == 0 {
-                    Circle().fill(color).frame(width: 8, height: 8)
-                        .padding(7)
-                        .shadow(color: .black.opacity(0.35), radius: 1.5)
-                } else {
-                    Text(text)
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(color)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(color.opacity(0.16), in: Capsule())
-                        .padding(6)
-                }
-            }
-        }
+        OnlineStatusBadge(
+            state: OnlineStatusBadge.state(
+                for: item,
+                checking: store.probing.contains(item.url)
+            )
+        )
     }
 
     // MARK: - 卡片
@@ -572,14 +549,6 @@ struct MediaView: View {
                     .padding(.bottom, 6)
                 }
                 .frame(maxWidth: .infinity)
-            }
-            .overlay(alignment: .topTrailing) {
-                if let online = item.isOnline {
-                    Circle()
-                        .fill(online ? Theme.live : Theme.overlay(0.25))
-                        .frame(width: 7, height: 7)
-                        .padding(7)
-                }
             }
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(
