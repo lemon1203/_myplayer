@@ -43,7 +43,7 @@ final class CoverFetcher {
         }
     }
 
-    func request(_ urlString: String) {
+    func request(_ urlString: String, force: Bool = false) {
         queue.async { [weak self] in
             guard let self = self else { return }
             // 正在播放的流跳过抓封面：同一 token 只推一路，抓封面会和播放抢流，
@@ -51,7 +51,7 @@ final class CoverFetcher {
             guard !LivePlayer.isPlaying(url: urlString) else { return }
             guard !self.busy else { return }
             let now = Date()
-            if let t = self.lastTry[urlString], now.timeIntervalSince(t) < 60 { return }
+            if !force, let t = self.lastTry[urlString], now.timeIntervalSince(t) < 60 { return }
             self.lastTry[urlString] = now
             self.busy = true
             self.run(urlString)

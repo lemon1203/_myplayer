@@ -102,11 +102,12 @@ struct MediaView: View {
             if let t = toast { toastView(t) }
         }
         .onAppear {
-            store.startTimers()
+            // 冷启动首次进入首页启动一次；从其它 tab 切回来只重绘列表。
+            store.startTimersIfNeeded()
+            store.coverTick += 1
         }
-        .onDisappear { store.stopTimers() }
-        .onChange(of: coverRefresh) { _ in store.startTimers() }
-        .onChange(of: onlineInterval) { _ in store.startTimers() }
+        .onChange(of: coverRefresh) { _ in store.restartTimersWithoutImmediateProbe() }
+        .onChange(of: onlineInterval) { _ in store.restartTimersWithoutImmediateProbe() }
         .alert("发现流地址", isPresented: Binding(
             get: { store.pendingURL != nil },
             set: { if !$0 { store.pendingURL = nil } }
@@ -523,8 +524,8 @@ struct MediaView: View {
                 CoverImage(item: item)
             }
             .overlay {
-                // 检测中：斜向光条从封面扫过，提示正在抓帧/检测在线（对齐 iPlayer）
-                if store.probing.contains(item.url) {
+                // 只有首次添加后的探测扫光条；冷启动 / 定时检测只更新状态点，不闪封面。
+                if store.firstAddProbing.contains(item.url) {
                     ShimmerBar()
                         .clipped()
                 }

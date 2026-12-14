@@ -13,6 +13,8 @@ final class StreamStore: ObservableObject {
     @Published var messages: [AppMessage] = []
     /// 正在探测的条目（界面显示"检测中"的蓝点）
     @Published var probing: Set<String> = []
+    /// 只有首次添加后的探测才扫光条；冷启动 / 周期检测不再闪封面。
+    @Published var firstAddProbing: Set<String> = []
 
     /// 未隐藏的项（列表与矩阵选择器共用）
     var visibleItems: [StreamItem] { items.filter { !$0.isHidden } }
@@ -132,6 +134,7 @@ final class StreamStore: ObservableObject {
         if low.hasPrefix("file://") || low.contains("artc://") { return }
         guard StreamProbe.kind(of: item.url) != .unsupported else { return }
         probing.insert(item.url)
+        firstAddProbing.insert(item.url)
         StreamProbe.onlineStatus(item.url) { [weak self] result in
             guard let self = self else { return }
             if case .online = result {
@@ -141,6 +144,7 @@ final class StreamStore: ObservableObject {
                 self.setOnline(item.url, false)
             }
             self.probing.remove(item.url)
+            self.firstAddProbing.remove(item.url)
         }
     }
 
@@ -190,18 +194,23 @@ final class StreamStore: ObservableObject {
 
     /// 在线且未自定义封面时，抓一次首帧（对应封面设置里的"自动更新封面"）
     private func requestCoverIfNeeded(_ item: StreamItem) {
+        requestCoverIfNeeded(item, force: false)
+    }
+
+    private func requestCoverIfNeeded(_ item: StreamItem, force: Bool) {
         let d = UserDefaults.standard
         let showCover = d.object(forKey: "showCover") == nil ? true : d.bool(forKey: "showCover")
-        let auto = d.object(forKey: "autoUpdateCover") == nil ? true : d.bool(forKey: "autoUpdateCover")
+        // 与封面设置页一致：缺省关闭，只有用户打开才抓。
+        let auto = d.object(forKey: "autoUpdateCover") == nil ? false : d.bool(forKey: "autoUpdateCover")
         guard showCover, auto else { return }
         guard item.coverImage?.isEmpty ?? true else { return }     // 有自定义封面就跳过
-        if FileManager.default.fileExists(atPath: CoverStore.fileURL(for: item.url).path) {
+        if !force, FileManager.default.fileExists(atPath: CoverStore.fileURL(for: item.url).path) {
             // 已有本地封面：超过磁盘 TTL 才重抓
             let attrs = try? FileManager.default.attributesOfItem(atPath: CoverStore.fileURL(for: item.url).path)
             let date = (attrs?[.modificationDate] as? Date) ?? .distantPast
             if Date().timeIntervalSince(date) < CoverStore.diskCacheTTL { return }
         }
-        CoverFetcher.shared.request(item.url)
+        CoverFetcher.shared.request(item.url, force: force)
     }
 
     func setOnline(_ url: String, _ online: Bool) {
@@ -248,9 +257,23 @@ final class StreamStore: ObservableObject {
 
     private var coverTimer: Timer?
     private var onlineTimer: Timer?
+    private var timersStarted = false
+
+    /// 冷启动只启动一次；从其它 tab 回到首页只刷新列表，不重新探测。
+    func startTimersIfNeeded() {
+        guard !timersStarted else { return }
+        timersStarted = true
+        startTimers(runInitialOnlineProbe: true)
+    }
+
+    /// 设置页改了间隔：重建定时器，但不额外触发一次在线探测。
+    func restartTimersWithoutImmediateProbe() {
+        guard timersStarted else { return }
+        startTimers(runInitialOnlineProbe: false)
+    }
 
     /// 按设置启动封面刷新与在线检测
-    func startTimers() {
+    private func startTimers(runInitialOnlineProbe: Bool) {
         stopTimers()
         let d = UserDefaults.standard
 
@@ -258,23 +281,41 @@ final class StreamStore: ObservableObject {
         if coverSec > 0 {
             coverTimer = Timer.scheduledTimer(withTimeInterval: Double(coverSec), repeats: true) { [weak self] _ in
                 guard let self else { return }
-                // 每轮最多刷新 4 条：每条要拉一路流抓帧，太多会发热耗电
-                for item in self.items.prefix(4) where !item.isHidden {
-                    // 封面改为播放时自动抓取（CoverStore），这里只触发界面刷新
-                coverTick += 1
-                }
+                self.refreshCoversOnTimer()
             }
         }
 
-                let rawInterval = d.object(forKey: "onlineStatusCheckInterval") == nil
+        let rawInterval = d.object(forKey: "onlineStatusCheckInterval") == nil
             ? 60 : d.integer(forKey: "onlineStatusCheckInterval")
         let onlineSec = max(15, min(3600, rawInterval))
         if onlineSec > 0 {
             onlineTimer = Timer.scheduledTimer(withTimeInterval: Double(onlineSec), repeats: true) { [weak self] _ in
                 self?.probeOnline()
             }
-            probeOnline()
+            if runInitialOnlineProbe { probeOnline() }
         }
+    }
+
+    /// 封面设置里的自动更新是真抓帧，不是只刷新界面。
+    /// 每轮最多 4 条，避免同时拉多路流导致发热耗电。
+    private func refreshCoversOnTimer() {
+        let d = UserDefaults.standard
+        let showCover = d.object(forKey: "showCover") == nil ? true : d.bool(forKey: "showCover")
+        let auto = d.object(forKey: "autoUpdateCover") == nil ? false : d.bool(forKey: "autoUpdateCover")
+        guard showCover, auto else { return }
+
+        let candidates = items.filter { item in
+            !item.isHidden
+                && item.isOnline == true
+                && (item.coverImage?.isEmpty ?? true)
+                && !LivePlayer.isPlaying(url: item.url)
+        }
+        guard !candidates.isEmpty else { return }
+
+        for item in candidates.prefix(4) {
+            requestCoverIfNeeded(item, force: true)
+        }
+        coverTick += 1
     }
 
     func stopTimers() {

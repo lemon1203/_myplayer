@@ -210,7 +210,7 @@ struct LiveStreamView: View {
             // 「自动更新封面」开启、且这条流没有自定义封面时，才允许抓首帧
             let d = UserDefaults.standard
             let auto = d.object(forKey: "autoUpdateCover") == nil
-                ? true : d.bool(forKey: "autoUpdateCover")
+                ? false : d.bool(forKey: "autoUpdateCover")
             let hasCustom = (current.coverImage?.isEmpty == false)
             ctl.player.allowCoverCapture = auto && !hasCustom
 
