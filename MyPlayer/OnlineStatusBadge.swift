@@ -29,11 +29,16 @@ struct OnlineStatusBadge: View {
                         radius: compact ? 0 : 1.5)
         } else {
             Text(text)
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(color)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(color.opacity(0.16), in: Capsule())
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(Color.white)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(capsuleFill, in: Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.6)
+                )
+                .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
                 .padding(compact ? 0 : 6)
         }
     }
@@ -43,6 +48,16 @@ struct OnlineStatusBadge: View {
         case .online: return Theme.live
         case .offline: return Theme.textTertiary
         case .checking: return Color(hex: 0x3E9BFF)
+        case .hidden: return .clear
+        }
+    }
+
+    /// 文字胶囊用实色底，避免在封面或浅色卡片上和文字糊在一起。
+    private var capsuleFill: Color {
+        switch state {
+        case .online: return Color(hex: 0x248A3D)
+        case .offline: return Color(hex: 0x5E5E63)
+        case .checking: return Color(hex: 0x0A63B8)
         case .hidden: return .clear
         }
     }

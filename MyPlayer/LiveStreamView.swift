@@ -358,14 +358,34 @@ struct LiveStreamView: View {
                                 .foregroundStyle(Color.green)
                                 .opacity(on ? 1 : 0.3)
                             Text(recTimeText(elapsed))
-                                .font(.system(size: 9, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(Color.green)
+                                .font(.system(size: 16, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(Color.white)
                         }
+                        .frame(width: 64, height: 48)
+                        .background(
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .fill(Color.white.opacity(0.09))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .strokeBorder(
+                                    LinearGradient(
+                                        colors: [
+                                            Color.white.opacity(0.30),
+                                            Color.white.opacity(0.06)
+                                        ],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    ),
+                                    lineWidth: 0.8
+                                )
+                        )
+                        .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 44)
                     }
                 }
                 .accessibilityLabel("停止录制")
+                .buttonStyle(.plain)
             } else {
                 PlayerIconButton(symbol: "record.circle", label: "录制") {
                     toggleRecord()

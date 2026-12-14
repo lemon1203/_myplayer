@@ -40,7 +40,9 @@ struct RootView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .id(tm.accentHex + "|" + tm.appearance)   // 主题色/外观变化时重建，Theme 颜色重算
+            // 个性化页内改主题时保持当前页面身份，避免 sheet 被强制收掉跳回主菜单；
+            // 其它 tab 仍按主题 key 重建，确保静态 Theme 颜色即时刷新。
+            .id(tab == .settings ? "settings-stable" : tm.accentHex + "|" + tm.appearance)
 
             tabBar
 
@@ -80,5 +82,3 @@ struct RootView: View {
         .ignoresSafeArea(.container, edges: .bottom)
     }
 }
-
-

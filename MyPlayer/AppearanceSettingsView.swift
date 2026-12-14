@@ -1,6 +1,7 @@
 import SwiftUI
+import UIKit
 
-/// 个性化（照 iPlayer 截图：外观三选一 + 主题色 19 个 + 自定义颜色）
+/// 个性化（照 iPlayer 截图：外观三选一 + 主题色 18 个 + 自定义颜色）
 struct AppearanceSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var tm = ThemeManager.shared
@@ -8,7 +9,10 @@ struct AppearanceSettingsView: View {
     @State private var customColor: Color = Color(hex: 0xFF4D6A)
     @State private var showPicker = false
 
-    /// 19 个主题色：色值从 iPlayer 设置页截图逐点采样得到
+    @AppStorage("customAccentHex") private var customAccentHex = ""
+    @AppStorage("useCustomAccent") private var useCustomAccent = false
+
+    /// 18 个主题色：色值从 iPlayer 设置页截图逐点采样得到
     private let palette: [String] = [
         "DB576A", "C63360", "D2483D", "E25D32", "EC9134",
         "F4B63F", "F6D957", "C1C950", "5B9E51", "55BDA6",
@@ -36,7 +40,12 @@ struct AppearanceSettingsView: View {
                 }
             }
             .onAppear {
-                if let c = UInt32(tm.accentHex, radix: 16) { customColor = Color(hex: c) }
+                if useCustomAccent, !customAccentHex.isEmpty,
+                   let c = UInt32(customAccentHex, radix: 16) {
+                    customColor = Color(hex: c)
+                } else if let c = UInt32(tm.accentHex, radix: 16) {
+                    customColor = Color(hex: c)
+                }
             }
         }
     }
@@ -100,24 +109,16 @@ struct AppearanceSettingsView: View {
                     HStack {
                         Text("自定义颜色").font(.body).foregroundStyle(Theme.textPrimary)
                         Spacer()
-                        // 彩色环，对应原版的色轮图标
-                        ZStack {
-                            Circle().strokeBorder(
-                                AngularGradient(colors: [.purple, .blue, .green, .yellow, .orange, .red, .purple],
-                                                center: .center),
-                                lineWidth: 3)
-                            Circle().strokeBorder(Theme.overlay(0.06), lineWidth: 1)
-                        }
-                        .frame(width: 26, height: 26)
+                        customSwatch
                     }
                     .frame(height: 44)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .sheet(isPresented: $showPicker) {
-                    ColorPickerSheet(color: $customColor)
+                    ColorPickerSheet(color: $customColor, isPresented: $showPicker)
                         .onChange(of: customColor) { c in
-                            tm.accentHex = c.hexString
+                            applyCustomColor(c)
                         }
                 }
             }
@@ -129,8 +130,9 @@ struct AppearanceSettingsView: View {
     }
 
     private func swatch(_ hex: String) -> some View {
-        let selected = tm.accentHex.uppercased() == hex.uppercased()
+        let selected = !useCustomAccent && tm.accentHex.uppercased() == hex.uppercased()
         return Button {
+            useCustomAccent = false
             tm.accentHex = hex
         } label: {
             ZStack {
@@ -145,6 +147,38 @@ struct AppearanceSettingsView: View {
         }
         .buttonStyle(.plain)
     }
+
+    /// 没定义过自定义颜色时显示彩色环；定义后显示最后一次自定义颜色。
+    @ViewBuilder
+    private var customSwatch: some View {
+        if useCustomAccent, !customAccentHex.isEmpty,
+           let c = UInt32(customAccentHex, radix: 16) {
+            ZStack {
+                Circle()
+                    .fill(Color(hex: c))
+                Circle()
+                    .strokeBorder(Theme.overlay(0.18), lineWidth: 1)
+            }
+            .frame(width: 26, height: 26)
+        } else {
+            ZStack {
+                Circle().strokeBorder(
+                    AngularGradient(colors: [.purple, .blue, .green, .yellow, .orange, .red, .purple],
+                                    center: .center),
+                    lineWidth: 3)
+                Circle().strokeBorder(Theme.overlay(0.06), lineWidth: 1)
+            }
+            .frame(width: 26, height: 26)
+        }
+    }
+
+    private func applyCustomColor(_ c: Color) {
+        let hex = c.hexString
+        guard !hex.isEmpty else { return }
+        customAccentHex = hex
+        useCustomAccent = true
+        tm.accentHex = hex
+    }
 }
 
 extension Color {
@@ -158,8 +192,62 @@ extension Color {
     }
 }
 
-/// 自定义颜色选择：系统内联色盘（可直接拖动）+ 当前色预览 + 十六进制
+/// 直接呈现 iOS 系统颜色选择器：网格 / 光谱 / 滑块 / 不透明度。
 struct ColorPickerSheet: View {
+    @Binding var color: Color
+    @Binding var isPresented: Bool
+
+    var body: some View {
+        SystemColorPicker(color: $color, isPresented: $isPresented)
+            .ignoresSafeArea()
+    }
+}
+
+struct SystemColorPicker: UIViewControllerRepresentable {
+    @Binding var color: Color
+    @Binding var isPresented: Bool
+
+    func makeUIViewController(context: Context) -> UIColorPickerViewController {
+        let vc = UIColorPickerViewController()
+        vc.title = "自定义颜色"
+        vc.selectedColor = UIColor(color)
+        vc.supportsAlpha = true
+        vc.delegate = context.coordinator
+        return vc
+    }
+
+    func updateUIViewController(_ uiViewController: UIColorPickerViewController, context: Context) {
+        let target = UIColor(color)
+        if !uiViewController.selectedColor.isEqual(target) {
+            uiViewController.selectedColor = target
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(color: $color, isPresented: $isPresented)
+    }
+
+    final class Coordinator: NSObject, UIColorPickerViewControllerDelegate {
+        @Binding var color: Color
+        @Binding var isPresented: Bool
+
+        init(color: Binding<Color>, isPresented: Binding<Bool>) {
+            _color = color
+            _isPresented = isPresented
+        }
+
+        func colorPickerViewControllerDidSelectColor(_ viewController: UIColorPickerViewController) {
+            color = Color(uiColor: viewController.selectedColor)
+        }
+
+        func colorPickerViewControllerDidFinish(_ viewController: UIColorPickerViewController) {
+            isPresented = false
+        }
+    }
+}
+
+/// 兼容旧调用：本地预览色块 + 十六进制。
+struct LegacyColorPickerSheet: View {
     @Binding var color: Color
     @Environment(\.dismiss) private var dismiss
 

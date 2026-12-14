@@ -5,6 +5,11 @@ import UIKit
 final class ThemeManager: ObservableObject {
     static let shared = ThemeManager()
 
+    /// iPlayer 截图里的第一个主题色，也是新安装默认选中色。
+    static let defaultAccentHex = "DB576A"
+    /// 旧版本默认值；老用户继续沿用，只有从没设置过时才落到新默认值。
+    private static let legacyDefaultAccentHex = "FF4D6A"
+
     /// 强调色（十六进制，不含 #）
     @Published var accentHex: String {
         didSet { UserDefaults.standard.set(accentHex, forKey: "accentHex") }
@@ -16,11 +21,26 @@ final class ThemeManager: ObservableObject {
     }
 
     private init() {
-        accentHex = UserDefaults.standard.string(forKey: "accentHex") ?? "FF4D6A"
+        let saved = UserDefaults.standard.string(forKey: "accentHex")?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let usingCustomAccent = UserDefaults.standard.bool(forKey: "useCustomAccent")
+
+        var normalized = saved.map { $0.isEmpty ? Self.defaultAccentHex : $0 }
+            ?? Self.defaultAccentHex
+        // 旧版本默认值不在新采样色板里；没有启用自定义色时迁移到色板第一项。
+        if !usingCustomAccent, normalized.uppercased() == Self.legacyDefaultAccentHex {
+            normalized = Self.defaultAccentHex
+            UserDefaults.standard.set(normalized, forKey: "accentHex")
+        }
+        accentHex = normalized
         appearance = UserDefaults.standard.string(forKey: "appearanceMode") ?? "system"
     }
 
-    var accent: Color { Color(hex: UInt32(accentHex, radix: 16) ?? 0xFF4D6A) }
+    var accent: Color {
+        Color(hex: UInt32(accentHex, radix: 16)
+              ?? UInt32(Self.defaultAccentHex, radix: 16)!
+        )
+    }
     var accentSoft: Color { accent.opacity(0.16) }
 
     var appearanceLabel: String {
@@ -56,15 +76,11 @@ final class ThemeManager: ObservableObject {
     ]
 
     static let palette: [(name: String, hex: String)] = [
-        ("玫红", "FF4D6A"),
-        ("珊瑚", "FF7A5C"),
-        ("琥珀", "F5A623"),
-        ("草绿", "34C759"),
-        ("青碧", "32D0C6"),
-        ("天蓝", "3B9DFF"),
-        ("靛蓝", "5E5CE6"),
-        ("紫罗兰", "AF52DE"),
-        ("石墨", "8E8E93"),
-        ("纯白", "FFFFFF"),
+        ("玫红", "DB576A"), ("深玫红", "C63360"), ("珊瑚", "D2483D"),
+        ("橘红", "E25D32"), ("琥珀", "EC9134"), ("金黄", "F4B63F"),
+        ("柠檬黄", "F6D957"), ("黄绿", "C1C950"), ("草绿", "5B9E51"),
+        ("青绿", "55BDA6"), ("青蓝", "4DA9BE"), ("天蓝", "4498E0"),
+        ("蓝", "4086DE"), ("靛蓝", "3B48A6"), ("紫", "812CA3"),
+        ("紫红", "9E4DB6"), ("亮紫", "D04DF3"), ("石墨", "757575")
     ]
 }
