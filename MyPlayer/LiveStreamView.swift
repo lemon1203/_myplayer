@@ -925,7 +925,7 @@ struct LiveSurface: UIViewRepresentable {
 
 /// 显示层宿主：显式按目标尺寸设置子 view frame。
 /// SwiftUI 在切换矩阵列数时会复用前两格的宿主，直接重排比依赖 autoresizing / Auto Layout 更稳。
-private final class LiveSurfaceHostView: UIView {
+final class LiveSurfaceHostView: UIView {
     var contentView: UIView? {
         didSet {
             if let old = oldValue, old !== contentView { old.removeFromSuperview() }
