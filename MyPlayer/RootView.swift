@@ -12,7 +12,7 @@ private struct RootScrollOffsetPreferenceKey: PreferenceKey {
     }
 }
 
-private struct RootScrollOffsetReader: View {
+struct RootScrollOffsetReader: View {
     var body: some View {
         GeometryReader { geo in
             Color.clear.preference(
@@ -141,9 +141,7 @@ struct RootView: View {
                 setDockMinimized(false)
             } label: {
                 Image(systemName: tab.icon)
-                    .font(.system(size: Theme.iconBar,
-                                  weight: .medium,
-                                  relativeTo: .body))
+                    .font(.body.weight(.medium))
                     .foregroundStyle(Theme.accentAccessible)
                     .frame(width: 44, height: 44)
                     .liquidCircle()
@@ -171,9 +169,7 @@ struct RootView: View {
                 } label: {
                     VStack(spacing: 3) {
                         Image(systemName: t.icon)
-                            .font(.system(size: Theme.iconBar,
-                                          weight: .medium,
-                                          relativeTo: .body))
+                            .font(.body.weight(.medium))
                         Text(t.title)
                             .font(.caption2.weight(.medium))
                     }

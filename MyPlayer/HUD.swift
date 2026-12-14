@@ -60,9 +60,7 @@ struct FeedbackCapsule: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: resolvedTone.symbol)
-                .font(.system(size: Theme.iconTiny,
-                              weight: .semibold,
-                              relativeTo: .footnote))
+                .font(.footnote.weight(.semibold))
             Text(text)
                 .font(.footnote.weight(.medium))
         }

@@ -31,9 +31,7 @@ struct CoverSettingsView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: Theme.iconBar,
-                                          weight: .medium,
-                                          relativeTo: .body))
+                            .font(.body.weight(.medium))
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }

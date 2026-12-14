@@ -343,7 +343,7 @@ struct MediaView: View {
 
                         } label: {
                             Image(systemName: showHiddenMode ? "eye.slash" : "ellipsis")
-                                .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
+                                .font(.headline.weight(.semibold))
                                 .foregroundStyle(Theme.accentAccessible)
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
@@ -416,7 +416,7 @@ struct MediaView: View {
                             action: @escaping () -> Void) -> some View {
         Button(role: role, action: action) {
             Image(systemName: symbol)
-                .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
+                .font(.headline.weight(.semibold))
                 .foregroundStyle(enabled ? Theme.accent : Theme.textTertiary)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
@@ -428,7 +428,7 @@ struct MediaView: View {
     private func headerButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
+                .font(.headline.weight(.semibold))
                 .foregroundStyle(Theme.accentAccessible)
                 .frame(width: 44, height: 44)      // 与全站按钮统一的 44pt 触控区
                 .contentShape(Rectangle())
@@ -614,7 +614,7 @@ struct MediaView: View {
         // 正常模式的空状态不暴露"有隐藏项"；隐藏模式用专门的文案
         VStack(spacing: 16) {
             Image(systemName: showHiddenMode ? "eye.slash" : "play.slash")
-                .font(.system(size: Theme.iconHero, weight: .regular, relativeTo: .largeTitle))
+                .font(.largeTitle)
                 .foregroundStyle(Theme.textTertiary)
 
             VStack(spacing: 7) {
@@ -633,7 +633,7 @@ struct MediaView: View {
             Button { showAdd = true } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "plus")
-                        .font(.system(size: Theme.iconInline, weight: .semibold, relativeTo: .caption))
+                        .font(.caption.weight(.semibold))
                     Text("添加数据")
                         .font(.subheadline.weight(.semibold))
                 }
@@ -737,7 +737,7 @@ struct AddStreamView: View {
                 HStack {
                 Button { dismiss() } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
+                        .font(.headline.weight(.semibold))
                         .foregroundStyle(Theme.accentAccessible)
                         .frame(width: 44, height: 44)
                         .liquidCircle()
@@ -780,7 +780,7 @@ struct AddStreamView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 6) {
                                 Image(systemName: "link")
-                                    .font(.system(size: Theme.iconTiny, weight: .semibold, relativeTo: .caption2))
+                                    .font(.caption2.weight(.semibold))
                                     .foregroundStyle(Theme.textSecondary)
                                 Text("解析地址")
                                     .font(.subheadline.weight(.medium))
@@ -940,7 +940,7 @@ struct CoverImage: View {
                         .clipped()
                 } else {
                     Image(systemName: "play.rectangle")
-                        .font(.system(size: Theme.iconInline, weight: .regular, relativeTo: .caption))
+                        .font(.caption)
                         .foregroundStyle(Theme.textTertiary)
                 }
             }

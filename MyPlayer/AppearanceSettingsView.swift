@@ -38,9 +38,7 @@ struct AppearanceSettingsView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: Theme.iconBar,
-                                          weight: .medium,
-                                          relativeTo: .body))
+                            .font(.body.weight(.medium))
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
@@ -156,9 +154,7 @@ struct AppearanceSettingsView: View {
                     .frame(width: 44, height: 44)
                 if selected {
                     Image(systemName: "checkmark")
-                        .font(.system(size: Theme.iconTiny,
-                                      weight: .bold,
-                                      relativeTo: .caption))
+                        .font(.caption.weight(.bold))
                         .foregroundStyle(Theme.text(onHex: hex))
                         .accessibilityHidden(true)
                 }
@@ -227,9 +223,7 @@ struct ColorPickerSheet: View {
 
             Button { isPresented = false } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: Theme.iconBar,
-                                  weight: .semibold,
-                                  relativeTo: .headline))
+                    .font(.headline.weight(.semibold))
                     .foregroundStyle(Theme.accentAccessible)
                     .frame(width: 44, height: 44)
                     .background(Theme.overlay(0.18), in: Circle())

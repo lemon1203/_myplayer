@@ -34,9 +34,7 @@ struct StorageView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: Theme.iconBar,
-                                          weight: .medium,
-                                          relativeTo: .body))
+                            .font(.body.weight(.medium))
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
@@ -134,9 +132,7 @@ struct StorageView: View {
     private func detailRow(_ color: Color, _ icon: String, _ title: String, _ bytes: Int64) -> some View {
         HStack(spacing: 12) {
             Image(systemName: icon)
-                .font(.system(size: Theme.iconInline,
-                              weight: .regular,
-                              relativeTo: .footnote))
+                .font(.footnote)
                 .foregroundStyle(Theme.accessibleIcon(color))
                 .frame(width: Theme.iconSize, height: Theme.iconSize)
                 .background(color.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
@@ -160,9 +156,7 @@ struct StorageView: View {
             } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "trash.fill")
-                        .font(.system(size: Theme.iconInline,
-                                      weight: .medium,
-                                      relativeTo: .footnote))
+                        .font(.footnote.weight(.medium))
                         .foregroundStyle(Theme.accessibleIcon(Color(hex: 0xFF6B6B)))
                         .frame(width: Theme.iconSize, height: Theme.iconSize)
                         .background(Color(hex: 0xFF6B6B).opacity(0.16),

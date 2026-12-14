@@ -378,7 +378,7 @@ struct CaptureFolderHeader: View {
             if selecting {
                 Button(action: onToggleSelectAll) {
                     Image(systemName: allSelected ? "checkmark.circle.fill" : "checkmark.circle")
-                        .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
+                        .font(.headline.weight(.semibold))
                         .foregroundStyle(Theme.accentAccessible)
                         .frame(width: 44, height: 44)
                         .liquidCircle()
@@ -417,7 +417,7 @@ struct CaptureFolderHeader: View {
                         }
                     } label: {
                         Image(systemName: "ellipsis")
-                            .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
+                            .font(.headline.weight(.semibold))
                             .foregroundStyle(selectedCount > 0 ? Theme.accent : Theme.textTertiary)
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
@@ -433,7 +433,7 @@ struct CaptureFolderHeader: View {
 
                     Button(action: onExitSelection) {
                         Image(systemName: "xmark")
-                            .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
+                            .font(.headline.weight(.semibold))
                             .foregroundStyle(Theme.accentAccessible)
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
@@ -466,9 +466,9 @@ struct FolderUpArrowIcon: View {
     var body: some View {
         ZStack {
             Image(systemName: "folder")
-                .font(.system(size: 20, weight: .medium, relativeTo: .title3))
+                .font(.title3.weight(.medium))
             Image(systemName: "arrow.up")
-                .font(.system(size: 11, weight: .bold, relativeTo: .caption2))
+                .font(.caption2.weight(.bold))
                 .offset(y: 2)
         }
         .accessibilityHidden(true)
@@ -494,7 +494,7 @@ struct RecordThumb: View {
                 ProgressView().tint(.white.opacity(0.5))
             }
             Image(systemName: "play.circle.fill")
-                .font(.system(size: 22, weight: .regular, relativeTo: .title3))
+                .font(.title3)
                 .foregroundStyle(.white.opacity(0.85))
                 .accessibilityHidden(true)
         }
@@ -519,7 +519,7 @@ struct FolderRecordThumb: View {
             } else {
                 Theme.overlay(0.06)
                 Image(systemName: "video.fill")
-                    .font(.system(size: 30, weight: .medium, relativeTo: .title))
+                    .font(.title.weight(.medium))
                     .foregroundStyle(Theme.accent.opacity(0.6))
                     .accessibilityHidden(true)
             }
@@ -678,7 +678,7 @@ struct ShotsView: View {
                 }
             } label: {
                 Image(systemName: "ellipsis")
-                    .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
+                    .font(.headline.weight(.semibold))
                     .foregroundStyle(Theme.textPrimary)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
@@ -841,7 +841,7 @@ struct ShotsView: View {
     private var emptyBlock: some View {
         VStack(spacing: 10) {
             Image(systemName: "photo.on.rectangle.angled")
-                .font(.system(size: Theme.iconHero, weight: .regular, relativeTo: .largeTitle))
+                .font(.largeTitle)
                 .foregroundStyle(Theme.textTertiary)
             Text("播放时点截图按钮，画面会存到这里")
                 .font(.footnote)
@@ -995,7 +995,7 @@ struct FolderRow: View {
 
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right")
-                    .font(.system(size: Theme.iconTiny, weight: .semibold, relativeTo: .caption))
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(Theme.textTertiary)
                     .accessibilityHidden(true)
             }
@@ -1311,7 +1311,7 @@ struct RecordsView: View {
                 }
             } label: {
                 Image(systemName: "ellipsis")
-                    .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
+                    .font(.headline.weight(.semibold))
                     .foregroundStyle(Theme.textPrimary)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
@@ -1464,7 +1464,7 @@ struct RecordsView: View {
     private var emptyBlock: some View {
         VStack(spacing: 10) {
             Image(systemName: "film.stack")
-                .font(.system(size: Theme.iconHero, weight: .regular, relativeTo: .largeTitle))
+                .font(.largeTitle)
                 .foregroundStyle(Theme.textTertiary)
             Text("播放时点录制按钮，文件会存到这里")
                 .font(.footnote)
@@ -1667,7 +1667,7 @@ struct RecordPlayerView: View {
                             }
                         } label: {
                             Image(systemName: "ellipsis")
-                                .font(.system(size: 16, weight: .semibold, relativeTo: .headline))
+                                .font(.headline.weight(.semibold))
                                 .foregroundStyle(.white)
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())

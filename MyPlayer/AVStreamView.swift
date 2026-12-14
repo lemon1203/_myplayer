@@ -246,7 +246,7 @@ struct AVStreamView: View {
             if ctl.failed {
                 VStack(spacing: 12) {
                     Image(systemName: "exclamationmark.triangle")
-                        .font(.system(size: 28, weight: .regular, relativeTo: .title3))
+                        .font(.title3)
                         .foregroundStyle(.white.opacity(0.8))
                     Text(ctl.detail ?? "播放失败")
                         .font(.footnote).foregroundStyle(.white.opacity(0.8))
@@ -265,7 +265,7 @@ struct AVStreamView: View {
                 HStack(spacing: 12) {
                     Button { dismiss() } label: {
                         Image(systemName: "chevron.left")
-                            .font(.system(size: 16, weight: .semibold, relativeTo: .body))
+                            .font(.body.weight(.semibold))
                             .foregroundStyle(.white)
                             .frame(width: 44, height: 44)
                             .liquidCircle()
@@ -443,7 +443,7 @@ struct AVStreamView: View {
     private func barButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: Theme.iconBar, weight: .medium, relativeTo: .body))
+                .font(.body.weight(.medium))
                 .foregroundStyle(.white.opacity(0.95))
                 .frame(maxWidth: .infinity).frame(height: 44)
         }

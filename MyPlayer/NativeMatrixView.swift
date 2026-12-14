@@ -332,7 +332,7 @@ struct NativeMatrixView: View {
     private var perfWarningBanner: some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 15, weight: .semibold, relativeTo: .caption))
+                .font(.caption.weight(.semibold))
                 .foregroundStyle(.yellow)
             VStack(alignment: .leading, spacing: 4) {
                 Text("多路播放会增加发热与耗电")
@@ -385,7 +385,7 @@ struct NativeMatrixView: View {
                     requestClose()
                 } label: {
                     Image(systemName: "chevron.left")
-                        .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
+                        .font(.headline.weight(.semibold))
                         .foregroundStyle(Theme.accentAccessible)
                         .frame(width: 44, height: 44)
                         .liquidCircle()
@@ -427,7 +427,7 @@ struct NativeMatrixView: View {
                     }
                 } label: {
                     Image(systemName: "power")
-                        .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
+                        .font(.headline.weight(.semibold))
                         .foregroundStyle(Theme.accentAccessible)
                         .frame(width: 44, height: 44)
                         .liquidCircle()
@@ -487,9 +487,7 @@ struct NativeMatrixView: View {
                             if p.isRecordingNow {
                                 HStack(spacing: 4) {
                                     Image(systemName: "record.circle")
-                                        .font(.system(size: Theme.iconTiny,
-                                                      weight: .semibold,
-                                                      relativeTo: .caption2))
+                                        .font(.caption2.weight(.semibold))
                                         .foregroundStyle(.red)
                                     Text("录制中")
                                         .font(.caption2.weight(.semibold))
@@ -512,7 +510,7 @@ struct NativeMatrixView: View {
                 } label: {
                     VStack(spacing: 6) {
                         Image(systemName: "plus")
-                            .font(.system(size: Theme.iconSmall, weight: .medium, relativeTo: .caption))
+                            .font(.caption.weight(.medium))
                         Text("添加").font(.caption2)
                     }
                     .foregroundStyle(Theme.accentAccessible)
@@ -549,9 +547,7 @@ struct NativeMatrixView: View {
                 if p.isRecordingNow {
                     HStack(spacing: 4) {
                         Image(systemName: "record.circle")
-                            .font(.system(size: Theme.iconTiny,
-                                          weight: .semibold,
-                                          relativeTo: .caption2))
+                            .font(.caption2.weight(.semibold))
                             .foregroundStyle(.red)
                         Text("录制中")
                             .font(.caption2.weight(.semibold))
@@ -567,7 +563,7 @@ struct NativeMatrixView: View {
                     updateFocus(nil)
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: Theme.iconTiny, weight: .semibold, relativeTo: .caption2))
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white)
                         .frame(width: 44, height: 44)
                         .liquidCircle()
@@ -602,7 +598,7 @@ struct NativeMatrixView: View {
                             action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: Theme.iconSmall, weight: .semibold, relativeTo: .caption))
+                .font(.caption.weight(.semibold))
                 .foregroundStyle(.white)
                 .frame(maxWidth: .infinity)
                 .frame(height: 44)

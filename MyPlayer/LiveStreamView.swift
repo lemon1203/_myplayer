@@ -194,9 +194,7 @@ struct LiveStreamView: View {
                             scheduleControlsHide()
                         } label: {
                             Image(systemName: "lock.fill")
-                                .font(.system(size: Theme.iconBar,
-                                              weight: .semibold,
-                                              relativeTo: .headline))
+                                .font(.headline.weight(.semibold))
                                 .foregroundStyle(.white)
                                 .frame(width: 44, height: 44)
                                 .liquidCircle()
@@ -382,12 +380,12 @@ struct LiveStreamView: View {
 
             HStack(spacing: 6) {
                 Text(timeText)
-                    .font(.system(size: 15, weight: .medium, relativeTo: .body))
+                    .font(.body.weight(.medium))
                     .monospacedDigit()
                 Image(systemName: "arrow.down")
-                    .font(.system(size: 11, weight: .bold, relativeTo: .caption2))
+                    .font(.caption2.weight(.bold))
                 Text(String(format: "%.0f KB/s", ctl.speed))
-                    .font(.system(size: 15, weight: .medium, relativeTo: .body))
+                    .font(.body.weight(.medium))
                     .monospacedDigit()
             }
             .foregroundStyle(.white)
@@ -436,7 +434,7 @@ struct LiveStreamView: View {
                         VStack(spacing: 1) {
                             // 缩小版的 record.circle（绿色），照 iPlayer
                             Image(systemName: "record.circle")
-                                .font(.system(size: 15, weight: .medium, relativeTo: .caption))
+                                .font(.caption.weight(.medium))
                                 .foregroundStyle(Color.green)
                                 .opacity(on ? 1 : 0.3)
                             Text(reduceMotion ? "REC \(recTimeText(elapsed))" : recTimeText(elapsed))
@@ -549,13 +547,13 @@ struct LiveStreamView: View {
     private func menuRow(_ title: String, _ symbol: String, chevron: Bool) -> some View {
         HStack(spacing: 10) {
             Image(systemName: symbol)
-                .font(.system(size: 15, weight: .regular, relativeTo: .body))
+                .font(.body)
                 .frame(width: 22)
-            Text(title).font(.system(size: 15, weight: .regular, relativeTo: .body))
+            Text(title).font(.body)
             Spacer(minLength: 0)
             if chevron {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold, relativeTo: .caption2))
+                    .font(.caption2.weight(.semibold))
                     .opacity(0.55)
             }
         }
@@ -688,7 +686,7 @@ struct LiveStreamView: View {
         ZStack {
             Theme.overlay(0.06)
             Image(systemName: "waveform.circle.fill")
-                .font(.system(size: 30, weight: .semibold, relativeTo: .title3))
+                .font(.title3.weight(.semibold))
                 .foregroundStyle(Color(red: 1.0, green: 0.24, blue: 0.42))
         }
     }
@@ -724,7 +722,7 @@ struct LiveStreamView: View {
                               action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 16, weight: .semibold, relativeTo: .body))
+                .font(.body.weight(.semibold))
                 .foregroundStyle(.white)
                 .frame(width: 44, height: 44)
                 .liquidCircle()
@@ -735,7 +733,7 @@ struct LiveStreamView: View {
     private var errorOverlay: some View {
         VStack(spacing: 12) {
             Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 28, weight: .regular, relativeTo: .title3))
+                .font(.title3)
                 .foregroundStyle(.white.opacity(0.8))
             Text(ctl.detail ?? "播放失败")
                 .font(.footnote).foregroundStyle(.white.opacity(0.8))
@@ -769,9 +767,7 @@ struct LiveStreamView: View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: hintSymbol(t))
-                    .font(.system(size: Theme.iconSmall,
-                                  weight: .semibold,
-                                  relativeTo: .subheadline))
+                    .font(.subheadline.weight(.semibold))
                 Text(t)
                     .font(.subheadline.weight(.semibold).monospacedDigit())
             }

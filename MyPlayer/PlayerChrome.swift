@@ -48,9 +48,7 @@ struct PlayerIconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: Theme.iconBar,
-                              weight: .medium,
-                              relativeTo: .body))
+                .font(.body.weight(.medium))
                 .foregroundStyle(tint)
                 .frame(maxWidth: .infinity)
                 .frame(height: 44)
@@ -70,9 +68,7 @@ struct PlayerCircleButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: Theme.iconBar,
-                              weight: .semibold,
-                              relativeTo: .body))
+                .font(.body.weight(.semibold))
                 .foregroundStyle(tint)
                 .frame(width: 44, height: 44)
                 .liquidCircle()
@@ -94,9 +90,7 @@ struct SelectRing: View {
                 Circle()
                     .fill(Theme.accent)
                 Image(systemName: "checkmark")
-                    .font(.system(size: size * 0.56,
-                                  weight: .bold,
-                                  relativeTo: .body))
+                    .font(.body.weight(.bold))
                     .foregroundStyle(Theme.textOnAccent)
             } else {
                 Circle()

@@ -531,9 +531,7 @@ struct IconTile: View {
             .frame(width: size, height: size)
             .overlay(
                 Image(systemName: symbol)
-                    .font(.system(size: Theme.iconInline,
-                                  weight: .medium,
-                                  relativeTo: .footnote))
+                    .font(.footnote.weight(.medium))
                     .foregroundStyle(tint)
             )
     }

@@ -250,7 +250,7 @@ struct SettingsView: View {
                 if store.messages.isEmpty {
                     VStack(spacing: 10) {
                         Image(systemName: "bell.slash")
-                            .font(.system(size: 30, weight: .medium, relativeTo: .title))
+                            .font(.title.weight(.medium))
                             .foregroundStyle(Theme.textTertiary)
                         Text("暂无消息").font(.footnote).foregroundStyle(Theme.textTertiary)
                     }
@@ -274,7 +274,7 @@ struct SettingsView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { showMessages = false } label: {
                         Image(systemName: "chevron.left")
-                            .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
+                            .font(.headline.weight(.semibold))
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
@@ -428,7 +428,7 @@ struct SettingsView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { showMatrix = false } label: {
                         Image(systemName: "chevron.left")
-                            .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
+                            .font(.headline.weight(.semibold))
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
@@ -459,7 +459,7 @@ struct SettingsView: View {
                 Spacer(minLength: 0)
                 if binding.wrappedValue == tag {
                     Image(systemName: "checkmark")
-                        .font(.system(size: Theme.iconTiny, weight: .semibold, relativeTo: .caption))
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(Theme.accentAccessible)
                         .accessibilityHidden(true)
                 }
@@ -471,7 +471,7 @@ struct SettingsView: View {
 
     private var chevron: some View {
         Image(systemName: "chevron.right")
-            .font(.system(size: Theme.iconTiny, weight: .semibold, relativeTo: .caption))
+            .font(.caption.weight(.semibold))
             .foregroundStyle(Theme.textTertiary)
             .accessibilityHidden(true)
     }
@@ -494,7 +494,11 @@ struct SettingsView: View {
     }
 
     private func higAnimate(_ changes: () -> Void) {
-        if reduceMotion { changes() } else { withAnimation(changes) }
+        if reduceMotion {
+            changes()
+        } else {
+            withAnimation(.easeInOut(duration: 0.18), changes)
+        }
     }
 
     // MARK: - 动作
