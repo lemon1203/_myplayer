@@ -335,7 +335,7 @@ struct AVStreamView: View {
                                     ctl.seek(fraction: dragValue)
                                 }
                             }
-                            .tint(Theme.accent)
+                            .tint(Theme.accentAccessible)
                             Text(timeStr(ctl.duration))
                                 .font(.caption2.monospacedDigit()).foregroundStyle(.white.opacity(0.55))
                         }
@@ -422,7 +422,7 @@ struct AVStreamView: View {
                             }
                             Spacer()
                             if it.id == current.id {
-                                Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.accent)
+                                Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.accentAccessible)
                             }
                         }
                     }

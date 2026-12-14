@@ -65,7 +65,7 @@ struct OnlineStatusSettingsView: View {
                 Spacer()
                 Toggle("", isOn: $enabled)
                     .labelsHidden()
-                    .tint(Theme.accent)
+                    .tint(Theme.accentAccessible)
                     .accessibilityLabel("开启在线状态检测")
             }
             Text("仅对首页网络流媒体（HTTP/HTTPS、RTMP、RTSP 等）执行轻量探测；跳过脚本项、本地文件与声网（artc://）。")
@@ -172,7 +172,7 @@ struct OnlineStatusSettingsView: View {
                 }
                 Spacer()
                 if style == tag {
-                    Image(systemName: "checkmark").foregroundStyle(Theme.accent)
+                    Image(systemName: "checkmark").foregroundStyle(Theme.accentAccessible)
                 }
             }
             .padding(.vertical, 10)
@@ -192,7 +192,7 @@ struct OnlineStatusSettingsView: View {
     private var capsuleBadge: some View {
         Text("在线")
             .font(.caption2.weight(.medium))
-            .foregroundStyle(Theme.live)
+            .foregroundStyle(Theme.liveText)
             .padding(.horizontal, 6).padding(.vertical, 2)
             .background(Theme.live.opacity(0.15), in: Capsule())
             .accessibilityLabel("文字胶囊示例：在线")

@@ -122,6 +122,10 @@ enum Theme {
     static var accent: Color { ThemeManager.shared.accent }
     static var accentSoft: Color { ThemeManager.shared.accentSoft }
 
+    /// 用作普通前景的强调色：保证和当前页面背景至少 4.5:1。
+    /// 品牌色本身仍用于填充/选中背景，普通图标和文字用这个可访问变体。
+    static var accentAccessible: Color { accessibleForeground(accent) }
+
     /// HUD / toast 的统一反色材质：深色主题用浅色半透明，浅色主题用深色半透明。
     static var inverseSurface: Color {
         let tm = ThemeManager.shared
@@ -173,6 +177,46 @@ enum Theme {
         text(on: Color(hex: UInt32(hex, radix: 16) ?? 0xFFFFFF))
     }
 
+    /// 把任意前景色调整到指定背景上满足最低对比度。
+    /// 用户自选强调色和存储分类色可能很亮，直接做文字会低于 HIG 要求的 4.5:1。
+    static func accessibleForeground(_ color: Color,
+                                     against background: Color? = nil,
+                                     minRatio: CGFloat = 4.5) -> Color {
+        let bg = background ?? opaqueSurface
+        let baseLuminance = relativeLuminance(bg)
+        if contrastRatio(relativeLuminance(color), baseLuminance) >= minRatio { return color }
+
+        let towardWhite = baseLuminance < 0.18
+        let c = rgbComponents(color)
+        for step in stride(from: CGFloat(0.08), through: 1.0, by: 0.08) {
+            let r = towardWhite ? c.r + (1 - c.r) * step : c.r * (1 - step)
+            let g = towardWhite ? c.g + (1 - c.g) * step : c.g * (1 - step)
+            let b = towardWhite ? c.b + (1 - c.b) * step : c.b * (1 - step)
+            let candidate = Color(.sRGB, red: r, green: g, blue: b, opacity: 1)
+            if contrastRatio(relativeLuminance(candidate), baseLuminance) >= minRatio {
+                return candidate
+            }
+        }
+        return towardWhite ? .white : Color(hex: 0x1C1C1E)
+    }
+
+    /// 图形/图标只需 3:1；文字用 accessibleForeground 默认 4.5:1。
+    static func accessibleIcon(_ color: Color) -> Color {
+        accessibleForeground(color, minRatio: 3.0)
+    }
+
+    private static func rgbComponents(_ color: Color) -> (r: CGFloat, g: CGFloat, b: CGFloat) {
+        let ui = UIColor(color)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        ui.getRed(&r, green: &g, blue: &b, alpha: &a)
+        if a < 1 {
+            r = r * a + (1 - a)
+            g = g * a + (1 - a)
+            b = b * a + (1 - a)
+        }
+        return (r, g, b)
+    }
+
     /// 唯一的"有彩色"：直播中状态。琥珀色，表达 ON AIR，只出现在一处
     static var live: Color {
         let tm = ThemeManager.shared
@@ -180,6 +224,15 @@ enum Theme {
             return tm.isDark ? Color(hex: 0x30D158) : Color(hex: 0x248A3D)
         }
         return Color(hex: 0x34C759)
+    }
+
+    /// 在线状态文字：绿色作为文字时必须比圆点/填充更深。
+    static var liveText: Color {
+        let tm = ThemeManager.shared
+        if tm.increaseContrast {
+            return tm.isDark ? Color(hex: 0x30D158) : Color(hex: 0x176B32)
+        }
+        return tm.isDark ? Color(hex: 0x30D158) : Color(hex: 0x248A3D)
     }
 
     /// 检测中状态文字/圆点：高对比下加深（浅色）或提亮（深色）。

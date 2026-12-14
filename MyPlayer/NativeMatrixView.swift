@@ -344,7 +344,7 @@ struct NativeMatrixView: View {
                 HStack(spacing: 14) {
                     Button("知道了") { showPerfWarning = false }
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(Theme.accent)
+                        .foregroundStyle(Theme.accentAccessible)
                     Button("不再提示") {
                         UserDefaults.standard.set(true, forKey: "matrixPerfWarned")
                         showPerfWarning = false
@@ -386,7 +386,7 @@ struct NativeMatrixView: View {
                 } label: {
                     Image(systemName: "chevron.left")
                         .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
-                        .foregroundStyle(Theme.accent)
+                        .foregroundStyle(Theme.accentAccessible)
                         .frame(width: 44, height: 44)
                         .liquidCircle()
                 }
@@ -428,7 +428,7 @@ struct NativeMatrixView: View {
                 } label: {
                     Image(systemName: "power")
                         .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
-                        .foregroundStyle(Theme.accent)
+                        .foregroundStyle(Theme.accentAccessible)
                         .frame(width: 44, height: 44)
                         .liquidCircle()
                 }
@@ -515,7 +515,7 @@ struct NativeMatrixView: View {
                             .font(.system(size: Theme.iconSmall, weight: .medium, relativeTo: .caption))
                         Text("添加").font(.caption2)
                     }
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(Theme.accentAccessible)
                 }
             }
         }
@@ -630,7 +630,7 @@ struct NativeMatrixView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { picking = nil }
-                        .foregroundStyle(Theme.accent)
+                        .foregroundStyle(Theme.accentAccessible)
                 }
             }
             .preferredColorScheme(tm.preferredColorScheme)

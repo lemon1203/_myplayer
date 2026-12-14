@@ -368,7 +368,7 @@ struct CaptureFolderHeader: View {
                 Button(action: onToggleSelectAll) {
                     Image(systemName: allSelected ? "checkmark.circle.fill" : "checkmark.circle")
                         .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
-                        .foregroundStyle(Theme.accent)
+                        .foregroundStyle(Theme.accentAccessible)
                         .frame(width: 44, height: 44)
                         .liquidCircle()
                 }
@@ -423,7 +423,7 @@ struct CaptureFolderHeader: View {
                     Button(action: onExitSelection) {
                         Image(systemName: "arrow.uturn.backward")
                             .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
-                            .foregroundStyle(Theme.accent)
+                            .foregroundStyle(Theme.accentAccessible)
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
@@ -435,7 +435,7 @@ struct CaptureFolderHeader: View {
             } else {
                 Button(action: onEnterSelection) {
                     FolderUpArrowIcon()
-                        .foregroundStyle(Theme.accent)
+                        .foregroundStyle(Theme.accentAccessible)
                         .frame(width: 44, height: 44)
                         .liquidCircle()
                 }

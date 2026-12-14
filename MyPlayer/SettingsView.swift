@@ -68,7 +68,7 @@ struct SettingsView: View {
                                    highlighted: readClipboard) {
                             Toggle("", isOn: $readClipboard)
                                 .labelsHidden()
-                                .tint(tm.accent)
+                                .tint(Theme.accentAccessible)
                                 .accessibilityLabel("读取剪贴板")
                         }
                         RowDivider()
@@ -108,7 +108,7 @@ struct SettingsView: View {
                                    subtitle: forceHWDecode ? "固定使用硬件解码" : "由系统自动选择") {
                             Toggle("", isOn: $forceHWDecode)
                                 .labelsHidden()
-                                .tint(tm.accent)
+                                .tint(Theme.accentAccessible)
                                 .accessibilityLabel("强制硬件解码")
                         }
                         RowDivider()
@@ -117,7 +117,7 @@ struct SettingsView: View {
                                    subtitle: autoRotate ? "随设备旋转" : "已锁定竖屏") {
                             Toggle("", isOn: $autoRotate)
                                 .labelsHidden()
-                                .tint(tm.accent)
+                                .tint(Theme.accentAccessible)
                                 .accessibilityLabel("自动旋转")
                         }
                         RowDivider()
@@ -125,7 +125,7 @@ struct SettingsView: View {
                         SettingRow(symbol: "record.circle", title: "后台录播") {
                             Toggle("", isOn: $bgRecord)
                                 .labelsHidden()
-                                .tint(tm.accent)
+                                .tint(Theme.accentAccessible)
                                 .accessibilityLabel("后台录播")
                         }
                         RowDivider()
@@ -133,7 +133,7 @@ struct SettingsView: View {
                         SettingRow(symbol: "pip.exit", title: "退出自动画中画") {
                             Toggle("", isOn: $exitAutoPiP)
                                 .labelsHidden()
-                                .tint(tm.accent)
+                                .tint(Theme.accentAccessible)
                                 .accessibilityLabel("退出自动画中画")
                         }
                         RowDivider()
@@ -141,7 +141,7 @@ struct SettingsView: View {
                         SettingRow(symbol: "pip.enter", title: "后台自动画中画") {
                             Toggle("", isOn: $backgroundAutoPiP)
                                 .labelsHidden()
-                                .tint(tm.accent)
+                                .tint(Theme.accentAccessible)
                                 .accessibilityLabel("后台自动画中画")
                         }
                         RowDivider()
@@ -276,7 +276,7 @@ struct SettingsView: View {
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(Theme.accentAccessible)
                     .accessibilityLabel("返回")
                 }
                 // 右侧清空
@@ -434,7 +434,7 @@ struct SettingsView: View {
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(Theme.accentAccessible)
                     .accessibilityLabel("返回")
                 }
             }
@@ -462,7 +462,7 @@ struct SettingsView: View {
                 if binding.wrappedValue == tag {
                     Image(systemName: "checkmark")
                         .font(.system(size: Theme.iconTiny, weight: .semibold, relativeTo: .caption))
-                        .foregroundStyle(Theme.accent)
+                        .foregroundStyle(Theme.accentAccessible)
                         .accessibilityHidden(true)
                 }
             }

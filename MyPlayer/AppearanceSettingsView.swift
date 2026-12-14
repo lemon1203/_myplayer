@@ -87,7 +87,7 @@ struct AppearanceSettingsView: View {
                 Text(title).font(.body).foregroundStyle(Theme.textPrimary)
                 Spacer()
                 if tm.appearance == value {
-                    Image(systemName: "checkmark").foregroundStyle(Theme.accent)
+                    Image(systemName: "checkmark").foregroundStyle(Theme.accentAccessible)
                         .accessibilityHidden(true)
                 }
             }

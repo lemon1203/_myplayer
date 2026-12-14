@@ -103,7 +103,7 @@ struct StorageView: View {
 
     private func legend(_ color: Color, _ text: String) -> some View {
         HStack(spacing: 5) {
-            Circle().fill(color).frame(width: 6, height: 6)
+            Circle().fill(Theme.accessibleIcon(color)).frame(width: 6, height: 6)
             Text(text).font(.caption2).foregroundStyle(Theme.textTertiary)
         }
         .accessibilityElement(children: .combine)
@@ -140,7 +140,7 @@ struct StorageView: View {
                 .font(.system(size: Theme.iconInline,
                               weight: .regular,
                               relativeTo: .footnote))
-                .foregroundStyle(color)
+                .foregroundStyle(Theme.accessibleIcon(color))
                 .frame(width: Theme.iconSize, height: Theme.iconSize)
                 .background(color.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
             Text(title).font(Theme.rowTitle).foregroundStyle(Theme.textPrimary)
@@ -166,7 +166,7 @@ struct StorageView: View {
                         .font(.system(size: Theme.iconInline,
                                       weight: .medium,
                                       relativeTo: .footnote))
-                        .foregroundStyle(Color(hex: 0xFF6B6B))
+                        .foregroundStyle(Theme.accessibleIcon(Color(hex: 0xFF6B6B)))
                         .frame(width: Theme.iconSize, height: Theme.iconSize)
                         .background(Color(hex: 0xFF6B6B).opacity(0.16),
                                     in: RoundedRectangle(cornerRadius: 8))

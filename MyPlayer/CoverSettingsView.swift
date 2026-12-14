@@ -75,7 +75,7 @@ struct CoverSettingsView: View {
             Spacer()
             Toggle("", isOn: isOn)
                 .labelsHidden()
-                .tint(Theme.accent)
+                .tint(Theme.accentAccessible)
                 .accessibilityLabel(title)
         }
         .frame(height: 52)

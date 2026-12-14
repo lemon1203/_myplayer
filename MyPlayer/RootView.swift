@@ -48,7 +48,7 @@ struct RootView: View {
             tabBar
 
         }
-        .tint(tm.accent)
+        .tint(Theme.accentAccessible)
         .preferredColorScheme(tm.preferredColorScheme)
         .onAppear {
             syncSystemSettings()

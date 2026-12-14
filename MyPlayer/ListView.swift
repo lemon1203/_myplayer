@@ -249,7 +249,7 @@ struct MediaView: View {
             // 编辑模式：左上「完成」圆按钮 + 右上 分享/删除/返回 胶囊
             if editMode {
                 HStack(spacing: 10) {
-                    PlayerCircleButton(symbol: "checkmark", label: "完成", tint: Theme.accent) {
+                    PlayerCircleButton(symbol: "checkmark", label: "完成", tint: Theme.accentAccessible) {
                         exitEditMode()
                     }
                     Spacer()
@@ -329,7 +329,7 @@ struct MediaView: View {
                         } label: {
                             Image(systemName: showHiddenMode ? "eye.slash" : "ellipsis")
                                 .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
-                                .foregroundStyle(Theme.accent)
+                                .foregroundStyle(Theme.accentAccessible)
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
@@ -409,7 +409,7 @@ struct MediaView: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
-                .foregroundStyle(Theme.accent)
+                .foregroundStyle(Theme.accentAccessible)
                 .frame(width: 44, height: 44)      // 与全站按钮统一的 44pt 触控区
                 .contentShape(Rectangle())
         }
@@ -692,7 +692,7 @@ struct AddStreamView: View {
                 Button { dismiss() } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
-                        .foregroundStyle(Theme.accent)
+                        .foregroundStyle(Theme.accentAccessible)
                         .frame(width: 44, height: 44)
                         .liquidCircle()
                 }

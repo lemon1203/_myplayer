@@ -63,9 +63,9 @@ struct OnlineStatusBadge: View {
     /// 文字胶囊用实色底，避免在封面或浅色卡片上和文字糊在一起。
     private var capsuleFill: Color {
         switch state {
-        case .online: return Color(hex: 0x248A3D)
+        case .online: return Color(hex: 0x1E7A33)
         case .offline: return Theme.statusOfflineFill
-        case .checking: return Theme.statusChecking
+        case .checking: return Color(hex: 0x0A63B8)
         case .hidden: return .clear
         }
     }
