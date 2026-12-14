@@ -197,7 +197,7 @@ struct LiveStreamView: View {
                                 .font(.headline.weight(.semibold))
                                 .foregroundStyle(.white)
                                 .frame(width: 44, height: 44)
-                                .liquidCircle()
+                                .playerChromeCircle()
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("解锁手势")
@@ -392,7 +392,7 @@ struct LiveStreamView: View {
             }
             .foregroundStyle(.white)
             .padding(.horizontal, 18).padding(.vertical, 8)
-            .liquidCapsule()
+            .playerChromeCapsule()
 
             Spacer(minLength: 0)
 
@@ -491,7 +491,7 @@ struct LiveStreamView: View {
         }
         .padding(.vertical, 8)
         .padding(.horizontal, 4)
-        .liquidCapsule()
+        .playerChromeCapsule()
         .padding(.horizontal, Theme.hPad)
         .padding(.bottom, 6)
     }
@@ -543,7 +543,7 @@ struct LiveStreamView: View {
             }
         }
         .frame(width: 240)
-        .liquidRoundedRect(Theme.cardRadius)
+        .playerChromeRoundedRect(Theme.cardRadius)
     }
 
     private func menuRow(_ title: String, _ symbol: String, chevron: Bool) -> some View {
@@ -586,7 +586,7 @@ struct LiveStreamView: View {
                 .font(.caption.weight(.semibold))
                 .padding(.horizontal, 10).padding(.vertical, 6)
                 .foregroundStyle(.white)
-                .liquidRoundedRect(12)
+                .background(Color.white.opacity(0.14), in: Capsule())
             }
             .buttonStyle(.plain)
             .padding(.top, 4)
@@ -594,8 +594,7 @@ struct LiveStreamView: View {
         .font(.caption2.monospaced())
         .foregroundStyle(.white.opacity(0.85))
         .padding(12)
-        .background(Theme.overlay(0.12),
-                    in: RoundedRectangle(cornerRadius: Theme.innerRadius))
+        .playerChromeRoundedRect(Theme.innerRadius)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(.top, 56)
         .padding(.leading, 14)
@@ -727,7 +726,7 @@ struct LiveStreamView: View {
                 .font(.body.weight(.semibold))
                 .foregroundStyle(.white)
                 .frame(width: 44, height: 44)
-                .background(Theme.inverseSurface, in: Circle())
+                .playerChromeCircle()
         }
         .buttonStyle(.plain)
         .tint(.white)
@@ -761,7 +760,7 @@ struct LiveStreamView: View {
                 .foregroundStyle(prominent ? Theme.accent : .white)
                 .frame(minHeight: 44)
                 .padding(.horizontal, 18)
-                .liquidCapsule()
+                .playerChromeCapsule()
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)

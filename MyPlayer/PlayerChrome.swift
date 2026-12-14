@@ -83,17 +83,27 @@ struct PlayerCircleButton: View {
     let label: String
     /// 覆盖在视频上时用白色；覆盖在普通页面上用 Theme.textPrimary（浅色主题下可见）
     var tint: Color = .white
+    /// 视频叠层上使用深色着色玻璃，避免浅色主题下白图标看不清。
+    var overMedia: Bool = false
     let action: () -> Void
 
+    @ViewBuilder
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol)
-                .font(.body.weight(.semibold))
-                .foregroundStyle(tint)
-                .frame(width: 44, height: 44)
-                .liquidCircle()
+            if overMedia {
+                icon.playerChromeCircle()
+            } else {
+                icon.liquidCircle()
+            }
         }
         .accessibilityLabel(label)
+    }
+
+    private var icon: some View {
+        Image(systemName: symbol)
+            .font(.body.weight(.semibold))
+            .foregroundStyle(tint)
+            .frame(width: 44, height: 44)
     }
 }
 

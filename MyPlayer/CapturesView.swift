@@ -463,63 +463,14 @@ struct CaptureFolderHeader: View {
     private var allSelected: Bool { total > 0 && selectedCount == total }
 }
 
-/// iPlayer 初始详情页右上按钮：圆角描边文件夹 + 内部向上箭头。
+/// 初始详情页右上按钮：SF Symbols 7 系统图标 `arrow.up.folder`（iOS 26+）。
 struct FolderUpArrowIcon: View {
     var body: some View {
-        ZStack {
-            FolderOutlineShape()
-                .stroke(style: StrokeStyle(lineWidth: 1.9,
-                                           lineCap: .round,
-                                           lineJoin: .round))
-            ArrowUpShape()
-                .stroke(style: StrokeStyle(lineWidth: 1.9,
-                                           lineCap: .round,
-                                           lineJoin: .round))
-        }
-        .frame(width: 24, height: 24)
-        .accessibilityHidden(true)
-    }
-}
-
-private struct FolderOutlineShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        let sx = rect.width / 24
-        let sy = rect.height / 24
-        func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-            CGPoint(x: rect.minX + x * sx, y: rect.minY + y * sy)
-        }
-        var path = Path()
-        path.move(to: p(3, 8))
-        path.addLine(to: p(3, 18.2))
-        path.addQuadCurve(to: p(5.8, 21), control: p(3, 21))
-        path.addLine(to: p(18.2, 21))
-        path.addQuadCurve(to: p(21, 18.2), control: p(21, 21))
-        path.addLine(to: p(21, 10.8))
-        path.addQuadCurve(to: p(18.2, 8), control: p(21, 8))
-        path.addLine(to: p(10.2, 8))
-        path.addLine(to: p(8.5, 5.5))
-        path.addQuadCurve(to: p(7, 4.8), control: p(8.1, 4.8))
-        path.addLine(to: p(4.8, 4.8))
-        path.addQuadCurve(to: p(3, 6.6), control: p(3, 4.8))
-        path.closeSubpath()
-        return path
-    }
-}
-
-private struct ArrowUpShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        let sx = rect.width / 24
-        let sy = rect.height / 24
-        func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-            CGPoint(x: rect.minX + x * sx, y: rect.minY + y * sy)
-        }
-        var path = Path()
-        path.move(to: p(12, 17.4))
-        path.addLine(to: p(12, 11.6))
-        path.move(to: p(9.4, 14.2))
-        path.addLine(to: p(12, 11.6))
-        path.addLine(to: p(14.6, 14.2))
-        return path
+        Image(systemName: "arrow.up.folder")
+            .font(.system(size: 22,
+                          weight: .medium,
+                          relativeTo: .body))
+            .accessibilityHidden(true)
     }
 }
 
@@ -1671,7 +1622,8 @@ struct RecordPlayerView: View {
                 VStack {
                     // 顶栏：返回 / ⋯ 菜单（照 iPlayer）
                     HStack {
-                        PlayerCircleButton(symbol: "chevron.left", label: "返回") { dismiss() }
+                        PlayerCircleButton(symbol: "chevron.left", label: "返回",
+                                           overMedia: true) { dismiss() }
                         Spacer()
                         Menu {
                             Menu {
@@ -1722,7 +1674,7 @@ struct RecordPlayerView: View {
                                 .foregroundStyle(.white)
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
-                                .background(Theme.inverseSurface, in: Circle())
+                                .playerChromeCircle()
                         }
                         .buttonStyle(.plain)
                         .tint(.white)
@@ -1792,7 +1744,7 @@ struct RecordPlayerView: View {
                         }
                     }
                     .padding(.vertical, 12)
-                    .liquidRoundedRect(28)
+                    .playerChromeRoundedRect(28)
                     .padding(.horizontal, 16)
                     .padding(.bottom, 20)
                 }

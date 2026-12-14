@@ -151,6 +151,18 @@ enum Theme {
     }
     static var inverseText: Color { .white }
 
+    /// 播放器叠层专用：玻璃加黑色 tint，浅色主题下也保持深底白字。
+    /// 普通页面仍用 liquidCircle / liquidCapsule，不跟随到内容层。
+    static var playerChromeTint: Color {
+        let tm = ThemeManager.shared
+        return Color.black.opacity(tm.isDark ? 0.36 : 0.60)
+    }
+
+    /// 增强对比 / 减少透明时播放器控件的实心深色替身。
+    static var playerChromeOpaque: Color {
+        ThemeManager.shared.isDark ? Color(hex: 0x1C1C1E) : Color(hex: 0x161618)
+    }
+
     /// 放在强调色上的文字：亮色主题色用深色字，深色主题色用白字。
     static var textOnAccent: Color { text(on: accent) }
 
@@ -450,6 +462,51 @@ extension View {
         } else {
             self.glassCapsule()
         }
+    }
+
+    /// 播放器叠层统一材质：深色着色玻璃 + 高光描边，保证返回、更多、底栏图标在亮画面和浅色主题下清晰。
+    @ViewBuilder
+    private func playerChromeBackground<S: InsettableShape>(_ shape: S) -> some View {
+        if Theme.useOpaqueSurfaces {
+            self
+                .background(Theme.playerChromeOpaque, in: shape)
+                .overlay(
+                    shape.strokeBorder(Color.white.opacity(0.24),
+                                        lineWidth: Theme.highContrastStrokeWidth)
+                )
+                .shadow(color: .black.opacity(0.24), radius: 8, y: 3)
+        } else if #available(iOS 26.0, *) {
+            self
+                .glassEffect(.regular.tint(Theme.playerChromeTint), in: shape)
+                .overlay(
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.28), Color.white.opacity(0.06)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.8
+                    )
+                )
+                .shadow(color: .black.opacity(0.30), radius: 10, y: 4)
+        } else {
+            self
+                .background(Theme.playerChromeOpaque.opacity(0.88), in: shape)
+                .overlay(shape.strokeBorder(Color.white.opacity(0.20), lineWidth: 0.8))
+                .shadow(color: .black.opacity(0.28), radius: 10, y: 4)
+        }
+    }
+
+    func playerChromeCircle() -> some View {
+        playerChromeBackground(Circle())
+    }
+
+    func playerChromeCapsule() -> some View {
+        playerChromeBackground(Capsule())
+    }
+
+    func playerChromeRoundedRect(_ radius: CGFloat) -> some View {
+        playerChromeBackground(RoundedRectangle(cornerRadius: radius, style: .continuous))
     }
 
     /// 固定高对比 toast / HUD 胶囊：覆盖浅色页面和亮视频画面时都能读。

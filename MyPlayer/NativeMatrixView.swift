@@ -495,7 +495,7 @@ struct NativeMatrixView: View {
                                 }
                                 .padding(.horizontal, 6)
                                 .frame(height: 24)
-                                .liquidCapsule()
+                                .playerChromeCapsule()
                                 .accessibilityLabel("通道 \(index + 1) 正在录制")
                             }
                             Spacer()
@@ -542,7 +542,7 @@ struct NativeMatrixView: View {
                     .foregroundStyle(.white)
                     .frame(height: 34)
                     .padding(.horizontal, 12)
-                    .liquidCapsule()
+                    .playerChromeCapsule()
 
                 if p.isRecordingNow {
                     HStack(spacing: 4) {
@@ -566,7 +566,7 @@ struct NativeMatrixView: View {
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white)
                         .frame(width: 44, height: 44)
-                        .liquidCircle()
+                        .playerChromeCircle()
                 }
                 .accessibilityLabel("关闭通道 \(index + 1)")
             }
@@ -588,7 +588,7 @@ struct NativeMatrixView: View {
                 }
             }
             .padding(.horizontal, 6).padding(.vertical, 3)
-            .liquidRoundedRect(18)
+            .playerChromeRoundedRect(18)
             .padding(.horizontal, 10)
             .padding(.bottom, 8)
         }

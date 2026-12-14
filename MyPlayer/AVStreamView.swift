@@ -268,7 +268,7 @@ struct AVStreamView: View {
                             .font(.body.weight(.semibold))
                             .foregroundStyle(.white)
                             .frame(width: 44, height: 44)
-                            .liquidCircle()
+                            .playerChromeCircle()
                     }
                     Spacer(minLength: 0)
 
@@ -278,7 +278,7 @@ struct AVStreamView: View {
                     }
                     .foregroundStyle(.white.opacity(0.9))
                     .padding(.horizontal, 15).padding(.vertical, 9)
-                    .liquidCapsule()
+                    .playerChromeCapsule()
 
                     Spacer(minLength: 0)
 
@@ -291,7 +291,7 @@ struct AVStreamView: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
                             .frame(width: 44, height: 44)
-                            .liquidCircle()
+                            .playerChromeCircle()
                     }
                 }
                 .padding(.horizontal, 16).padding(.top, 8)
@@ -311,7 +311,7 @@ struct AVStreamView: View {
                                 .foregroundStyle(.white.opacity(0.8))
                         }
                         .padding(6)
-                        .liquidRoundedRect(Theme.innerRadius)
+                        .playerChromeRoundedRect(Theme.innerRadius)
                     }
 
                     if !ctl.isLive && ctl.duration > 0 {
@@ -361,7 +361,7 @@ struct AVStreamView: View {
                         }
                     }
                     .padding(.horizontal, 6).padding(.vertical, 6)
-                    .liquidCapsule()
+                    .playerChromeCapsule()
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, max(0, 38 - UIApplication.shared.bottomSafeInset))
@@ -460,7 +460,7 @@ struct AVStreamView: View {
                 .foregroundStyle(prominent ? Theme.accent : .white)
                 .frame(minHeight: 44)
                 .padding(.horizontal, 18)
-                .liquidCapsule()
+                .playerChromeCapsule()
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
