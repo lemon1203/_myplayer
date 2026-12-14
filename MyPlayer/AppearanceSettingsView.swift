@@ -171,13 +171,14 @@ struct AppearanceSettingsView: View {
     private var customSwatch: some View {
         if useCustomAccent, !customAccentHex.isEmpty,
            let c = UInt32(customAccentHex, radix: 16) {
-            ZStack {
-                Circle()
-                    .fill(Color(hex: c))
+             ZStack {
+                 Circle()
+                     .fill(Color(hex: c))
                 Circle()
                     .strokeBorder(Theme.overlay(0.18), lineWidth: 1)
             }
             .frame(width: 26, height: 26)
+            .accessibilityHidden(true)
         } else {
             ZStack {
                 Circle().strokeBorder(
@@ -187,8 +188,8 @@ struct AppearanceSettingsView: View {
                 Circle().strokeBorder(Theme.overlay(0.06), lineWidth: 1)
             }
             .frame(width: 26, height: 26)
+            .accessibilityHidden(true)
         }
-        .accessibilityHidden(true)
     }
 
     private func applyCustomColor(_ c: Color) {
