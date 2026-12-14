@@ -158,29 +158,7 @@ struct RootView: View {
     private var tabBar: some View {
         HStack(spacing: 0) {
             ForEach(Tab.allCases, id: \.rawValue) { t in
-                Button {
-                    setDockMinimized(false)
-                    lastScrollOffset = 0
-                    if tm.reduceMotion {
-                        tab = t
-                    } else {
-                        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { tab = t }
-                    }
-                } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: t.icon)
-                            .font(.body.weight(.medium))
-                        Text(t.title)
-                            .font(.caption2.weight(.medium))
-                    }
-                    .foregroundStyle(tab == t ? Theme.accent : Theme.textSecondary)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 52)
-                    .contentShape(Rectangle())
-                }
-                .accessibilityLabel(t.title)
-                .accessibilityValue(tab == t ? "已选中" : "未选中")
-                .accessibilityAddTraits(tab == t ? .isSelected : [])
+                tabButton(t)
             }
         }
         .padding(.horizontal, 6)
@@ -191,5 +169,32 @@ struct RootView: View {
         // 若只在安全区内（34pt + 8pt = 42pt）会明显偏高。
         .padding(.bottom, 19)
         .ignoresSafeArea(.container, edges: .bottom)
+    }
+
+    private func tabButton(_ t: Tab) -> some View {
+        Button {
+            setDockMinimized(false)
+            lastScrollOffset = 0
+            if tm.reduceMotion {
+                tab = t
+            } else {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { tab = t }
+            }
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: t.icon)
+                    .font(.body.weight(.medium))
+                Text(t.title)
+                    .font(.caption2.weight(.medium))
+            }
+            .foregroundStyle(tab == t ? Theme.accent : Theme.textSecondary)
+            .frame(maxWidth: .infinity)
+            .frame(height: 52)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(t.title)
+        .accessibilityValue(tab == t ? "已选中" : "未选中")
+        .accessibilityAddTraits(tab == t ? AccessibilityTraits.isSelected : AccessibilityTraits())
     }
 }

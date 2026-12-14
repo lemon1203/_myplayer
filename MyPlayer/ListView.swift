@@ -1011,15 +1011,15 @@ struct ShimmerBar: View {
                     moving = true
                 }
             }
-            .onChange(of: reduceMotion) { newValue in
-                guard !newValue else {
-                    moving = false
-                    return
-                }
+        .onChange(of: reduceMotion) { newValue in
+            if newValue {
+                moving = false
+            } else {
                 withAnimation(.linear(duration: 1.25).repeatForever(autoreverses: false)) {
                     moving = true
                 }
             }
+        }
         }
         .allowsHitTesting(false)
     }

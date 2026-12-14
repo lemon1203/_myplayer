@@ -497,7 +497,9 @@ struct SettingsView: View {
         if reduceMotion {
             changes()
         } else {
-            withAnimation(.easeInOut(duration: 0.18), changes)
+            withAnimation(.easeInOut(duration: 0.18)) {
+                changes()
+            }
         }
     }
 

@@ -7,7 +7,13 @@ import UIKit
 private func higAnimate(_ reduceMotion: Bool,
                         _ animation: Animation = .default,
                         _ changes: () -> Void) {
-    if reduceMotion { changes() } else { withAnimation(animation, changes) }
+    if reduceMotion {
+        changes()
+    } else {
+        withAnimation(animation) {
+            changes()
+        }
+    }
 }
 
 /// 媒体库存储：截图与录像
