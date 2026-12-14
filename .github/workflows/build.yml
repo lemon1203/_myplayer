@@ -75,7 +75,7 @@ jobs:
 
       - name: Build
         run: |
-          set -o pipefail
+          set +e
           xcodebuild \
             -workspace MyPlayer.xcworkspace \
             -scheme MyPlayer \
@@ -86,7 +86,16 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             ONLY_ACTIVE_ARCH=NO \
-            build 2>&1 | tail -150
+            build 2>&1 | tee /tmp/myplayer-xcodebuild.log
+          status=${PIPESTATUS[0]}
+
+          echo "===== BUILD ERRORS ====="
+          grep -n -A 8 -B 8 "error:" /tmp/myplayer-xcodebuild.log || true
+
+          echo "===== BUILD LOG TAIL ====="
+          tail -150 /tmp/myplayer-xcodebuild.log
+
+          exit $status
 
       - name: Package ipa
         run: |
