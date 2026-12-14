@@ -338,44 +338,121 @@ final class CaptureStore: ObservableObject {
     }
 }
 
-/// 多选操作条（截图册与录像库共用）
-struct SelectionBar: View {
-    let count: Int
+/// iPlayer 文件夹详情页顶部：初始右上进入选择；选择模式左边全选、右边 ⋯ / 退出。
+struct CaptureFolderHeader: View {
+    let selecting: Bool
+    let selectedCount: Int
     let total: Int
-    let onAll: () -> Void
+    let onBack: () -> Void
+    let onEnterSelection: () -> Void
+    let onToggleSelectAll: () -> Void
+    let onExitSelection: () -> Void
+    let onShare: () -> Void
     let onExport: () -> Void
     let onDelete: () -> Void
+    let onExportDelete: () -> Void
+
     @ObservedObject private var tm = ThemeManager.shared
 
     var body: some View {
-        HStack(spacing: 10) {
-            Button(count == total ? "取消全选" : "全选", action: onAll)
-                .font(.footnote.weight(.medium))
+        HStack(spacing: 8) {
+            PlayerCircleButton(symbol: "chevron.left", label: "返回", tint: Theme.textPrimary, action: onBack)
+
+            if selecting {
+                Button(action: onToggleSelectAll) {
+                    Image(systemName: allSelected ? "checkmark.circle.fill" : "checkmark.circle")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                        .frame(width: 44, height: 44)
+                        .liquidCircle()
+                }
+                .buttonStyle(.plain)
+                .disabled(total == 0)
+                .accessibilityLabel(allSelected ? "取消全选" : "全选")
+            }
+
+            Spacer(minLength: 0)
+
+            Text("详情")
+                .font(.headline)
                 .foregroundStyle(Theme.textPrimary)
-                .padding(.horizontal, 14).padding(.vertical, 10)
+
+            Spacer(minLength: 0)
+
+            if selecting {
+                HStack(spacing: 0) {
+                    Menu {
+                        Button { onShare() } label: {
+                            Label("分享", systemImage: "square.and.arrow.up")
+                        }
+                        Button { onExport() } label: {
+                            Label("导入相册", systemImage: "square.and.arrow.down")
+                        }
+                        Button(role: .destructive) {
+                            onDelete()
+                        } label: {
+                            Label("永久删除", systemImage: "trash")
+                        }
+                        Button(role: .destructive) {
+                            onExportDelete()
+                        } label: {
+                            Label("导入相册并删除", systemImage: "trash.slash")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(selectedCount > 0 ? Theme.accent : Theme.textTertiary)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(selectedCount == 0)
+
+                    Rectangle()
+                        .fill(Theme.divider)
+                        .frame(width: 0.5, height: 20)
+                        .padding(.horizontal, 2)
+
+                    Button(action: onExitSelection) {
+                        Image(systemName: "arrow.uturn.backward")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(Theme.accent)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("退出选择")
+                }
+                .frame(height: 44)
                 .liquidCapsule()
-
-            Button(action: onExport) {
-                Text("导出到相册（\(count)）")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(count > 0 ? Theme.textPrimary : Theme.textTertiary)
-                    .padding(.horizontal, 14).padding(.vertical, 10)
-                    .background(count > 0 ? Theme.overlay(0.16) : Theme.overlay(0.08),
-                                in: Capsule())
+            } else {
+                Button(action: onEnterSelection) {
+                    FolderUpArrowIcon()
+                        .foregroundStyle(Theme.accent)
+                        .frame(width: 44, height: 44)
+                        .liquidCircle()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("选择内容")
             }
-            .disabled(count == 0)
-
-            Button(action: onDelete) {
-                Text("删除（\(count)）")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(count > 0 ? Theme.textOnAccent : Theme.textTertiary)
-                    .padding(.horizontal, 14).padding(.vertical, 10)
-                    .background(count > 0 ? Theme.accent : Theme.overlay(0.12), in: Capsule())
-            }
-            .disabled(count == 0)
         }
-        .padding(.bottom, 100)
+        .padding(.horizontal, 16).padding(.top, 10)
         .preferredColorScheme(tm.resolvedColorScheme)
+    }
+
+    private var allSelected: Bool { total > 0 && selectedCount == total }
+}
+
+/// 文件夹图标 + 中间向上箭头，对齐 iPlayer 初始详情页右上按钮。
+struct FolderUpArrowIcon: View {
+    var body: some View {
+        ZStack {
+            Image(systemName: "folder")
+                .font(.system(size: 20, weight: .medium))
+            Image(systemName: "arrow.up")
+                .font(.system(size: 9, weight: .bold))
+                .offset(y: 2)
+        }
     }
 }
 
@@ -494,29 +571,32 @@ struct ShotsView: View {
 
             // 房间页眉固定在顶部，不随滚动、不被缩略图抢点击（返回按钮绝对可见）
             if let group = selectedGroup {
-                folderHeader(name: group.name, count: group.urls.count)
-            }
-
-            if selecting, let group = selectedGroup {
-                VStack {
-                    Spacer()
-                    SelectionBar(
-                        count: picked.count,
-                        total: group.urls.count,
-                        onAll: { picked = picked.count == group.urls.count ? [] : Set(group.urls) },
-                        onExport: {
-                            let urls = Array(picked)
-                            HUD.shared.showLoading("正在导出 \(urls.count) 张截图...")
-                            store.exportAllToAlbum(urls, kind: .shots) { n in
-                                HUD.shared.hideLoading()
-                                flash("已导出 \(n) 张到相册")
-                                picked.removeAll()
-                                selecting = false
-                            }
-                        },
-                        onDelete: { requestDeleteShots(Array(picked)) }
-                    )
-                }
+                CaptureFolderHeader(
+                    selecting: selecting,
+                    selectedCount: picked.count,
+                    total: group.urls.count,
+                    onBack: {
+                        preview = nil
+                        selectedGroup = nil
+                        picked.removeAll()
+                        selecting = false
+                    },
+                    onEnterSelection: {
+                        picked.removeAll()
+                        selecting = true
+                    },
+                    onToggleSelectAll: {
+                        picked = picked.count == group.urls.count ? [] : Set(group.urls)
+                    },
+                    onExitSelection: {
+                        picked.removeAll()
+                        selecting = false
+                    },
+                    onShare: { shareSelectedShots() },
+                    onExport: { exportSelectedShots() },
+                    onDelete: { requestDeleteShots(Array(picked)) },
+                    onExportDelete: { exportAndDeleteSelectedShots() }
+                )
             }
 
             if let t = toast { toastView(t) }
@@ -546,9 +626,6 @@ struct ShotsView: View {
         } message: {
             Text("确认要删除「\(pendingFolderDelete?.name ?? "")」里的全部 \(pendingFolderDelete?.urls.count ?? 0) 张截图吗？")
         }
-        .sheet(isPresented: $showShare) {
-            ShareSheet(items: shareItems)
-        }
         .alert("删除截图", isPresented: $confirmDeleteURLs) {
             Button("取消", role: .cancel) { pendingDeleteURLs = [] }
             Button("删除", role: .destructive) { performDeleteShots() }
@@ -573,108 +650,41 @@ struct ShotsView: View {
         .padding(.top, 14)
     }
 
-    /// 房间内页眉：返回 + 房间名 + 张数
-    private func folderHeader(name: String, count: Int) -> some View {
-        HStack(spacing: 8) {
-            PlayerCircleButton(symbol: "chevron.left", label: "返回", tint: Theme.textPrimary) {
-                preview = nil                 // 防止残留的预览盖住返回后的主界面
-                selectedGroup = nil
-                picked.removeAll()
-            }
-
-            if selecting {
-                PlayerCircleButton(symbol: "checkmark.circle.fill",
-                                   label: "完成",
-                                   tint: Theme.accent) {
-                    selecting = false
-                    picked.removeAll()
-                }
-            }
-
-            Spacer()
-
-            Text("详情")
-                .font(.headline)
-                .foregroundStyle(Theme.textPrimary)
-
-            Spacer()
-
-            if selecting {
-                Menu {
-                    groupMenu()
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(Theme.accent)
-                        .frame(width: 44, height: 44)
-                        .liquidCircle()
-                }
-
-                PlayerCircleButton(symbol: "arrow.uturn.backward", label: "分享", tint: Theme.accent) {
-                    shareCurrentGroup()
-                }
-            } else {
-                Menu {
-                    groupMenu()
-                } label: {
-                    Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(Theme.accent)
-                        .frame(width: 44, height: 44)
-                        .liquidCircle()
-                }
-            }
-        }
-        .padding(.horizontal, 16).padding(.top, 10)
-    }
-
-    /// 文件夹菜单（分享 / 导入相册 / 永久删除 / 导入相册并删除）
-    @ViewBuilder
-    private func groupMenu() -> some View {
-        Button {
-            shareCurrentGroup()
-        } label: { Label("分享", systemImage: "square.and.arrow.up") }
-
-        Button {
-            exportCurrentGroup()
-        } label: { Label("导入相册", systemImage: "square.and.arrow.down") }
-
-        Button(role: .destructive) {
-            if let g = selectedGroup {
-                pendingFolderDelete = g
-                confirmFolderDelete = true
-            }
-        } label: { Label("永久删除", systemImage: "trash") }
-
-        Button(role: .destructive) {
-            exportAndDeleteCurrentGroup()
-        } label: { Label("导入相册并删除", systemImage: "trash.slash") }
-    }
-
-    private func shareCurrentGroup() {
-        guard let g = selectedGroup else { return }
-        shareItems = g.urls
+    private func shareSelectedShots() {
+        guard !picked.isEmpty else { return }
+        shareItems = Array(picked)
         showShare = true
     }
 
-    private func exportCurrentGroup() {
-        guard let g = selectedGroup else { return }
-        HUD.shared.showLoading("正在导出 \(g.urls.count) 张...")
-        store.exportAllToAlbum(g.urls, kind: .shots) { n in
+    private func exportSelectedShots() {
+        guard !picked.isEmpty else { return }
+        let urls = Array(picked)
+        HUD.shared.showLoading("正在导出 \(urls.count) 张...")
+        store.exportAllToAlbum(urls, kind: .shots) { n in
             HUD.shared.hideLoading()
             flash("已导出 \(n) 张到相册")
+            picked.removeAll()
+            selecting = false
         }
     }
 
-    private func exportAndDeleteCurrentGroup() {
-        guard let g = selectedGroup else { return }
-        HUD.shared.showLoading("正在导出 \(g.urls.count) 张...")
-        store.exportAllToAlbum(g.urls, kind: .shots) { n in
+    private func exportAndDeleteSelectedShots() {
+        guard !picked.isEmpty else { return }
+        let urls = Array(picked)
+        HUD.shared.showLoading("正在导出 \(urls.count) 张...")
+        store.exportAllToAlbum(urls, kind: .shots) { n in
             HUD.shared.hideLoading()
-            store.delete(g.urls)
-            selectedGroup = nil
+            store.delete(urls)
+            picked.removeAll()
+            selecting = false
+            selectedGroup = refreshedSelectedGroup()
             flash("已导出 \(n) 张并删除")
         }
+    }
+
+    private func refreshedSelectedGroup() -> CaptureStore.Group? {
+        guard let tag = selectedGroup?.tag else { return nil }
+        return store.groups(.shots).first { $0.tag == tag }
     }
 
     /// 房间文件夹格子：封面用该组第一张，角标显示张数
@@ -802,8 +812,10 @@ struct ShotsView: View {
         pendingDeleteURLs = []
         picked.removeAll()
         selecting = false
-        // 删空后退回文件夹首页
-        if let tag = tag, !store.shots.contains(where: { store.tag(of: $0) == tag }) {
+        // 删除后刷新文件夹快照；删空则退回文件夹首页。
+        if let tag = tag {
+            selectedGroup = store.groups(.shots).first { $0.tag == tag }
+        } else {
             selectedGroup = nil
         }
         flash("已删除")
@@ -1012,29 +1024,32 @@ struct RecordsView: View {
 
             // 房间页眉固定在顶部，不随滚动、不被缩略图抢点击（返回按钮绝对可见）
             if let group = selectedGroup {
-                recordFolderHeader(name: group.name, count: group.urls.count)
-            }
-
-            if selecting, let group = selectedGroup {
-                VStack {
-                    Spacer()
-                    SelectionBar(
-                        count: picked.count,
-                        total: group.urls.count,
-                        onAll: { picked = picked.count == group.urls.count ? [] : Set(group.urls) },
-                        onExport: {
-                            let urls = Array(picked)
-                            HUD.shared.showLoading("正在导出 \(urls.count) 个录像...")
-                            store.exportAllToAlbum(urls, kind: .records) { n in
-                                HUD.shared.hideLoading()
-                                flash("已导出 \(n) 个到相册")
-                                picked.removeAll()
-                                selecting = false
-                            }
-                        },
-                        onDelete: { requestDeleteRecords(Array(picked)) }
-                    )
-                }
+                CaptureFolderHeader(
+                    selecting: selecting,
+                    selectedCount: picked.count,
+                    total: group.urls.count,
+                    onBack: {
+                        playing = nil
+                        selectedGroup = nil
+                        picked.removeAll()
+                        selecting = false
+                    },
+                    onEnterSelection: {
+                        picked.removeAll()
+                        selecting = true
+                    },
+                    onToggleSelectAll: {
+                        picked = picked.count == group.urls.count ? [] : Set(group.urls)
+                    },
+                    onExitSelection: {
+                        picked.removeAll()
+                        selecting = false
+                    },
+                    onShare: { shareSelectedRecords() },
+                    onExport: { exportSelectedRecords() },
+                    onDelete: { requestDeleteRecords(Array(picked)) },
+                    onExportDelete: { exportAndDeleteSelectedRecords() }
+                )
             }
 
             if let t = toast { toastView(t) }
@@ -1085,108 +1100,41 @@ struct RecordsView: View {
         .padding(.top, 14)
     }
 
-    /// 房间内页眉：返回 + 房间名 + 个数
-    private func recordFolderHeader(name: String, count: Int) -> some View {
-        HStack(spacing: 8) {
-            PlayerCircleButton(symbol: "chevron.left", label: "返回", tint: Theme.textPrimary) {
-                playing = nil                 // 防止残留的播放页盖住返回后的主界面
-                selectedGroup = nil
-                picked.removeAll()
-            }
-
-            if selecting {
-                PlayerCircleButton(symbol: "checkmark.circle.fill",
-                                   label: "完成",
-                                   tint: Theme.accent) {
-                    selecting = false
-                    picked.removeAll()
-                }
-            }
-
-            Spacer()
-
-            Text("详情")
-                .font(.headline)
-                .foregroundStyle(Theme.textPrimary)
-
-            Spacer()
-
-            if selecting {
-                Menu {
-                    groupMenu()
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(Theme.accent)
-                        .frame(width: 44, height: 44)
-                        .liquidCircle()
-                }
-
-                PlayerCircleButton(symbol: "arrow.uturn.backward", label: "分享", tint: Theme.accent) {
-                    shareCurrentGroup()
-                }
-            } else {
-                Menu {
-                    groupMenu()
-                } label: {
-                    Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(Theme.accent)
-                        .frame(width: 44, height: 44)
-                        .liquidCircle()
-                }
-            }
-        }
-        .padding(.horizontal, 16).padding(.top, 10)
-    }
-
-    /// 文件夹菜单（分享 / 导入相册 / 永久删除 / 导入相册并删除）
-    @ViewBuilder
-    private func groupMenu() -> some View {
-        Button {
-            shareCurrentGroup()
-        } label: { Label("分享", systemImage: "square.and.arrow.up") }
-
-        Button {
-            exportCurrentGroup()
-        } label: { Label("导入相册", systemImage: "square.and.arrow.down") }
-
-        Button(role: .destructive) {
-            if let g = selectedGroup {
-                pendingFolderDelete = g
-                confirmFolderDelete = true
-            }
-        } label: { Label("永久删除", systemImage: "trash") }
-
-        Button(role: .destructive) {
-            exportAndDeleteCurrentGroup()
-        } label: { Label("导入相册并删除", systemImage: "trash.slash") }
-    }
-
-    private func shareCurrentGroup() {
-        guard let g = selectedGroup else { return }
-        shareItems = g.urls
+    private func shareSelectedRecords() {
+        guard !picked.isEmpty else { return }
+        shareItems = Array(picked)
         showShare = true
     }
 
-    private func exportCurrentGroup() {
-        guard let g = selectedGroup else { return }
-        HUD.shared.showLoading("正在导出 \(g.urls.count) 个录像...")
-        store.exportAllToAlbum(g.urls, kind: .records) { n in
+    private func exportSelectedRecords() {
+        guard !picked.isEmpty else { return }
+        let urls = Array(picked)
+        HUD.shared.showLoading("正在导出 \(urls.count) 个录像...")
+        store.exportAllToAlbum(urls, kind: .records) { n in
             HUD.shared.hideLoading()
             flash("已导出 \(n) 个到相册")
+            picked.removeAll()
+            selecting = false
         }
     }
 
-    private func exportAndDeleteCurrentGroup() {
-        guard let g = selectedGroup else { return }
-        HUD.shared.showLoading("正在导出 \(g.urls.count) 个录像...")
-        store.exportAllToAlbum(g.urls, kind: .records) { n in
+    private func exportAndDeleteSelectedRecords() {
+        guard !picked.isEmpty else { return }
+        let urls = Array(picked)
+        HUD.shared.showLoading("正在导出 \(urls.count) 个录像...")
+        store.exportAllToAlbum(urls, kind: .records) { n in
             HUD.shared.hideLoading()
-            store.delete(g.urls)
-            selectedGroup = nil
+            store.delete(urls)
+            picked.removeAll()
+            selecting = false
+            selectedGroup = refreshedSelectedGroup()
             flash("已导出 \(n) 个并删除")
         }
+    }
+
+    private func refreshedSelectedGroup() -> CaptureStore.Group? {
+        guard let tag = selectedGroup?.tag else { return nil }
+        return store.groups(.records).first { $0.tag == tag }
     }
 
     /// 房间文件夹格子：视频图标 + 名字 + 个数
@@ -1313,7 +1261,9 @@ struct RecordsView: View {
         pendingDeleteURLs = []
         picked.removeAll()
         selecting = false
-        if let tag = tag, !store.records.contains(where: { store.tag(of: $0) == tag }) {
+        if let tag = tag {
+            selectedGroup = store.groups(.records).first { $0.tag == tag }
+        } else {
             selectedGroup = nil
         }
         flash("已删除")
