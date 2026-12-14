@@ -139,7 +139,8 @@ final class StreamStore: ObservableObject {
             save()
             return false    // 已存在
         }
-        items.insert(item, at: 0)
+        // 新链接追加到列表末尾，已有卡片顺序保持不变。
+        items.append(item)
         save()
         // 添加瞬间立即探测在线 + 抓封面（不等 60 秒定时器），对齐 iPlayer
         probeItemImmediately(item)

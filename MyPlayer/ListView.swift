@@ -51,9 +51,8 @@ struct MediaView: View {
 
     /// 正常模式显示未隐藏项；隐藏模式只显示隐藏项（同一套卡片布局）
     private var visibleItems: [StreamItem] {
-        var list = store.items.filter { showHiddenMode ? $0.isHidden : !$0.isHidden }
-        list.sort { $0.addedAt > $1.addedAt }
-        return list
+        // 直接使用 store.items 的持久化顺序：老数据保持既有显示顺序，新添加项已 append 到末尾。
+        store.items.filter { showHiddenMode ? $0.isHidden : !$0.isHidden }
     }
 
     /// 按平台分组（分组显示开启时用）
