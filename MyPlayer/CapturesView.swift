@@ -545,6 +545,7 @@ struct ShotsView: View {
     @State private var picked: Set<URL> = []
     @State private var confirmClear = false
     @State private var selectedGroup: CaptureStore.Group?
+    @State private var folderDragOffset: CGFloat = 0
     @State private var pendingFolderDelete: CaptureStore.Group?
     @State private var confirmFolderDelete = false
     @State private var shareItems: [Any] = []
@@ -557,72 +558,26 @@ struct ShotsView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    if let group = selectedGroup {
-                        // 房间内：顶部留白给固定页眉，下面是该房间的截图网格
-                        Color.clear.frame(height: 60)
-                        LazyVGrid(columns: cols, spacing: 2) {
-                            ForEach(group.urls, id: \.self) { url in
-                                cell(url)
-                            }
-                        }
-                    } else {
-                        header
-                        if store.shots.isEmpty {
-                            emptyBlock
-                        } else {
-                            // 首页：按房间分组的列表行（照 iPlayer）
-                            LazyVStack(spacing: 10) {
-                                ForEach(store.groups(.shots)) { g in
-                                    FolderRow(group: g, kind: "截图", isShot: true) {
-                                        selectedGroup = g
-                                    }
-                                }
-                            }
-                            .padding(.horizontal, 16)
-                        }
-                    }
-                }
-                .padding(.bottom, 110)
-                .background(alignment: .top) { RootScrollOffsetReader() }
-            }
-            .scrollIndicators(.hidden)
-            .trackRootScroll()
-            .onAppear { store.reload() }
+            homeScroll
+                .allowsHitTesting(selectedGroup == nil)
+                .accessibilityHidden(selectedGroup != nil)
 
-            // 房间页眉固定在顶部，不随滚动、不被缩略图抢点击（返回按钮绝对可见）
             if let group = selectedGroup {
-                CaptureFolderHeader(
-                    selecting: selecting,
-                    selectedCount: picked.count,
-                    total: group.urls.count,
-                    onBack: {
-                        preview = nil
-                        selectedGroup = nil
-                        picked.removeAll()
-                        selecting = false
-                    },
-                    onEnterSelection: {
-                        picked.removeAll()
-                        selecting = true
-                    },
-                    onToggleSelectAll: {
-                        picked = picked.count == group.urls.count ? [] : Set(group.urls)
-                    },
-                    onExitSelection: {
-                        picked.removeAll()
-                        selecting = false
-                    },
-                    onShare: { shareSelectedShots() },
-                    onExport: { exportSelectedShots() },
-                    onDelete: { requestDeleteShots(Array(picked)) },
-                    onExportDelete: { exportAndDeleteSelectedShots() }
-                )
+                folderDetail(group)
+                    .background(Theme.bgGradient.ignoresSafeArea())
+                    .shadow(color: .black.opacity(folderDragOffset > 0 ? 0.18 : 0),
+                            radius: 12, x: -4)
+                    .offset(x: folderDragOffset)
+                    .transition(.move(edge: .trailing))
+                    .simultaneousGesture(folderBackGesture)
+                    .zIndex(1)
             }
 
             if let t = toast {
-                if undoAction != nil { undoToastView(t) } else { toastView(t) }
+                Group {
+                    if undoAction != nil { undoToastView(t) } else { toastView(t) }
+                }
+                .zIndex(2)
             }
         }
         .fullScreenCover(item: $preview) { p in
@@ -658,6 +613,147 @@ struct ShotsView: View {
             Text(pendingDeleteURLs.count == 1
                  ? "确认要删除这张截图吗？"
                  : "确认要删除选中的 \(pendingDeleteURLs.count) 张截图吗？")
+        }
+    }
+
+    /// 文件夹首页：始终保留在底层，详情页自定义右滑返回时可以实时露出真实首页内容。
+    private var homeScroll: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                header
+                if store.shots.isEmpty {
+                    emptyBlock
+                } else {
+                    // 首页：按房间分组的列表行（照 iPlayer）
+                    LazyVStack(spacing: 10) {
+                        ForEach(store.groups(.shots)) { g in
+                            FolderRow(group: g, kind: "截图", isShot: true) {
+                                openFolder(g)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+            }
+            .padding(.bottom, 110)
+            .background(alignment: .top) {
+                if selectedGroup == nil { RootScrollOffsetReader() }
+            }
+        }
+        .scrollIndicators(.hidden)
+        .trackRootScroll()
+        .onAppear { store.reload() }
+    }
+
+    /// 房间内：固定页眉 + 截图网格。独立一层，便于做跟手右滑转场。
+    private func folderDetail(_ group: CaptureStore.Group) -> some View {
+        ZStack(alignment: .top) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Color.clear.frame(height: 60)
+                    LazyVGrid(columns: cols, spacing: 2) {
+                        ForEach(group.urls, id: \.self) { url in
+                            cell(url)
+                        }
+                    }
+                }
+                .padding(.bottom, 110)
+                .background(alignment: .top) { RootScrollOffsetReader() }
+            }
+            .scrollIndicators(.hidden)
+            .trackRootScroll()
+
+            CaptureFolderHeader(
+                selecting: selecting,
+                selectedCount: picked.count,
+                total: group.urls.count,
+                onBack: { closeFolder() },
+                onEnterSelection: {
+                    picked.removeAll()
+                    selecting = true
+                },
+                onToggleSelectAll: {
+                    picked = picked.count == group.urls.count ? [] : Set(group.urls)
+                },
+                onExitSelection: {
+                    picked.removeAll()
+                    selecting = false
+                },
+                onShare: { shareSelectedShots() },
+                onExport: { exportSelectedShots() },
+                onDelete: { requestDeleteShots(Array(picked)) },
+                onExportDelete: { exportAndDeleteSelectedShots() }
+            )
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .contentShape(Rectangle())
+    }
+
+    /// 详情页右滑返回：水平意图明确时跟手移动；超过阈值或甩动速度足够即滑出返回首页。
+    private var folderBackGesture: some Gesture {
+        DragGesture(minimumDistance: 18, coordinateSpace: .global)
+            .onChanged { value in
+                guard selectedGroup != nil else { return }
+                let dx = value.translation.width
+                let dy = value.translation.height
+                if folderDragOffset == 0 {
+                    guard dx > 0, dx > abs(dy) * 1.25 else { return }
+                }
+                folderDragOffset = max(0, dx)
+            }
+            .onEnded { value in
+                guard selectedGroup != nil else { return }
+                let dx = value.translation.width
+                let dy = value.translation.height
+                let horizontal = dx > 0 && dx > abs(dy) * 1.25
+                if horizontal, dx > 96 || value.predictedEndTranslation.width > 180 {
+                    closeFolder(keepingDragOffset: true)
+                } else {
+                    resetFolderDrag()
+                }
+            }
+    }
+
+    private func openFolder(_ g: CaptureStore.Group) {
+        preview = nil
+        picked.removeAll()
+        selecting = false
+        folderDragOffset = 0
+        if reduceMotion {
+            selectedGroup = g
+        } else {
+            withAnimation(.easeInOut(duration: 0.28)) { selectedGroup = g }
+        }
+    }
+
+    private func closeFolder(keepingDragOffset: Bool = false) {
+        preview = nil
+        picked.removeAll()
+        selecting = false
+        if reduceMotion {
+            folderDragOffset = 0
+            selectedGroup = nil
+        } else {
+            withAnimation(.easeInOut(duration: 0.26)) {
+                selectedGroup = nil
+                if !keepingDragOffset { folderDragOffset = 0 }
+            }
+            if keepingDragOffset {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    if selectedGroup == nil { folderDragOffset = 0 }
+                }
+            }
+        }
+    }
+
+    private func resetFolderDrag() {
+        guard folderDragOffset != 0 else { return }
+        if reduceMotion {
+            folderDragOffset = 0
+        } else {
+            withAnimation(.interactiveSpring(response: 0.32, dampingFraction: 0.86)) {
+                folderDragOffset = 0
+            }
         }
     }
 
@@ -767,8 +863,7 @@ struct ShotsView: View {
             .padding(10)
         }
         .onTapGesture {
-            preview = nil                    // 进文件夹先清掉可能残留的预览
-            selectedGroup = g
+            openFolder(g)
         }
         .contextMenu {
             Button(role: .destructive) {
@@ -1185,6 +1280,7 @@ struct RecordsView: View {
     @State private var picked: Set<URL> = []
     @State private var confirmClear = false
     @State private var selectedGroup: CaptureStore.Group?
+    @State private var folderDragOffset: CGFloat = 0
     @State private var pendingFolderDelete: CaptureStore.Group?
     @State private var confirmFolderDelete = false
     @State private var pendingDeleteURLs: [URL] = []
@@ -1194,74 +1290,26 @@ struct RecordsView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    if let group = selectedGroup {
-                        // 房间内：顶部留白给固定页眉
-                        Color.clear.frame(height: 60)
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: 3),
-                                  spacing: 3) {
-                            ForEach(group.urls, id: \.self) { url in
-                                recordCell(url)
-                            }
-                        }
-                        .padding(.horizontal, 3)
-                        .padding(.horizontal, 16)
-                    } else {
-                        header
-                        if store.records.isEmpty {
-                            emptyBlock
-                        } else {
-                            LazyVStack(spacing: 10) {
-                                ForEach(store.groups(.records)) { g in
-                                    FolderRow(group: g, kind: "录像", isShot: false) {
-                                        selectedGroup = g
-                                    }
-                                }
-                            }
-                            .padding(.horizontal, 16)
-                        }
-                    }
-                }
-                .padding(.bottom, 110)
-                .background(alignment: .top) { RootScrollOffsetReader() }
-            }
-            .scrollIndicators(.hidden)
-            .trackRootScroll()
-            .onAppear { store.reload() }
+            homeScroll
+                .allowsHitTesting(selectedGroup == nil)
+                .accessibilityHidden(selectedGroup != nil)
 
-            // 房间页眉固定在顶部，不随滚动、不被缩略图抢点击（返回按钮绝对可见）
             if let group = selectedGroup {
-                CaptureFolderHeader(
-                    selecting: selecting,
-                    selectedCount: picked.count,
-                    total: group.urls.count,
-                    onBack: {
-                        playing = nil
-                        selectedGroup = nil
-                        picked.removeAll()
-                        selecting = false
-                    },
-                    onEnterSelection: {
-                        picked.removeAll()
-                        selecting = true
-                    },
-                    onToggleSelectAll: {
-                        picked = picked.count == group.urls.count ? [] : Set(group.urls)
-                    },
-                    onExitSelection: {
-                        picked.removeAll()
-                        selecting = false
-                    },
-                    onShare: { shareSelectedRecords() },
-                    onExport: { exportSelectedRecords() },
-                    onDelete: { requestDeleteRecords(Array(picked)) },
-                    onExportDelete: { exportAndDeleteSelectedRecords() }
-                )
+                folderDetail(group)
+                    .background(Theme.bgGradient.ignoresSafeArea())
+                    .shadow(color: .black.opacity(folderDragOffset > 0 ? 0.18 : 0),
+                            radius: 12, x: -4)
+                    .offset(x: folderDragOffset)
+                    .transition(.move(edge: .trailing))
+                    .simultaneousGesture(folderBackGesture)
+                    .zIndex(1)
             }
 
             if let t = toast {
-                if undoAction != nil { undoToastView(t) } else { toastView(t) }
+                Group {
+                    if undoAction != nil { undoToastView(t) } else { toastView(t) }
+                }
+                .zIndex(2)
             }
         }
         .fullScreenCover(item: $playing) { p in
@@ -1294,6 +1342,148 @@ struct RecordsView: View {
             Text(pendingDeleteURLs.count == 1
                  ? "确认要删除这个录像吗？"
                  : "确认要删除选中的 \(pendingDeleteURLs.count) 个录像吗？")
+        }
+    }
+
+    /// 录像首页：保留在底层，详情右滑返回时实时露出真实首页。
+    private var homeScroll: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                header
+                if store.records.isEmpty {
+                    emptyBlock
+                } else {
+                    LazyVStack(spacing: 10) {
+                        ForEach(store.groups(.records)) { g in
+                            FolderRow(group: g, kind: "录像", isShot: false) {
+                                openFolder(g)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+            }
+            .padding(.bottom, 110)
+            .background(alignment: .top) {
+                if selectedGroup == nil { RootScrollOffsetReader() }
+            }
+        }
+        .scrollIndicators(.hidden)
+        .trackRootScroll()
+        .onAppear { store.reload() }
+    }
+
+    /// 录像文件夹详情：固定页眉 + 录像网格，支持跟手右滑返回。
+    private func folderDetail(_ group: CaptureStore.Group) -> some View {
+        ZStack(alignment: .top) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Color.clear.frame(height: 60)
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: 3),
+                              spacing: 3) {
+                        ForEach(group.urls, id: \.self) { url in
+                            recordCell(url)
+                        }
+                    }
+                    .padding(.horizontal, 3)
+                    .padding(.horizontal, 16)
+                }
+                .padding(.bottom, 110)
+                .background(alignment: .top) { RootScrollOffsetReader() }
+            }
+            .scrollIndicators(.hidden)
+            .trackRootScroll()
+
+            CaptureFolderHeader(
+                selecting: selecting,
+                selectedCount: picked.count,
+                total: group.urls.count,
+                onBack: { closeFolder() },
+                onEnterSelection: {
+                    picked.removeAll()
+                    selecting = true
+                },
+                onToggleSelectAll: {
+                    picked = picked.count == group.urls.count ? [] : Set(group.urls)
+                },
+                onExitSelection: {
+                    picked.removeAll()
+                    selecting = false
+                },
+                onShare: { shareSelectedRecords() },
+                onExport: { exportSelectedRecords() },
+                onDelete: { requestDeleteRecords(Array(picked)) },
+                onExportDelete: { exportAndDeleteSelectedRecords() }
+            )
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .contentShape(Rectangle())
+    }
+
+    private var folderBackGesture: some Gesture {
+        DragGesture(minimumDistance: 18, coordinateSpace: .global)
+            .onChanged { value in
+                guard selectedGroup != nil else { return }
+                let dx = value.translation.width
+                let dy = value.translation.height
+                if folderDragOffset == 0 {
+                    guard dx > 0, dx > abs(dy) * 1.25 else { return }
+                }
+                folderDragOffset = max(0, dx)
+            }
+            .onEnded { value in
+                guard selectedGroup != nil else { return }
+                let dx = value.translation.width
+                let dy = value.translation.height
+                let horizontal = dx > 0 && dx > abs(dy) * 1.25
+                if horizontal, dx > 96 || value.predictedEndTranslation.width > 180 {
+                    closeFolder(keepingDragOffset: true)
+                } else {
+                    resetFolderDrag()
+                }
+            }
+    }
+
+    private func openFolder(_ g: CaptureStore.Group) {
+        playing = nil
+        picked.removeAll()
+        selecting = false
+        folderDragOffset = 0
+        if reduceMotion {
+            selectedGroup = g
+        } else {
+            withAnimation(.easeInOut(duration: 0.28)) { selectedGroup = g }
+        }
+    }
+
+    private func closeFolder(keepingDragOffset: Bool = false) {
+        playing = nil
+        picked.removeAll()
+        selecting = false
+        if reduceMotion {
+            folderDragOffset = 0
+            selectedGroup = nil
+        } else {
+            withAnimation(.easeInOut(duration: 0.26)) {
+                selectedGroup = nil
+                if !keepingDragOffset { folderDragOffset = 0 }
+            }
+            if keepingDragOffset {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    if selectedGroup == nil { folderDragOffset = 0 }
+                }
+            }
+        }
+    }
+
+    private func resetFolderDrag() {
+        guard folderDragOffset != 0 else { return }
+        if reduceMotion {
+            folderDragOffset = 0
+        } else {
+            withAnimation(.interactiveSpring(response: 0.32, dampingFraction: 0.86)) {
+                folderDragOffset = 0
+            }
         }
     }
 
@@ -1402,8 +1592,7 @@ struct RecordsView: View {
         .padding(10)
         .background(Theme.cardFill, in: RoundedRectangle(cornerRadius: 12))
         .onTapGesture {
-            playing = nil                    // 进文件夹先清掉可能残留的播放页
-            selectedGroup = g
+            openFolder(g)
         }
         .contextMenu {
             Button(role: .destructive) {
