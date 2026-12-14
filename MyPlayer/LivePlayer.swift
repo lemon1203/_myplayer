@@ -145,7 +145,7 @@ final class LivePlayer: NSObject {
             AppLog.shared.log("后台录播关闭：切后台，停止录制并保存")
             recorder.stop()
             recordStartedAt = nil
-            AppLog.shared.post("已切后台，录像已自动保存")
+            AppLog.shared.log("已切后台，等待录像落盘结果")
         }
     }
 
@@ -556,8 +556,7 @@ final class LivePlayer: NSObject {
         guard recorder.isRecording else { return }
         recorder.stop()
         recordStartedAt = nil
-        AppLog.shared.log("\(reason)：停止录制并保存")
-        AppLog.shared.post("\(reason)，录像已保存")
+        AppLog.shared.log("\(reason)：停止录制，等待写入器确认")
     }
 
     /// 无音轨时用静音循环保活，保证后台不被挂起（后台录屏依赖）
@@ -1146,23 +1145,44 @@ final class LivePlayer: NSObject {
 
     private func attachRecorderCallbacks() {
         let seg = recorder
-        seg.onFinish = { url, seconds in
-            if let u = url {
-                AppLog.shared.log(String(format: "录制完成 %.0f 秒 → %@", seconds, u.lastPathComponent))
-                AppLog.shared.post("录制完成：\(Int(seconds)) 秒，已保存 \(u.lastPathComponent)")
-                Notifier.post(title: "录像已保存",
-                              body: String(format: "%.0f 秒 · %@", seconds, u.lastPathComponent))
-                DispatchQueue.main.async { HUD.shared.hideLoading() }
-            } else {
-                AppLog.shared.log("录制失败：没有写出文件")
-                AppLog.shared.post("录制失败：没有写出数据")
-                Notifier.post(title: "录像保存失败", body: "没有写出数据")
-                DispatchQueue.main.async { HUD.shared.hideLoading() }
+        seg.onFinish = { url, seconds, failure in
+            DispatchQueue.main.async {
+                HUD.shared.hideLoading()
+                if let u = url, failure == nil {
+                    let visible = String(format: "录制完成：%.0f 秒，已保存 %@", seconds, u.lastPathComponent)
+                    AppLog.shared.log(visible)
+                    StreamStore.shared.presentFeedback(visible)
+                    HUD.shared.show("录制已保存：\(Int(seconds)) 秒", seconds: 3)
+                    if UIApplication.shared.applicationState != .active {
+                        Notifier.requestIfNeeded()
+                        Notifier.post(title: "录像已保存",
+                                      body: String(format: "%.0f 秒 · %@", seconds, u.lastPathComponent))
+                    }
+                } else {
+                    let detail = failure ?? "没有写出数据"
+                    let visible = "录制失败：\(detail)"
+                    AppLog.shared.log(visible)
+                    StreamStore.shared.presentFeedback(visible)
+                    HUD.shared.show(visible, seconds: 3)
+                    if UIApplication.shared.applicationState != .active {
+                        Notifier.requestIfNeeded()
+                        Notifier.post(title: "录像保存失败", body: detail)
+                    }
+                }
             }
         }
         seg.onError = { msg in
-            AppLog.shared.log("录制错误：\(msg)")
-            AppLog.shared.post("录制错误：\(msg)")
+            let visible = "录制失败：\(msg)"
+            DispatchQueue.main.async {
+                HUD.shared.hideLoading()
+                AppLog.shared.log(visible)
+                StreamStore.shared.presentFeedback(visible)
+                HUD.shared.show(visible, seconds: 3)
+                if UIApplication.shared.applicationState != .active {
+                    Notifier.requestIfNeeded()
+                    Notifier.post(title: "录像保存失败", body: msg)
+                }
+            }
         }
     }
 

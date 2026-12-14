@@ -4,6 +4,12 @@ import AVKit
 import Photos
 import UIKit
 
+private func higAnimate(_ reduceMotion: Bool,
+                        _ animation: Animation = .default,
+                        _ changes: () -> Void) {
+    if reduceMotion { changes() } else { withAnimation(animation, changes) }
+}
+
 /// 媒体库存储：截图与录像
 final class CaptureStore: ObservableObject {
     static let shared = CaptureStore()
@@ -312,18 +318,18 @@ final class CaptureStore: ObservableObject {
         }
     }
 
-    /// 批量导出到相册：串行执行（并发太多 PHPhotoLibrary 会失败），返回成功数量。
-    func exportAllToAlbum(_ urls: [URL], kind: Kind, completion: @escaping (Int) -> Void) {
-        guard !urls.isEmpty else { completion(0); return }
-        var okCount = 0
+    /// 批量导出到相册：串行执行（并发太多 PHPhotoLibrary 会失败），返回成功导出的源 URL。
+    func exportAllToAlbum(_ urls: [URL], kind: Kind, completion: @escaping ([URL]) -> Void) {
+        guard !urls.isEmpty else { completion([]); return }
+        var exported: [URL] = []
         func next(_ i: Int) {
             guard i < urls.count else {
-                completion(okCount)
+                completion(exported)
                 return
             }
             let u = urls[i]
             let done: (Bool) -> Void = { success in
-                if success { okCount += 1 }
+                if success { exported.append(u) }
                 next(i + 1)
             }
             if kind == .records {
@@ -361,7 +367,7 @@ struct CaptureFolderHeader: View {
             if selecting {
                 Button(action: onToggleSelectAll) {
                     Image(systemName: allSelected ? "checkmark.circle.fill" : "checkmark.circle")
-                        .font(.system(size: 18, weight: .semibold))
+                        .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
                         .foregroundStyle(Theme.accent)
                         .frame(width: 44, height: 44)
                         .liquidCircle()
@@ -386,7 +392,7 @@ struct CaptureFolderHeader: View {
                             Label("分享", systemImage: "square.and.arrow.up")
                         }
                         Button { onExport() } label: {
-                            Label("导入相册", systemImage: "square.and.arrow.down")
+                            Label("导出到相册", systemImage: "square.and.arrow.down")
                         }
                         Button(role: .destructive) {
                             onDelete()
@@ -396,17 +402,18 @@ struct CaptureFolderHeader: View {
                         Button(role: .destructive) {
                             onExportDelete()
                         } label: {
-                            Label("导入相册并删除", systemImage: "trash.slash")
+                            Label("导出到相册并删除", systemImage: "photo")
                         }
                     } label: {
                         Image(systemName: "ellipsis")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
                             .foregroundStyle(selectedCount > 0 ? Theme.accent : Theme.textTertiary)
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .disabled(selectedCount == 0)
+                    .accessibilityLabel("更多操作")
 
                     Rectangle()
                         .fill(Theme.divider)
@@ -415,7 +422,7 @@ struct CaptureFolderHeader: View {
 
                     Button(action: onExitSelection) {
                         Image(systemName: "arrow.uturn.backward")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
                             .foregroundStyle(Theme.accent)
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
@@ -437,7 +444,7 @@ struct CaptureFolderHeader: View {
             }
         }
         .padding(.horizontal, 16).padding(.top, 10)
-        .preferredColorScheme(tm.resolvedColorScheme)
+        .preferredColorScheme(tm.preferredColorScheme)
     }
 
     private var allSelected: Bool { total > 0 && selectedCount == total }
@@ -448,11 +455,12 @@ struct FolderUpArrowIcon: View {
     var body: some View {
         ZStack {
             Image(systemName: "folder")
-                .font(.system(size: 20, weight: .medium))
+                .font(.system(size: 20, weight: .medium, relativeTo: .title3))
             Image(systemName: "arrow.up")
-                .font(.system(size: 9, weight: .bold))
+                .font(.system(size: 11, weight: .bold, relativeTo: .caption2))
                 .offset(y: 2)
         }
+        .accessibilityHidden(true)
     }
 }
 
@@ -475,8 +483,9 @@ struct RecordThumb: View {
                 ProgressView().tint(.white.opacity(0.5))
             }
             Image(systemName: "play.circle.fill")
-                .font(.system(size: 22))
+                .font(.system(size: 22, weight: .regular, relativeTo: .title3))
                 .foregroundStyle(.white.opacity(0.85))
+                .accessibilityHidden(true)
         }
         .frame(width: 96, height: 64)
         .clipped()
@@ -499,8 +508,9 @@ struct FolderRecordThumb: View {
             } else {
                 Theme.overlay(0.06)
                 Image(systemName: "video.fill")
-                    .font(.system(size: 30, weight: .light))
+                    .font(.system(size: 30, weight: .medium, relativeTo: .title))
                     .foregroundStyle(Theme.accent.opacity(0.6))
+                    .accessibilityHidden(true)
             }
         }
         .clipped()
@@ -519,6 +529,7 @@ struct PreviewItem: Identifiable {
 
 struct ShotsView: View {
     @ObservedObject private var store = CaptureStore.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var toast: String?
     @State private var preview: PreviewItem?
     @State private var selecting = false
@@ -610,6 +621,8 @@ struct ShotsView: View {
                 flash("已清空")
             }
             Button("取消", role: .cancel) {}
+        } message: {
+            Text("将永久删除全部 \(store.shots.count) 张截图，此操作不可撤销。")
         }
         .sheet(isPresented: $showShare) {
             ShareSheet(items: shareItems)
@@ -644,7 +657,20 @@ struct ShotsView: View {
             Spacer()
             Text(store.totalText(.shots))
                 .font(.caption).foregroundStyle(Theme.textTertiary)
-
+            Menu {
+                Button(role: .destructive) { confirmClear = true } label: {
+                    Label("清空全部截图", systemImage: "trash")
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
+                    .foregroundStyle(Theme.textPrimary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(store.shots.isEmpty)
+            .accessibilityLabel("截图库更多操作")
         }
         .padding(.horizontal, 20)
         .padding(.top, 14)
@@ -660,11 +686,20 @@ struct ShotsView: View {
         guard !picked.isEmpty else { return }
         let urls = Array(picked)
         HUD.shared.showLoading("正在导出 \(urls.count) 张...")
-        store.exportAllToAlbum(urls, kind: .shots) { n in
+        store.exportAllToAlbum(urls, kind: .shots) { exported in
             HUD.shared.hideLoading()
-            flash("已导出 \(n) 张到相册")
+            let n = exported.count
+            guard n > 0 else {
+                flash("导出失败，未导出到相册")
+                return
+            }
             picked.removeAll()
             selecting = false
+            if n < urls.count {
+                flash("已导出 \(n)/\(urls.count) 张到相册，\(urls.count - n) 张未导出")
+            } else {
+                flash("已导出 \(n) 张到相册")
+            }
         }
     }
 
@@ -672,13 +707,22 @@ struct ShotsView: View {
         guard !picked.isEmpty else { return }
         let urls = Array(picked)
         HUD.shared.showLoading("正在导出 \(urls.count) 张...")
-        store.exportAllToAlbum(urls, kind: .shots) { n in
+        store.exportAllToAlbum(urls, kind: .shots) { exported in
             HUD.shared.hideLoading()
-            store.delete(urls)
+            let n = exported.count
+            guard n > 0 else {
+                flash("导出失败，源项未删除")
+                return
+            }
+            store.delete(exported)
             picked.removeAll()
             selecting = false
             selectedGroup = refreshedSelectedGroup()
-            flash("已导出 \(n) 张并删除")
+            if n < urls.count {
+                flash("已导出 \(n)/\(urls.count) 张到相册，未导出的 \(urls.count - n) 张已保留")
+            } else {
+                flash("已导出 \(n) 张到相册并删除源项")
+            }
         }
     }
 
@@ -752,7 +796,7 @@ struct ShotsView: View {
                     Text(store.dateText(url))
                     Text(store.sizeText(url))
                 }
-                .font(.system(size: 9, weight: .medium))
+                .font(.caption2.weight(.medium))
                 .foregroundStyle(.white)
                 .shadow(color: .black.opacity(0.6), radius: 1)
                 .padding(6)
@@ -768,7 +812,7 @@ struct ShotsView: View {
             .onLongPressGesture(minimumDuration: 0.35) {
                 // 长按进入选择模式并选中（照 iPlayer）
                 if !selecting {
-                    withAnimation(.easeInOut(duration: 0.15)) {
+                    higAnimate(reduceMotion, .easeInOut(duration: 0.15)) {
                         selecting = true
                         picked.insert(url)
                     }
@@ -779,7 +823,7 @@ struct ShotsView: View {
     private var emptyBlock: some View {
         VStack(spacing: 10) {
             Image(systemName: "photo.on.rectangle.angled")
-                .font(.system(size: 34, weight: .light))
+                .font(.system(size: Theme.iconHero, weight: .regular, relativeTo: .largeTitle))
                 .foregroundStyle(Theme.textTertiary)
             Text("播放时点截图按钮，画面会存到这里")
                 .font(.footnote)
@@ -873,11 +917,18 @@ struct FolderRow: View {
                 }
 
                 Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: Theme.iconTiny, weight: .semibold, relativeTo: .caption))
+                    .foregroundStyle(Theme.textTertiary)
+                    .accessibilityHidden(true)
             }
             .padding(10)
             .background(Theme.cardFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(group.name)
+        .accessibilityValue("\(kind) \(group.urls.count) 项，\(sizeText)")
+        .accessibilityHint("进入详情")
     }
 
     private var sizeText: String {
@@ -904,6 +955,7 @@ struct ShotPreview: View {
     var onToast: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var index: Int = 0
     @State private var controlsVisible = true
 
@@ -958,7 +1010,7 @@ struct ShotPreview: View {
         .statusBarHidden(true)
         .simultaneousGesture(
             TapGesture().onEnded {
-                withAnimation(.easeInOut(duration: 0.2)) {
+                higAnimate(reduceMotion, .easeInOut(duration: 0.2)) {
                     controlsVisible.toggle()
                 }
             }
@@ -973,6 +1025,7 @@ struct ShotPreview: View {
 
 struct RecordsView: View {
     @ObservedObject private var store = CaptureStore.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var toast: String?
     @State private var playing: PreviewItem?
     @State private var selecting = false
@@ -1063,6 +1116,8 @@ struct RecordsView: View {
                 flash("已清空")
             }
             Button("取消", role: .cancel) {}
+        } message: {
+            Text("将永久删除全部 \(store.records.count) 个录像，此操作不可撤销。")
         }
         .alert("删除文件夹", isPresented: $confirmFolderDelete) {
             Button("取消", role: .cancel) { pendingFolderDelete = nil }
@@ -1094,7 +1149,20 @@ struct RecordsView: View {
             Spacer()
             Text(store.totalText(.records))
                 .font(.caption).foregroundStyle(Theme.textTertiary)
-
+            Menu {
+                Button(role: .destructive) { confirmClear = true } label: {
+                    Label("清空全部录像", systemImage: "trash")
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
+                    .foregroundStyle(Theme.textPrimary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(store.records.isEmpty)
+            .accessibilityLabel("录像库更多操作")
         }
         .padding(.horizontal, 20)
         .padding(.top, 14)
@@ -1110,11 +1178,20 @@ struct RecordsView: View {
         guard !picked.isEmpty else { return }
         let urls = Array(picked)
         HUD.shared.showLoading("正在导出 \(urls.count) 个录像...")
-        store.exportAllToAlbum(urls, kind: .records) { n in
+        store.exportAllToAlbum(urls, kind: .records) { exported in
             HUD.shared.hideLoading()
-            flash("已导出 \(n) 个到相册")
+            let n = exported.count
+            guard n > 0 else {
+                flash("导出失败，未导出到相册")
+                return
+            }
             picked.removeAll()
             selecting = false
+            if n < urls.count {
+                flash("已导出 \(n)/\(urls.count) 个到相册，\(urls.count - n) 个未导出")
+            } else {
+                flash("已导出 \(n) 个到相册")
+            }
         }
     }
 
@@ -1122,13 +1199,22 @@ struct RecordsView: View {
         guard !picked.isEmpty else { return }
         let urls = Array(picked)
         HUD.shared.showLoading("正在导出 \(urls.count) 个录像...")
-        store.exportAllToAlbum(urls, kind: .records) { n in
+        store.exportAllToAlbum(urls, kind: .records) { exported in
             HUD.shared.hideLoading()
-            store.delete(urls)
+            let n = exported.count
+            guard n > 0 else {
+                flash("导出失败，源项未删除")
+                return
+            }
+            store.delete(exported)
             picked.removeAll()
             selecting = false
             selectedGroup = refreshedSelectedGroup()
-            flash("已导出 \(n) 个并删除")
+            if n < urls.count {
+                flash("已导出 \(n)/\(urls.count) 个到相册，未导出的 \(urls.count - n) 个已保留")
+            } else {
+                flash("已导出 \(n) 个到相册并删除源项")
+            }
         }
     }
 
@@ -1195,7 +1281,7 @@ struct RecordsView: View {
                     Text(store.sizeText(url))
                     Text(durationText(store.duration(of: url)))
                 }
-                .font(.system(size: 9, weight: .medium))
+                .font(.caption2.weight(.medium))
                 .foregroundStyle(.white)
                 .shadow(color: .black.opacity(0.6), radius: 1)
                 .padding(6)
@@ -1211,7 +1297,7 @@ struct RecordsView: View {
             .onLongPressGesture(minimumDuration: 0.35) {
                 // 长按进入选择模式并选中（照 iPlayer）
                 if !selecting {
-                    withAnimation(.easeInOut(duration: 0.15)) {
+                    higAnimate(reduceMotion, .easeInOut(duration: 0.15)) {
                         selecting = true
                         picked.insert(url)
                     }
@@ -1222,7 +1308,7 @@ struct RecordsView: View {
     private var emptyBlock: some View {
         VStack(spacing: 10) {
             Image(systemName: "film.stack")
-                .font(.system(size: 34, weight: .light))
+                .font(.system(size: Theme.iconHero, weight: .regular, relativeTo: .largeTitle))
                 .foregroundStyle(Theme.textTertiary)
             Text("播放时点录制按钮，文件会存到这里")
                 .font(.footnote)
@@ -1241,9 +1327,9 @@ struct RecordsView: View {
     private func toastView(_ t: String) -> some View {
         VStack {
             Spacer()
-            Text(t).font(.footnote.weight(.medium)).foregroundStyle(.white)
+            Text(t).font(.footnote.weight(.medium)).foregroundStyle(Theme.inverseText)
                 .padding(.horizontal, 16).padding(.vertical, 10)
-                .liquidCapsule()
+                .inverseCapsule()
                 .padding(.bottom, 120)
         }
         .allowsHitTesting(false)
@@ -1282,6 +1368,7 @@ struct RecordPlayerView: View {
     var onToast: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var player = AVPlayer()
     @State private var isPlaying = true
     @State private var current: Double = 0
@@ -1331,6 +1418,7 @@ struct RecordPlayerView: View {
                                     } label: {
                                         if rate == r {
                                             Label(rateLabel(r), systemImage: "checkmark")
+                                                .accessibilityAddTraits(.isSelected)
                                         } else {
                                             Text(rateLabel(r))
                                         }
@@ -1341,9 +1429,9 @@ struct RecordPlayerView: View {
                             }
 
                             Menu {
-                                Button("适应") { setGravity(.resizeAspect) }
-                                Button("填充") { setGravity(.resizeAspectFill) }
-                                Button("拉伸") { setGravity(.resize) }
+                                gravityOption("适应", .resizeAspect)
+                                gravityOption("填充", .resizeAspectFill)
+                                gravityOption("拉伸", .resize)
                             } label: {
                                 Label("画面填充（\(gravityName)）",
                                       systemImage: "rectangle.arrowtriangle.2.inward")
@@ -1364,11 +1452,13 @@ struct RecordPlayerView: View {
                             }
                         } label: {
                             Image(systemName: "ellipsis")
-                                .font(.system(size: 16, weight: .semibold))
+                                .font(.system(size: 16, weight: .semibold, relativeTo: .headline))
                                 .foregroundStyle(.white)
                                 .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                                 .liquidCircle()
                         }
+                        .accessibilityLabel("更多操作")
                     }
                     .padding(.horizontal, 16).padding(.top, 8)
 
@@ -1538,6 +1628,18 @@ struct RecordPlayerView: View {
         rate == 1.0 ? "1x" : (rate == 1.25 ? "1.25x" : (rate == 1.5 ? "1.5x" : "2x"))
     }
 
+    @ViewBuilder
+    private func gravityOption(_ title: String, _ option: AVLayerVideoGravity) -> some View {
+        Button { setGravity(option) } label: {
+            if self.gravity == option {
+                Label(title, systemImage: "checkmark")
+                    .accessibilityAddTraits(.isSelected)
+            } else {
+                Text(title)
+            }
+        }
+    }
+
     /// 循环切换倍速：1x → 1.25x → 1.5x → 2x → 1x
     private func cycleRate() {
         let idx = (rates.firstIndex(of: rate) ?? 0)
@@ -1549,7 +1651,7 @@ struct RecordPlayerView: View {
 
     /// 点画面：切换控件显隐；显示时重新计时
     private func toggleControls() {
-        withAnimation(.easeInOut(duration: 0.2)) { controlsVisible.toggle() }
+        higAnimate(reduceMotion, .easeInOut(duration: 0.2)) { controlsVisible.toggle() }
         if controlsVisible { scheduleHide() } else {
             hideTask?.cancel(); hideTask = nil
         }
@@ -1560,7 +1662,7 @@ struct RecordPlayerView: View {
         hideTask?.cancel()
         let task = DispatchWorkItem { [self] in
             guard controlsVisible, isPlaying else { return }
-            withAnimation(.easeInOut(duration: 0.25)) { controlsVisible = false }
+            higAnimate(reduceMotion, .easeInOut(duration: 0.25)) { controlsVisible = false }
         }
         hideTask = task
         DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: task)
@@ -1571,7 +1673,7 @@ struct RecordPlayerView: View {
             player.pause()
             isPlaying = false
             hideTask?.cancel(); hideTask = nil
-            withAnimation(.easeInOut(duration: 0.2)) { controlsVisible = true }
+            higAnimate(reduceMotion, .easeInOut(duration: 0.2)) { controlsVisible = true }
         } else {
             player.rate = rate
             isPlaying = true

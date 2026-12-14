@@ -33,7 +33,6 @@ struct MyPlayerApp: App {
         AppDelegate.allowRotation = UserDefaults.standard.object(forKey: "autoRotate") == nil
             ? true
             : UserDefaults.standard.bool(forKey: "autoRotate")
-        requestNotificationPermission()
     }
 
     var body: some Scene {
@@ -47,6 +46,7 @@ struct MyPlayerApp: App {
                     if phase == .active {
                         // 每次回到前台，按设置决定是否看剪贴板
                         AppDelegate.allowRotation = UserDefaults.standard.bool(forKey: "autoRotate")
+                        ThemeManager.shared.refreshSystemScheme()
                         checkClipboardIfAllowed()
                     }
                 }
@@ -84,7 +84,15 @@ struct MyPlayerApp: App {
             }
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
-            notify(title: "导入失败", body: error.localizedDescription)
+            let guidance = "请复制完整 iplayer2 链接后重试"
+            let message = "导入失败：\(error.localizedDescription)。\(guidance)"
+            // 前台也要在界面内看到失败原因和下一步；后台仍发系统通知。
+            store.importMessage = message
+            if UIApplication.shared.applicationState == .active {
+                AppLog.shared.log(message)
+            } else {
+                notify(title: "导入失败", body: message)
+            }
         }
     }
 
@@ -112,11 +120,9 @@ struct MyPlayerApp: App {
 
     // MARK: - 通知
 
-    private func requestNotificationPermission() {
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
-    }
-
     private func notify(title: String, body: String) {
+        // 权限只在真正要发通知时请求，不再在 App init 弹。
+        Notifier.requestIfNeeded()
         let c = UNMutableNotificationContent()
         c.title = title
         c.body = body

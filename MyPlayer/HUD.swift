@@ -79,7 +79,7 @@ struct HUDOverlay: ViewModifier {
             }
             .animation(.easeInOut(duration: 0.18), value: hud.toast)
             .animation(.easeInOut(duration: 0.18), value: hud.loading)
-            .preferredColorScheme(tm.resolvedColorScheme)
+            .preferredColorScheme(tm.preferredColorScheme)
         }
     }
 }

@@ -28,7 +28,7 @@ struct OnlineStatusSettingsView: View {
                 .padding(.top, 6)
                 .padding(.bottom, 40)
             }
-            .background(Theme.bg.ignoresSafeArea())
+            .background(Theme.bgGradient.ignoresSafeArea())
             .navigationTitle("在线状态检测")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -36,14 +36,20 @@ struct OnlineStatusSettingsView: View {
                     Button {
                         dismiss()
                     } label: {
-                        Image(systemName: "chevron.backward")
+                        Image(systemName: "xmark")
+                            .font(.system(size: Theme.iconBar,
+                                          weight: .medium,
+                                          relativeTo: .body))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
+                    .accessibilityLabel("关闭")
                 }
             }
             .onAppear { secondsText = String(interval) }
             .onChange(of: enabled) { _ in store.restartTimersWithoutImmediateProbe() }
             .onChange(of: interval) { _ in store.restartTimersWithoutImmediateProbe() }
-            .preferredColorScheme(tm.resolvedColorScheme)
+            .preferredColorScheme(tm.preferredColorScheme)
         }
     }
 
@@ -52,16 +58,15 @@ struct OnlineStatusSettingsView: View {
     private var enableCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
-                Image(systemName: "antenna.radiowaves.left.and.right")
-                    .font(.system(size: 16))
-                    .foregroundStyle(Theme.textSecondary)
-                    .frame(width: 30, height: 30)
-                    .background(Theme.iconBg, in: RoundedRectangle(cornerRadius: 8))
-                Text("开启在线状态检测").font(.body)
+                IconTile(symbol: "antenna.radiowaves.left.and.right",
+                         tint: Theme.textSecondary,
+                         accessibilityText: "在线状态检测图标")
+                Text("开启在线状态检测").font(Theme.rowTitle)
                 Spacer()
                 Toggle("", isOn: $enabled)
                     .labelsHidden()
                     .tint(Theme.accent)
+                    .accessibilityLabel("开启在线状态检测")
             }
             Text("仅对首页网络流媒体（HTTP/HTTPS、RTMP、RTSP 等）执行轻量探测；跳过脚本项、本地文件与声网（artc://）。")
                 .font(.caption2)
@@ -78,18 +83,18 @@ struct OnlineStatusSettingsView: View {
     private var intervalCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
-                Image(systemName: "clock.arrow.circlepath")
-                    .font(.system(size: 16))
-                    .foregroundStyle(Theme.textSecondary)
-                    .frame(width: 30, height: 30)
-                    .background(Theme.iconBg, in: RoundedRectangle(cornerRadius: 8))
-                Text("检测间隔").font(.body)
+                IconTile(symbol: "clock.arrow.circlepath",
+                         tint: Theme.textSecondary,
+                         accessibilityText: "检测间隔图标")
+                Text("检测间隔").font(Theme.rowTitle)
                 Spacer()
                 TextField("60", text: $secondsText)
                     .keyboardType(.numberPad)
                     .multilineTextAlignment(.trailing)
                     .frame(width: 64)
                     .focused($secondsFocused)
+                    .accessibilityLabel("检测间隔秒数")
+                    .accessibilityValue("\(interval)秒")
                     .onChange(of: secondsText) { v in
                         if let n = Int(v) { interval = min(3600, max(15, n)) }
                     }
@@ -102,16 +107,21 @@ struct OnlineStatusSettingsView: View {
                         interval = p
                         secondsText = String(p)
                     } label: {
-                        Text("\(p)s")
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(interval == p ? Theme.textOnAccent : Theme.textSecondary)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 36)
-                            .background(interval == p ? Theme.accent : Theme.iconBg,
-                                        in: RoundedRectangle(cornerRadius: 10))
+                            Text("\(p)s")
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(interval == p ? Theme.textOnAccent : Theme.textSecondary)
+                                .frame(maxWidth: .infinity)
+                                .frame(minWidth: 44)
+                                .frame(height: 44)
+                                .background(interval == p ? Theme.accent : Theme.cardFill,
+                                            in: RoundedRectangle(cornerRadius: 10))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("检测间隔 \(p) 秒")
+                        .accessibilityValue(interval == p ? "已选中" : "未选中")
+                        .accessibilityAddTraits(interval == p ? .isSelected : [])
                     }
-                    .buttonStyle(.plain)
-                }
             }
 
             Text("有效范围 15 ~ 3600 秒。列表可见时按需懒触发，不在后台轮询。")
@@ -169,10 +179,14 @@ struct OnlineStatusSettingsView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(style == tag ? "已选中" : "未选中")
+        .accessibilityAddTraits(style == tag ? .isSelected : [])
     }
 
     private var dotBadge: some View {
         Circle().fill(Theme.live).frame(width: 8, height: 8)
+            .accessibilityLabel("极简圆点示例")
     }
 
     private var capsuleBadge: some View {
@@ -181,6 +195,7 @@ struct OnlineStatusSettingsView: View {
             .foregroundStyle(Theme.live)
             .padding(.horizontal, 6).padding(.vertical, 2)
             .background(Theme.live.opacity(0.15), in: Capsule())
+            .accessibilityLabel("文字胶囊示例：在线")
     }
 
     // MARK: 图例

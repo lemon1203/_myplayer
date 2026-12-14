@@ -24,19 +24,27 @@ struct CoverSettingsView: View {
                 .padding(.top, 6)
                 .padding(.bottom, 40)
             }
-            .background(Theme.bg.ignoresSafeArea())
+            .background(Theme.bgGradient.ignoresSafeArea())
             .navigationTitle("封面设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: { Image(systemName: "chevron.backward") }
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: Theme.iconBar,
+                                          weight: .medium,
+                                          relativeTo: .body))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("关闭")
                 }
             }
             .onAppear { secondsText = String(interval) }
             .onChange(of: showCover) { _ in store.restartTimersWithoutImmediateProbe() }
             .onChange(of: autoUpdate) { _ in store.restartTimersWithoutImmediateProbe() }
             .onChange(of: interval) { _ in store.restartTimersWithoutImmediateProbe() }
-            .preferredColorScheme(tm.resolvedColorScheme)
+            .preferredColorScheme(tm.preferredColorScheme)
         }
     }
 
@@ -60,12 +68,10 @@ struct CoverSettingsView: View {
 
     private func row(icon: String, title: String, isOn: Binding<Bool>) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.system(size: 16))
-                .foregroundStyle(Theme.textSecondary)
-                .frame(width: 30, height: 30)
-                .background(Theme.iconBg, in: RoundedRectangle(cornerRadius: 8))
-            Text(title).font(.body)
+            IconTile(symbol: icon,
+                     tint: Theme.textSecondary,
+                     accessibilityText: "\(title)图标")
+            Text(title).font(Theme.rowTitle)
             Spacer()
             Toggle("", isOn: isOn)
                 .labelsHidden()
@@ -83,17 +89,17 @@ struct CoverSettingsView: View {
 
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 12) {
-                    Image(systemName: "clock.arrow.circlepath")
-                        .font(.system(size: 16))
-                        .foregroundStyle(Theme.textSecondary)
-                        .frame(width: 30, height: 30)
-                        .background(Theme.iconBg, in: RoundedRectangle(cornerRadius: 8))
-                    Text("更新间隔").font(.body)
+                    IconTile(symbol: "clock.arrow.circlepath",
+                             tint: Theme.textSecondary,
+                             accessibilityText: "更新间隔图标")
+                    Text("更新间隔").font(Theme.rowTitle)
                     Spacer()
                     TextField("60", text: $secondsText)
                         .keyboardType(.numberPad)
                         .multilineTextAlignment(.trailing)
                         .frame(width: 64)
+                        .accessibilityLabel("更新间隔秒数")
+                        .accessibilityValue("\(interval)秒")
                         .onChange(of: secondsText) { v in
                             if let n = Int(v) { interval = min(3600, max(15, n)) }
                         }
@@ -108,13 +114,18 @@ struct CoverSettingsView: View {
                         } label: {
                             Text("\(p)s")
                                 .font(.footnote.weight(.medium))
-                                    .foregroundStyle(interval == p ? Theme.textOnAccent : Theme.textSecondary)
+                                .foregroundStyle(interval == p ? Theme.textOnAccent : Theme.textSecondary)
                                 .frame(maxWidth: .infinity)
-                                .frame(height: 36)
-                                .background(interval == p ? Theme.accent : Theme.iconBg,
+                                .frame(minWidth: 44)
+                                .frame(height: 44)
+                                .background(interval == p ? Theme.accent : Theme.cardFill,
                                             in: RoundedRectangle(cornerRadius: 10))
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("更新间隔 \(p) 秒")
+                        .accessibilityValue(interval == p ? "已选中" : "未选中")
+                        .accessibilityAddTraits(interval == p ? .isSelected : [])
                     }
                 }
             }

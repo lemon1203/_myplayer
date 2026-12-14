@@ -48,7 +48,9 @@ struct PlayerIconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 20, weight: .medium))
+                .font(.system(size: Theme.iconBar,
+                              weight: .medium,
+                              relativeTo: .body))
                 .foregroundStyle(tint)
                 .frame(maxWidth: .infinity)
                 .frame(height: 44)
@@ -68,7 +70,9 @@ struct PlayerCircleButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: Theme.iconBar,
+                              weight: .semibold,
+                              relativeTo: .body))
                 .foregroundStyle(tint)
                 .frame(width: 44, height: 44)
                 .liquidCircle()
@@ -81,12 +85,18 @@ struct PlayerCircleButton: View {
 struct SelectRing: View {
     let isSelected: Bool
     var size: CGFloat = 22
+    var label: String = "选择"
 
     var body: some View {
         Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-            .font(.system(size: size, weight: .medium))
+            .font(.system(size: size,
+                          weight: .medium,
+                          relativeTo: .body))
             .foregroundStyle(isSelected ? Theme.accent : Theme.textPrimary)
             .shadow(color: .black.opacity(0.38), radius: 2, y: 1)
+            .accessibilityLabel(label)
+            .accessibilityValue(isSelected ? "已选中" : "未选中")
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 

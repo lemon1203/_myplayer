@@ -17,11 +17,19 @@ final class ThemeManager: ObservableObject {
 
     /// 显示模式：system / light / dark
     @Published var appearance: String {
-        didSet { UserDefaults.standard.set(appearance, forKey: "appearanceMode") }
+        didSet {
+            UserDefaults.standard.set(appearance, forKey: "appearanceMode")
+            if appearance == "system" { refreshSystemScheme() }
+        }
     }
 
     /// 由 SwiftUI 根视图同步进来的系统深浅色；system 模式用它，避免读取渲染时序不稳的 UITraitCollection.current。
     @Published private(set) var systemIsDark = false
+
+    /// 由 RootView 从 SwiftUI 辅助功能环境值同步；初值从 UIKit 读取，避免首帧闪动。
+    @Published var reduceMotion = UIAccessibility.isReduceMotionEnabled
+    @Published var increaseContrast = UIAccessibility.isDarkerSystemColorsEnabled
+    @Published var reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
 
     private init() {
         systemIsDark = UIScreen.main.traitCollection.userInterfaceStyle == .dark
@@ -63,12 +71,33 @@ final class ThemeManager: ObservableObject {
         }
     }
 
+    /// 给 SwiftUI preferredColorScheme 用：system 返回 nil，让系统真正接管状态栏和外观。
+    var preferredColorScheme: ColorScheme? {
+        switch appearance {
+        case "light": return .light
+        case "dark":  return .dark
+        default:      return nil
+        }
+    }
+
     /// 兼容旧调用：现在总是返回确定的 colorScheme，避免不同步。
     var colorScheme: ColorScheme? { resolvedColorScheme }
 
     func updateSystemScheme(_ scheme: ColorScheme) {
         let next = scheme == .dark
         if systemIsDark != next { systemIsDark = next }
+    }
+
+    func refreshSystemScheme() {
+        let dark = UIScreen.main.traitCollection.userInterfaceStyle == .dark
+        updateSystemScheme(dark ? .dark : .light)
+    }
+
+    /// RootView 在 onAppear / onChange 中把系统辅助功能设置同步进主题状态。
+    func updateAccessibility(reduceMotion: Bool, increaseContrast: Bool, reduceTransparency: Bool) {
+        if self.reduceMotion != reduceMotion { self.reduceMotion = reduceMotion }
+        if self.increaseContrast != increaseContrast { self.increaseContrast = increaseContrast }
+        if self.reduceTransparency != reduceTransparency { self.reduceTransparency = reduceTransparency }
     }
 
     /// 当前实际是否深色：显式选择优先，system 跟随系统

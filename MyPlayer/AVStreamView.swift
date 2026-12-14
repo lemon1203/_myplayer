@@ -204,7 +204,11 @@ final class AVPlaybackPiPDelegate: NSObject, AVPictureInPictureControllerDelegat
     func pictureInPictureControllerDidStartPictureInPicture(_ c: AVPictureInPictureController) {}
     func pictureInPictureControllerDidStopPictureInPicture(_ c: AVPictureInPictureController) {}
     func pictureInPictureController(_ c: AVPictureInPictureController,
-                                    failedToStartPictureInPictureWithError error: Error) {}
+                                    failedToStartPictureInPictureWithError error: Error) {
+        let visible = "画中画启动失败：\(error.localizedDescription)"
+        AppLog.shared.log(visible)
+        StreamStore.shared.presentFeedback(visible)
+    }
 }
 
 struct AVSurfaceRepresentable: UIViewRepresentable {
@@ -242,16 +246,17 @@ struct AVStreamView: View {
             if ctl.failed {
                 VStack(spacing: 12) {
                     Image(systemName: "exclamationmark.triangle")
-                        .font(.system(size: 28, weight: .light))
+                        .font(.system(size: 28, weight: .regular, relativeTo: .title3))
                         .foregroundStyle(.white.opacity(0.8))
                     Text(ctl.detail ?? "播放失败")
                         .font(.footnote).foregroundStyle(.white.opacity(0.8))
                         .multilineTextAlignment(.center)
-                    Button("返回") { dismiss() }
-                        .font(.footnote.weight(.semibold))
-                        .padding(.horizontal, 20).padding(.vertical, 10)
-                        .background(Theme.accent, in: Capsule())
-                        .foregroundStyle(Theme.textOnAccent)
+                    HStack(spacing: 12) {
+                        errorButton("重试", prominent: true) {
+                            ctl.start(url: current.url)
+                        }
+                        errorButton("返回") { dismiss() }
+                    }
                 }
                 .padding(28)
             }
@@ -260,7 +265,7 @@ struct AVStreamView: View {
                 HStack(spacing: 12) {
                     Button { dismiss() } label: {
                         Image(systemName: "chevron.left")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 16, weight: .semibold, relativeTo: .body))
                             .foregroundStyle(.white)
                             .frame(width: 44, height: 44)
                             .liquidCircle()
@@ -306,8 +311,7 @@ struct AVStreamView: View {
                                 .foregroundStyle(.white.opacity(0.8))
                         }
                         .padding(6)
-                        .background(.ultraThinMaterial,
-                                    in: RoundedRectangle(cornerRadius: Theme.innerRadius))
+                        .liquidRoundedRect(Theme.innerRadius)
                     }
 
                     if !ctl.isLive && ctl.duration > 0 {
@@ -364,7 +368,7 @@ struct AVStreamView: View {
                     Spacer()
                     Text(t).font(.footnote.weight(.medium)).foregroundStyle(.white)
                         .padding(.horizontal, 16).padding(.vertical, 10)
-                        .liquidCapsule()
+                        .inverseCapsule()
                         .padding(.bottom, 120)
                 }
                 .allowsHitTesting(false)
@@ -372,6 +376,14 @@ struct AVStreamView: View {
         }
         .statusBarHidden(true)
         .sheet(isPresented: $showPlaylist) { playlistSheet }
+        .onReceive(store.$feedbackMessage) { msg in
+            guard let msg, !msg.isEmpty else { return }
+            store.feedbackMessage = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                guard HUD.shared.toast == nil else { return }
+                toast = msg
+            }
+        }
         .onAppear {
             ctl.start(url: current.url)
         }
@@ -429,11 +441,26 @@ struct AVStreamView: View {
     private func barButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: Theme.iconBar, weight: .medium))
+                .font(.system(size: Theme.iconBar, weight: .medium, relativeTo: .body))
                 .foregroundStyle(.white.opacity(0.95))
                 .frame(maxWidth: .infinity).frame(height: 44)
         }
         .accessibilityLabel(label)
+    }
+
+    @ViewBuilder
+    private func errorButton(_ title: String, prominent: Bool = false,
+                             action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.footnote.weight(prominent ? .semibold : .regular))
+                .foregroundStyle(prominent ? Theme.accent : .white)
+                .frame(minHeight: 44)
+                .padding(.horizontal, 18)
+                .liquidCapsule()
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
     }
 
     private func timeStr(_ s: Double) -> String {

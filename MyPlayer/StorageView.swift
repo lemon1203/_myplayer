@@ -27,12 +27,20 @@ struct StorageView: View {
                 .padding(.top, 6)
                 .padding(.bottom, 40)
             }
-            .background(Theme.bg.ignoresSafeArea())
+            .background(Theme.bgGradient.ignoresSafeArea())
             .navigationTitle("存储空间")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: { Image(systemName: "chevron.backward") }
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: Theme.iconBar,
+                                          weight: .medium,
+                                          relativeTo: .body))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("关闭")
                 }
             }
             .overlay(alignment: .bottom) {
@@ -41,10 +49,11 @@ struct StorageView: View {
                         .padding(.horizontal, 16).padding(.vertical, 10)
                         .inverseCapsule()
                         .padding(.bottom, 40)
+                        .accessibilityAddTraits(.updatesFrequently)
                 }
             }
             .task { measure() }
-            .preferredColorScheme(tm.resolvedColorScheme)
+            .preferredColorScheme(tm.preferredColorScheme)
         }
     }
 
@@ -97,6 +106,8 @@ struct StorageView: View {
             Circle().fill(color).frame(width: 6, height: 6)
             Text(text).font(.caption2).foregroundStyle(Theme.textTertiary)
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("存储占用：\(text)")
     }
 
     // MARK: 明细
@@ -126,16 +137,21 @@ struct StorageView: View {
     private func detailRow(_ color: Color, _ icon: String, _ title: String, _ bytes: Int64) -> some View {
         HStack(spacing: 12) {
             Image(systemName: icon)
-                .font(.system(size: 16))
+                .font(.system(size: Theme.iconInline,
+                              weight: .regular,
+                              relativeTo: .footnote))
                 .foregroundStyle(color)
-                .frame(width: 30, height: 30)
+                .frame(width: Theme.iconSize, height: Theme.iconSize)
                 .background(color.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
-            Text(title).font(.body).foregroundStyle(Theme.textPrimary)
+            Text(title).font(Theme.rowTitle).foregroundStyle(Theme.textPrimary)
             Spacer()
             Text(sizeText(bytes)).font(.subheadline).monospacedDigit()
                 .foregroundStyle(Theme.textSecondary)
         }
         .frame(height: 52)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(title)
+        .accessibilityValue(sizeText(bytes))
     }
 
     // MARK: 清理缓存
@@ -147,12 +163,14 @@ struct StorageView: View {
             } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "trash.fill")
-                        .font(.system(size: 16, weight: .medium))
+                        .font(.system(size: Theme.iconInline,
+                                      weight: .medium,
+                                      relativeTo: .footnote))
                         .foregroundStyle(Color(hex: 0xFF6B6B))
-                        .frame(width: 30, height: 30)
+                        .frame(width: Theme.iconSize, height: Theme.iconSize)
                         .background(Color(hex: 0xFF6B6B).opacity(0.16),
                                     in: RoundedRectangle(cornerRadius: 8))
-                    Text("清理缓存").font(.body).foregroundStyle(Theme.textPrimary)
+                    Text("清理缓存").font(Theme.rowTitle).foregroundStyle(Theme.textPrimary)
                     Spacer()
                     Text(sizeText(cacheBytes)).font(.subheadline).monospacedDigit()
                         .foregroundStyle(Theme.textSecondary)
@@ -164,6 +182,9 @@ struct StorageView: View {
                             .strokeBorder(Theme.cardStroke, lineWidth: 0.5))
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("清理缓存")
+            .accessibilityValue(sizeText(cacheBytes))
+            .accessibilityHint("释放缩略图、网络、日志及临时缓存数据")
 
             Text("清理缓存仅释放缩略图、网络、日志及临时缓存数据，不会删除任何录像和截图文件。")
                 .font(.caption2)

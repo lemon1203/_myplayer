@@ -22,6 +22,10 @@ final class StreamStore: ObservableObject {
     /// 最近一次导入的结果文案。前台由界面内 toast 显示（HIG：反馈放在界面里，不要用弹窗）
     @Published var importMessage: String?
 
+    /// 当前页可见的一次性反馈（录制真实落盘结果、PiP 失败等）。
+    /// 写入消息中心留档，同时供界面内 toast/overlay 观察。
+    @Published var feedbackMessage: String?
+
     /// 剪贴板里发现的流地址（等用户在界面上确认是否添加）
     @Published var pendingURL: String?
 
@@ -50,6 +54,21 @@ final class StreamStore: ObservableObject {
     func clearMessages() {
         messages.removeAll()
         saveMessages()
+    }
+
+    /// 记录并在当前页面展示真实操作结果；异步回调可能来自后台队列，统一切回主线程。
+    func presentFeedback(_ text: String) {
+        let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !message.isEmpty else { return }
+        if Thread.isMainThread {
+            addMessage(message)
+            feedbackMessage = message
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.addMessage(message)
+                self?.feedbackMessage = message
+            }
+        }
     }
 
     private var messagesURL: URL { docs.appendingPathComponent("messages.json") }

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject var store: StreamStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var captures = CaptureStore.shared
     @ObservedObject private var tm = ThemeManager.shared
 
@@ -247,7 +248,7 @@ struct SettingsView: View {
                 if store.messages.isEmpty {
                     VStack(spacing: 10) {
                         Image(systemName: "bell.slash")
-                            .font(.system(size: 30, weight: .light))
+                            .font(.system(size: 30, weight: .medium, relativeTo: .title))
                             .foregroundStyle(Theme.textTertiary)
                         Text("暂无消息").font(.footnote).foregroundStyle(Theme.textTertiary)
                     }
@@ -271,20 +272,22 @@ struct SettingsView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { showMessages = false } label: {
                         Image(systemName: "chevron.left")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .foregroundStyle(Theme.accent)
+                    .accessibilityLabel("返回")
                 }
                 // 右侧清空
                 ToolbarItem(placement: .confirmationAction) {
                     if !store.messages.isEmpty {
                         Button("清空", role: .destructive) { store.clearMessages() }
-                            .foregroundStyle(Theme.accent)
                     }
                 }
             }
         }
-        .preferredColorScheme(tm.resolvedColorScheme)
+        .preferredColorScheme(tm.preferredColorScheme)
     }
 
     private func messageDate(_ d: Date) -> String {
@@ -306,7 +309,7 @@ struct SettingsView: View {
     @ViewBuilder
     private func sheetScaffold<C: View>(_ title: String, @ViewBuilder content: () -> C) -> some View {
         ZStack {
-            Theme.bg.ignoresSafeArea()
+            Theme.bgGradient.ignoresSafeArea()
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     Capsule()
@@ -326,7 +329,7 @@ struct SettingsView: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.hidden)
-        .preferredColorScheme(tm.resolvedColorScheme)
+        .preferredColorScheme(tm.preferredColorScheme)
     }
 
     private func infoSheet(_ title: String, _ body: String) -> some View {
@@ -427,13 +430,16 @@ struct SettingsView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { showMatrix = false } label: {
                         Image(systemName: "chevron.left")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .foregroundStyle(Theme.accent)
+                    .accessibilityLabel("返回")
                 }
             }
         }
-        .preferredColorScheme(tm.resolvedColorScheme)
+        .preferredColorScheme(tm.preferredColorScheme)
     }
 
     /// 带说明文字的单选项行（iPlayer 那种：标题 + 灰色说明 + 勾）
@@ -455,8 +461,9 @@ struct SettingsView: View {
                 Spacer(minLength: 0)
                 if binding.wrappedValue == tag {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: Theme.iconTiny, weight: .semibold, relativeTo: .caption))
                         .foregroundStyle(Theme.accent)
+                        .accessibilityHidden(true)
                 }
             }
             .contentShape(Rectangle())
@@ -466,8 +473,9 @@ struct SettingsView: View {
 
     private var chevron: some View {
         Image(systemName: "chevron.right")
-            .font(.system(size: 13, weight: .semibold))
+            .font(.system(size: Theme.iconTiny, weight: .semibold, relativeTo: .caption))
             .foregroundStyle(Theme.textTertiary)
+            .accessibilityHidden(true)
     }
 
     private func toastView(_ t: String) -> some View {
@@ -485,10 +493,14 @@ struct SettingsView: View {
     }
 
     private func flash(_ s: String) {
-        withAnimation { toast = s }
+        higAnimate { toast = s }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            withAnimation { toast = nil }
+            higAnimate { toast = nil }
         }
+    }
+
+    private func higAnimate(_ changes: () -> Void) {
+        if reduceMotion { changes() } else { withAnimation(changes) }
     }
 
     // MARK: - 动作

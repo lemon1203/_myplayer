@@ -31,12 +31,20 @@ struct AppearanceSettingsView: View {
                 .padding(.top, 6)
                 .padding(.bottom, 40)
             }
-            .background(Theme.bg.ignoresSafeArea())
+            .background(Theme.bgGradient.ignoresSafeArea())
             .navigationTitle("个性化")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: { Image(systemName: "chevron.backward") }
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: Theme.iconBar,
+                                          weight: .medium,
+                                          relativeTo: .body))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("关闭")
                 }
             }
             .onAppear {
@@ -47,7 +55,7 @@ struct AppearanceSettingsView: View {
                     customColor = Color(hex: c)
                 }
             }
-            .preferredColorScheme(tm.resolvedColorScheme)
+            .preferredColorScheme(tm.preferredColorScheme)
         }
     }
 
@@ -80,12 +88,16 @@ struct AppearanceSettingsView: View {
                 Spacer()
                 if tm.appearance == value {
                     Image(systemName: "checkmark").foregroundStyle(Theme.accent)
+                        .accessibilityHidden(true)
                 }
             }
             .frame(height: 48)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(tm.appearance == value ? "已选中" : "未选中")
+        .accessibilityAddTraits(tm.appearance == value ? .isSelected : [])
     }
 
     // MARK: 主题色
@@ -116,6 +128,8 @@ struct AppearanceSettingsView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("自定义颜色")
+                .accessibilityValue(useCustomAccent ? "已启用" : "未启用")
                 .sheet(isPresented: $showPicker) {
                     ColorPickerSheet(color: $customColor, isPresented: $showPicker)
                         .onChange(of: customColor) { c in
@@ -141,12 +155,18 @@ struct AppearanceSettingsView: View {
                     .frame(width: 44, height: 44)
                 if selected {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 15, weight: .bold))
+                        .font(.system(size: Theme.iconTiny,
+                                      weight: .bold,
+                                      relativeTo: .caption))
                         .foregroundStyle(Theme.text(onHex: hex))
+                        .accessibilityHidden(true)
                 }
             }
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("主题色 \(hex)")
+        .accessibilityValue(selected ? "已选中" : "未选中")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     /// 没定义过自定义颜色时显示彩色环；定义后显示最后一次自定义颜色。
@@ -171,6 +191,7 @@ struct AppearanceSettingsView: View {
             }
             .frame(width: 26, height: 26)
         }
+        .accessibilityHidden(true)
     }
 
     private func applyCustomColor(_ c: Color) {
@@ -218,12 +239,14 @@ struct SystemColorPicker: UIViewControllerRepresentable {
 
         // UIColorPickerViewController 默认只给右侧吸管，补一个和 iPlayer 一致的左侧关闭按钮。
         let close = UIButton(type: .system)
-        let config = UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
+        let pointSize = UIFontMetrics.default.scaledValue(for: 17)
+        let config = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold)
         close.setImage(UIImage(systemName: "xmark", withConfiguration: config), for: .normal)
         close.tintColor = .label
         close.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.85)
-        close.layer.cornerRadius = 16
-        close.frame = CGRect(x: 0, y: 0, width: 32, height: 32)
+        close.layer.cornerRadius = 22
+        close.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
+        close.accessibilityLabel = "关闭颜色选择器"
         let coordinator = context.coordinator
         close.addAction(UIAction { _ in
             coordinator.dismiss()
@@ -293,7 +316,7 @@ struct LegacyColorPickerSheet: View {
                 Spacer()
             }
             .padding(20)
-            .background(Theme.bg.ignoresSafeArea())
+            .background(Theme.bgGradient.ignoresSafeArea())
             .navigationTitle("自定义颜色")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

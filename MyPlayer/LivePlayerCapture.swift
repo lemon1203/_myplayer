@@ -43,7 +43,13 @@ extension LivePlayer {
         recordURL = path
         let ok = recorder.start(path: path, size: size,
                                 audioFormat: currentAudioFormat, bitrate: bitrate)
-        if ok { recordStartedAt = Date() }
+        if ok {
+            recordStartedAt = Date()
+            // 开启后台录播时，录像结束需要系统通知；此时才是首次真实需要权限的场景。
+            let bg = UserDefaults.standard.object(forKey: "bgRecord") == nil
+                ? false : UserDefaults.standard.bool(forKey: "bgRecord")
+            if bg { Notifier.requestIfNeeded() }
+        }
         return ok
     }
 
@@ -90,8 +96,14 @@ extension LivePlayer {
     /// initWithSampleBufferDisplayLayer:playbackDelegate: 是同一套）
     @discardableResult
     func preparePictureInPicture() -> Bool {
-        guard pipSupported else { return false }
-        guard let layer = displayView.layer as? AVSampleBufferDisplayLayer else { return false }
+        guard pipSupported else {
+            AppLog.shared.log("画中画不可用：系统不支持")
+            return false
+        }
+        guard let layer = displayView.layer as? AVSampleBufferDisplayLayer else {
+            AppLog.shared.log("画中画不可用：显示层不是 AVSampleBufferDisplayLayer")
+            return false
+        }
 
         // 切换显示目标（矩阵↔单播）后 displayView 会变，PiP 必须重新绑定当前 layer，
         // 否则继续喂旧 layer、PiP 画面停住/黑屏
@@ -252,5 +264,11 @@ final class PiPDelegate: NSObject,
 
     func pictureInPictureController(_ controller: AVPictureInPictureController,
                                     failedToStartPictureInPictureWithError error: Error) {
+        let visible = "画中画启动失败：\(error.localizedDescription)"
+        AppLog.shared.log(visible)
+        DispatchQueue.main.async {
+            StreamStore.shared.presentFeedback(visible)
+            HUD.shared.show(visible, seconds: 3)
+        }
     }
 }

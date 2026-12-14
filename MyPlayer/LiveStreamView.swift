@@ -70,6 +70,7 @@ struct LiveStreamView: View {
     @State private var current: StreamItem
 
     @EnvironmentObject var store: StreamStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dismiss) private var dismiss
     @StateObject private var ctl: LivePlayerController
     private let adopted: Bool
@@ -109,7 +110,19 @@ struct LiveStreamView: View {
             LiveSurface(view: ctl.displayView).ignoresSafeArea()
 
             if ctl.stateName == "connecting" {
-                ProgressView().tint(.white).scaleEffect(1.2).allowsHitTesting(false)
+                VStack(spacing: 8) {
+                    ProgressView()
+                        .tint(.white)
+                        .scaleEffect(reduceMotion ? 1 : 1.2)
+                    if let detail = ctl.detail, !detail.isEmpty {
+                        Text(detail)
+                            .font(.footnote)
+                            .foregroundStyle(.white.opacity(0.82))
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                    }
+                }
+                .allowsHitTesting(false)
             }
 
             if ctl.stateName == "failed" || ctl.stateName == "closed" {
@@ -254,6 +267,15 @@ struct LiveStreamView: View {
             if showDebug { hideControlsTask?.cancel() }
             else { scheduleControlsHide() }
         }
+        .onReceive(store.$feedbackMessage) { msg in
+            guard let msg, !msg.isEmpty else { return }
+            store.feedbackMessage = nil
+            // 录制结果回调通常已用 HUD.shared.show 展示；延迟一拍避免同屏重复提示。
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                guard HUD.shared.toast == nil else { return }
+                toast = msg
+            }
+        }
         .gesture(
             DragGesture(minimumDistance: 24)
                 .onEnded { v in
@@ -305,7 +327,7 @@ struct LiveStreamView: View {
                     .font(.system(size: 15, weight: .medium))
                     .monospacedDigit()
                 Image(systemName: "arrow.down")
-                    .font(.system(size: 11, weight: .bold))
+                    .font(.system(size: 11, weight: .bold, relativeTo: .caption2))
                 Text(String(format: "%.0f KB/s", ctl.speed))
                     .font(.system(size: 15, weight: .medium))
                     .monospacedDigit()
@@ -349,16 +371,17 @@ struct LiveStreamView: View {
                 Button { toggleRecord() } label: {
                     TimelineView(.periodic(from: .now, by: 0.5)) { ctx in
                         let elapsed = recordStartedAt.map { max(0, ctx.date.timeIntervalSince($0)) } ?? 0
-                        // 每秒切换一次（iPlayer 的闪烁节奏）
-                        let on = Int(ctx.date.timeIntervalSince1970) % 2 == 0
+                        // Reduce Motion 下保持静态 REC + 时长；否则保留 iPlayer 的闪烁节奏
+                        let on = reduceMotion || Int(ctx.date.timeIntervalSince1970) % 2 == 0
                         VStack(spacing: 1) {
                             // 缩小版的 record.circle（绿色），照 iPlayer
                             Image(systemName: "record.circle")
-                                .font(.system(size: 15, weight: .medium))
+                                .font(.system(size: 15, weight: .medium, relativeTo: .caption))
                                 .foregroundStyle(Color.green)
                                 .opacity(on ? 1 : 0.3)
-                            Text(recTimeText(elapsed))
-                                .font(.system(size: 16, weight: .semibold).monospacedDigit())
+                            Text(reduceMotion ? "REC \(recTimeText(elapsed))" : recTimeText(elapsed))
+                                .font(.system(size: reduceMotion ? 11 : 16,
+                                              weight: .semibold).monospacedDigit())
                                 .foregroundStyle(Color.white)
                         }
                         .frame(width: 64, height: 48)
@@ -456,24 +479,19 @@ struct LiveStreamView: View {
             }
         }
         .frame(width: 240)
-        .background(.ultraThinMaterial,
-                    in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
-                .strokeBorder(Theme.cardStroke, lineWidth: 0.5)
-        )
+        .liquidRoundedRect(Theme.cardRadius)
     }
 
     private func menuRow(_ title: String, _ symbol: String, chevron: Bool) -> some View {
         HStack(spacing: 10) {
             Image(systemName: symbol)
-                .font(.system(size: 15, weight: .regular))
+                .font(.system(size: 15, weight: .regular, relativeTo: .body))
                 .frame(width: 22)
             Text(title).font(.system(size: 15))
             Spacer(minLength: 0)
             if chevron {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold, relativeTo: .caption2))
                     .opacity(0.55)
             }
         }
@@ -500,9 +518,11 @@ struct LiveStreamView: View {
                 UIPasteboard.general.string = AppLog.shared.trace(120)
                 toast = "日志已复制"
             } label: {
-                Text("复制日志").font(.caption.weight(.semibold))
-                    .padding(.horizontal, 10).padding(.vertical, 6)
-                    .background(.ultraThinMaterial, in: Capsule())
+            Text("复制日志")
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .foregroundStyle(.white)
+                .liquidRoundedRect(12)
             }
             .buttonStyle(.plain)
             .padding(.top, 4)
@@ -510,7 +530,8 @@ struct LiveStreamView: View {
         .font(.caption2.monospaced())
         .foregroundStyle(.white.opacity(0.85))
         .padding(12)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: Theme.innerRadius))
+        .background(Theme.overlay(0.12),
+                    in: RoundedRectangle(cornerRadius: Theme.innerRadius))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(.top, 56)
         .padding(.leading, 14)
@@ -603,7 +624,7 @@ struct LiveStreamView: View {
         ZStack {
             Theme.overlay(0.06)
             Image(systemName: "waveform.circle.fill")
-                .font(.system(size: 30, weight: .semibold))
+                .font(.system(size: 30, weight: .semibold, relativeTo: .title3))
                 .foregroundStyle(Color(red: 1.0, green: 0.24, blue: 0.42))
         }
     }
@@ -639,7 +660,7 @@ struct LiveStreamView: View {
                               action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: 16, weight: .semibold, relativeTo: .body))
                 .foregroundStyle(.white)
                 .frame(width: 44, height: 44)
                 .liquidCircle()
@@ -650,25 +671,34 @@ struct LiveStreamView: View {
     private var errorOverlay: some View {
         VStack(spacing: 12) {
             Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 28, weight: .light))
+                .font(.system(size: 28, weight: .regular, relativeTo: .title3))
                 .foregroundStyle(.white.opacity(0.8))
             Text(ctl.detail ?? "播放失败")
                 .font(.footnote).foregroundStyle(.white.opacity(0.8))
                 .multilineTextAlignment(.center)
             HStack(spacing: 12) {
-                Button("重连") { ctl.player.switchTo(current.url) }
-                    .font(.footnote.weight(.semibold))
-                    .padding(.horizontal, 18).padding(.vertical, 10)
-                    .background(Theme.accent, in: Capsule())
-                    .foregroundStyle(Theme.textOnAccent)
-                Button("返回") { dismiss() }
-                    .font(.footnote)
-                    .padding(.horizontal, 18).padding(.vertical, 10)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .foregroundStyle(.white)
+                errorButton("重连", prominent: true) {
+                    ctl.player.switchTo(current.url)
+                }
+                errorButton("返回") { dismiss() }
             }
         }
         .padding(28)
+    }
+
+    @ViewBuilder
+    private func errorButton(_ title: String, prominent: Bool = false,
+                             action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.footnote.weight(prominent ? .semibold : .regular))
+                .foregroundStyle(prominent ? Theme.accent : .white)
+                .frame(minHeight: 44)
+                .padding(.horizontal, 18)
+                .liquidCapsule()
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
     }
 
     private func hintView(_ t: String) -> some View {
@@ -676,7 +706,7 @@ struct LiveStreamView: View {
             Spacer()
             Text(t).font(.footnote.weight(.medium)).foregroundStyle(.white)
                 .padding(.horizontal, 16).padding(.vertical, 10)
-                .background(.ultraThinMaterial, in: Capsule())
+                .inverseCapsule()
                 .padding(.bottom, 150)
         }
         .allowsHitTesting(false)
@@ -687,7 +717,7 @@ struct LiveStreamView: View {
             Spacer()
             Text(t).font(.footnote.weight(.medium)).foregroundStyle(.white)
                 .padding(.horizontal, 16).padding(.vertical, 10)
-                .background(.ultraThinMaterial, in: Capsule())
+                .inverseCapsule()
                 .padding(.bottom, 110)
         }
         .allowsHitTesting(false)
@@ -727,13 +757,9 @@ struct LiveStreamView: View {
 
     private func toggleRecord() {
         if recording {
-            HUD.shared.showLoading("正在封口落盘...")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { HUD.shared.hideLoading() }
             ctl.player.stopRecording()
             recording = false
-            if let t0 = recordStartedAt {
-                toast = String(format: "录制已保存（%.0f 秒）", Date().timeIntervalSince(t0))
-            }
+            toast = "正在保存录制…"
             recordStartedAt = nil
         } else if ctl.player.startRecordingDefault() != nil {
             recording = true
@@ -755,23 +781,45 @@ struct LiveSurface: UIViewRepresentable {
     var size: CGSize = .zero
 
     func makeUIView(context: Context) -> UIView {
-        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        if size != .zero {
-            view.frame = CGRect(origin: .zero, size: size)
-        } else {
-            view.frame = CGRect(x: 0, y: 0, width: 320, height: 320)
-        }
-        return view
+        let host = UIView(frame: .zero)
+        host.backgroundColor = .clear
+        host.clipsToBounds = true
+        context.coordinator.install(view, in: host, size: size)
+        return host
     }
 
     func updateUIView(_ uiView: UIView, context: Context) {
-        uiView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        if size != .zero, uiView.frame.size != size {
-            uiView.frame = CGRect(origin: .zero, size: size)
-        }
-        if let layer = uiView.layer as? AVSampleBufferDisplayLayer,
+        context.coordinator.install(view, in: uiView, size: size)
+        if let layer = context.coordinator.current?.layer as? AVSampleBufferDisplayLayer,
            layer.status == .failed {
             layer.flush()
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    final class Coordinator {
+        private(set) weak var current: UIView?
+
+        func install(_ view: UIView, in host: UIView, size: CGSize) {
+            guard current !== view else {
+                layout(view, in: host, size: size)
+                return
+            }
+
+            current?.removeFromSuperview()
+            current = view
+            view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            host.addSubview(view)
+            layout(view, in: host, size: size)
+        }
+
+        private func layout(_ view: UIView, in host: UIView, size: CGSize) {
+            let s = size == .zero ? host.bounds.size : size
+            let frame = s.width > 0 && s.height > 0
+                ? CGRect(origin: .zero, size: s)
+                : CGRect(x: 0, y: 0, width: 320, height: 320)
+            if view.frame != frame { view.frame = frame }
         }
     }
 }

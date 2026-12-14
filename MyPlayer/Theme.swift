@@ -18,25 +18,104 @@ import UIKit
 enum Theme {
 
     // MARK: 背景
-    /// 近黑但不到纯黑，避免 OLED 上的"死黑"边界感；浅色模式换近白
+    /// 全局背景：照 iPlayer 深浅色截图，顶部带主题色淡染，不是纯黑 / 纯白。
     static var bgGradient: LinearGradient {
-        let c = ThemeManager.shared.isDark
-            ? [Color(hex: 0x0B0B0D), Color(hex: 0x111114), Color(hex: 0x0B0B0D)]
-            : [Color(hex: 0xF2F2F7), Color(hex: 0xFFFFFF), Color(hex: 0xF2F2F7)]
-        return LinearGradient(colors: c, startPoint: .top, endPoint: .bottom)
+        matrixBackground
     }
-    static var bg: Color { ThemeManager.shared.isDark ? Color(hex: 0x0B0B0D) : Color(hex: 0xF2F2F7) }
 
+    /// 把主题色按 amount 混进底色，生成不透明渐变色，避免透明色叠到黑底。
+    static func blend(_ base: Color, with tint: Color, amount: CGFloat) -> Color {
+        var br: CGFloat = 0, bg: CGFloat = 0, bb: CGFloat = 0, ba: CGFloat = 0
+        var tr: CGFloat = 0, tg: CGFloat = 0, tb: CGFloat = 0, ta: CGFloat = 0
+        UIColor(base).getRed(&br, green: &bg, blue: &bb, alpha: &ba)
+        UIColor(tint).getRed(&tr, green: &tg, blue: &tb, alpha: &ta)
+        let k = min(max(amount, 0), 1)
+        return Color(.sRGB,
+                     red: br + (tr - br) * k,
+                     green: bg + (tg - bg) * k,
+                     blue: bb + (tb - bb) * k,
+                     opacity: 1)
+    }
+
+    /// 普通页面背景色，仍给需要纯色的地方使用；大页面背景优先用 bgGradient。
+    static var bg: Color {
+        ThemeManager.shared.isDark ? Color(hex: 0x0B0B0D) : Color(hex: 0xF7F7F9)
+    }
+
+    /// 矩阵页背景：iPlayer 深浅色截图都是主题色淡染背景，而不是纯黑 / 纯灰。
+    static var matrixBackground: LinearGradient {
+        let dark = ThemeManager.shared.isDark
+        let top = dark
+            ? blend(Color(hex: 0x0B0B0D), with: accent, amount: 0.14)
+            : blend(Color(hex: 0xFFFDFE), with: accent, amount: 0.10)
+        let mid = dark
+            ? blend(Color(hex: 0x111113), with: accent, amount: 0.05)
+            : blend(Color(hex: 0xFBF8F9), with: accent, amount: 0.04)
+        let bottom = dark
+            ? Color(hex: 0x0B0B0D)
+            : Color(hex: 0xF5F5F7)
+        return LinearGradient(colors: [top, mid, bottom],
+                              startPoint: .top, endPoint: .bottom)
+    }
+
+    /// 矩阵空格子：深色是深灰卡片，浅色接近白卡片。
+    static var matrixCellFill: Color {
+        let tm = ThemeManager.shared
+        if tm.increaseContrast || tm.reduceTransparency {
+            return tm.isDark ? Color(hex: 0x161618) : .white
+        }
+        return tm.isDark ? Color(hex: 0x1C1C1E) : Color.white.opacity(0.92)
+    }
     // MARK: 材质（内容层用半透明叠加，不用实心色块）
-    static var cardFill: Color { ThemeManager.shared.isDark ? Color.white.opacity(0.045) : Color.black.opacity(0.04) }
-    static var cardStroke: Color { ThemeManager.shared.isDark ? Color.white.opacity(0.075) : Color.black.opacity(0.08) }
-    static var cardPressed: Color { ThemeManager.shared.isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.07) }
+    static var cardFill: Color {
+        let tm = ThemeManager.shared
+        if tm.increaseContrast || tm.reduceTransparency {
+            return tm.isDark ? Color(hex: 0x171719) : Color(hex: 0xF0F0F2)
+        }
+        return tm.isDark ? Color.white.opacity(0.045) : Color.black.opacity(0.04)
+    }
+    static var cardStroke: Color {
+        let tm = ThemeManager.shared
+        if tm.increaseContrast {
+            return tm.isDark ? Color.white.opacity(0.30) : Color.black.opacity(0.28)
+        }
+        return tm.isDark ? Color.white.opacity(0.075) : Color.black.opacity(0.08)
+    }
+    static var cardPressed: Color {
+        let tm = ThemeManager.shared
+        if tm.increaseContrast || tm.reduceTransparency {
+            return tm.isDark ? Color(hex: 0x242427) : Color(hex: 0xE4E4E8)
+        }
+        return tm.isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.07)
+    }
 
     // MARK: 文字
-    static var textPrimary: Color { ThemeManager.shared.isDark ? .white : Color(hex: 0x1C1C1E) }
-    static var textSecondary: Color { ThemeManager.shared.isDark ? Color(hex: 0x9E9EA6) : Color(hex: 0x6E6E73) }
-    static var textDecorative: Color { ThemeManager.shared.isDark ? Color(hex: 0x86868C) : Color(hex: 0x8E8E93) }
-    static var textTertiary: Color { textDecorative }
+    static var textPrimary: Color {
+        let tm = ThemeManager.shared
+        if tm.increaseContrast { return tm.isDark ? .white : .black }
+        return tm.isDark ? .white : Color(hex: 0x1C1C1E)
+    }
+    static var textSecondary: Color {
+        let tm = ThemeManager.shared
+        if tm.increaseContrast {
+            return tm.isDark ? Color(hex: 0xE1E1E6) : Color(hex: 0x3A3A3C)
+        }
+        return tm.isDark ? Color(hex: 0x9E9EA6) : Color(hex: 0x6E6E73)
+    }
+    static var textDecorative: Color {
+        let tm = ThemeManager.shared
+        if tm.increaseContrast {
+            return tm.isDark ? Color(hex: 0xC7C7CC) : Color(hex: 0x48484A)
+        }
+        return tm.isDark ? Color(hex: 0x86868C) : Color(hex: 0x6E6E73)
+    }
+    static var textTertiary: Color {
+        let tm = ThemeManager.shared
+        if tm.increaseContrast {
+            return tm.isDark ? Color(hex: 0xD1D1D6) : Color(hex: 0x3A3A3C)
+        }
+        return tm.isDark ? Color(hex: 0x86868C) : Color(hex: 0x6E6E73)
+    }
 
     // MARK: 强调
     /// 强调色由用户在设置里选（默认玫红），改 ThemeManager.accentHex 全局生效
@@ -45,7 +124,11 @@ enum Theme {
 
     /// HUD / toast 的统一反色材质：深色主题用浅色半透明，浅色主题用深色半透明。
     static var inverseSurface: Color {
-        ThemeManager.shared.isDark
+        let tm = ThemeManager.shared
+        if tm.increaseContrast || tm.reduceTransparency {
+            return tm.isDark ? Color(hex: 0x3A3A3C) : Color(hex: 0x1C1C1E)
+        }
+        return tm.isDark
             ? Color.white.opacity(0.16)
             : Color.black.opacity(0.78)
     }
@@ -55,11 +138,35 @@ enum Theme {
     static var textOnAccent: Color { text(on: accent) }
 
     static func text(on color: Color) -> Color {
+        let background = relativeLuminance(color)
+        let darkText = Color(hex: 0x1C1C1E)
+        let darkContrast = contrastRatio(background, relativeLuminance(darkText))
+        let whiteContrast = contrastRatio(background, relativeLuminance(.white))
+        return whiteContrast >= darkContrast ? .white : darkText
+    }
+
+    /// WCAG 2.x 相对亮度；先做 sRGB 线性化，不能直接用 gamma 编码值相加。
+    private static func relativeLuminance(_ color: Color) -> CGFloat {
         let ui = UIColor(color)
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         ui.getRed(&r, green: &g, blue: &b, alpha: &a)
-        let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
-        return luminance > 0.62 ? Color(hex: 0x1C1C1E) : .white
+        if a < 1 {
+            r = r * a + (1 - a)
+            g = g * a + (1 - a)
+            b = b * a + (1 - a)
+        }
+        let rl = linearized(r), gl = linearized(g), bl = linearized(b)
+        return 0.2126 * rl + 0.7152 * gl + 0.0722 * bl
+    }
+
+    private static func linearized(_ channel: CGFloat) -> CGFloat {
+        channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+    }
+
+    private static func contrastRatio(_ lhs: CGFloat, _ rhs: CGFloat) -> CGFloat {
+        let lighter = max(lhs, rhs)
+        let darker = min(lhs, rhs)
+        return (lighter + 0.05) / (darker + 0.05)
     }
 
     static func text(onHex hex: String) -> Color {
@@ -67,7 +174,31 @@ enum Theme {
     }
 
     /// 唯一的"有彩色"：直播中状态。琥珀色，表达 ON AIR，只出现在一处
-    static let live = Color(hex: 0x34C759)
+    static var live: Color {
+        let tm = ThemeManager.shared
+        if tm.increaseContrast {
+            return tm.isDark ? Color(hex: 0x30D158) : Color(hex: 0x248A3D)
+        }
+        return Color(hex: 0x34C759)
+    }
+
+    /// 检测中状态文字/圆点：高对比下加深（浅色）或提亮（深色）。
+    static var statusChecking: Color {
+        let tm = ThemeManager.shared
+        if tm.increaseContrast {
+            return tm.isDark ? Color(hex: 0x5AC8FA) : Color(hex: 0x0A63B8)
+        }
+        return Color(hex: 0x3E9BFF)
+    }
+
+    /// 离线状态在封面/卡片上的实色底，高对比下用更深的灰。
+    static var statusOfflineFill: Color {
+        let tm = ThemeManager.shared
+        if tm.increaseContrast {
+            return tm.isDark ? Color(hex: 0x8E8E93) : Color(hex: 0x3A3A3C)
+        }
+        return Color(hex: 0x5E5E63)
+    }
 
     // MARK: 图标（统一灰度，与相邻文字同重量）
     static var iconBg: Color { ThemeManager.shared.isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.05) }
@@ -75,7 +206,24 @@ enum Theme {
 
     /// 分隔线：深色用淡白，浅色用淡黑。硬编码白色会在浅色主题下完全看不见。
     static var divider: Color {
-        ThemeManager.shared.isDark ? Color.white.opacity(0.055) : Color.black.opacity(0.10)
+        let tm = ThemeManager.shared
+        if tm.increaseContrast {
+            return tm.isDark ? Color.white.opacity(0.30) : Color.black.opacity(0.36)
+        }
+        return tm.isDark ? Color.white.opacity(0.055) : Color.black.opacity(0.10)
+    }
+
+    /// 减弱透明/高对比时玻璃控件的实心替身；普通状态仍用系统材质。
+    static var opaqueSurface: Color {
+        ThemeManager.shared.isDark ? Color(hex: 0x151517) : Color(hex: 0xF7F7F9)
+    }
+
+    static var useOpaqueSurfaces: Bool {
+        ThemeManager.shared.reduceTransparency || ThemeManager.shared.increaseContrast
+    }
+
+    static var highContrastStrokeWidth: CGFloat {
+        ThemeManager.shared.increaseContrast ? 1.2 : 0.8
     }
 
     /// 通用叠层：深色主题叠白、浅色主题叠黑。
@@ -114,6 +262,11 @@ enum Theme {
     static let rowValue   = Font.body
     static let rowSub     = Font.footnote
     static let badge      = Font.caption2.weight(.bold)
+    static let navTitle   = Font.headline
+    static let largeTitle = Font.largeTitle.weight(.bold)
+    static let button     = Font.subheadline.weight(.semibold)
+    static let caption    = Font.caption
+    static let tiny       = Font.caption2
 
 }
 
@@ -135,38 +288,64 @@ extension Color {
 //   3. 悬浮阴影（把玻璃托起来，不是贴在内容上）
 
 struct GlassCircle: ViewModifier {
+    @ObservedObject private var tm = ThemeManager.shared
+
+    @ViewBuilder
     func body(content: Content) -> some View {
-        content
-            .background(.ultraThinMaterial, in: Circle())
-            .overlay(
-                Circle().strokeBorder(
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.34), Color.white.opacity(0.05)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 0.8
+        if tm.reduceTransparency || tm.increaseContrast {
+            content
+                .background(Theme.opaqueSurface, in: Circle())
+                .overlay(
+                    Circle().strokeBorder(Theme.cardStroke,
+                                          lineWidth: Theme.highContrastStrokeWidth)
                 )
-            )
-            .shadow(color: .black.opacity(0.32), radius: 14, y: 5)
+                .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+        } else {
+            content
+                .background(.ultraThinMaterial, in: Circle())
+                .overlay(
+                    Circle().strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.34), Color.white.opacity(0.05)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.8
+                    )
+                )
+                .shadow(color: .black.opacity(0.32), radius: 14, y: 5)
+        }
     }
 }
 
 struct GlassCapsule: ViewModifier {
+    @ObservedObject private var tm = ThemeManager.shared
+
+    @ViewBuilder
     func body(content: Content) -> some View {
-        content
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(
-                Capsule().strokeBorder(
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.30), Color.white.opacity(0.05)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 0.8
+        if tm.reduceTransparency || tm.increaseContrast {
+            content
+                .background(Theme.opaqueSurface, in: Capsule())
+                .overlay(
+                    Capsule().strokeBorder(Theme.cardStroke,
+                                           lineWidth: Theme.highContrastStrokeWidth)
                 )
-            )
-            .shadow(color: .black.opacity(0.34), radius: 16, y: 6)
+                .shadow(color: .black.opacity(0.20), radius: 10, y: 4)
+        } else {
+            content
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(
+                    Capsule().strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.30), Color.white.opacity(0.05)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.8
+                    )
+                )
+                .shadow(color: .black.opacity(0.34), radius: 16, y: 6)
+        }
     }
 }
 
@@ -183,7 +362,11 @@ extension View {
 extension View {
     @ViewBuilder
     func liquidCircle() -> some View {
-        if #available(iOS 26.0, *) {
+        if Theme.useOpaqueSurfaces {
+            self.background(Theme.opaqueSurface, in: .circle)
+                .overlay(Circle().strokeBorder(Theme.cardStroke,
+                                               lineWidth: Theme.highContrastStrokeWidth))
+        } else if #available(iOS 26.0, *) {
             self.glassEffect(.regular, in: .circle)
         } else {
             self.glassCircle()
@@ -192,7 +375,11 @@ extension View {
 
     @ViewBuilder
     func liquidCapsule() -> some View {
-        if #available(iOS 26.0, *) {
+        if Theme.useOpaqueSurfaces {
+            self.background(Theme.opaqueSurface, in: .capsule)
+                .overlay(Capsule().strokeBorder(Theme.cardStroke,
+                                                lineWidth: Theme.highContrastStrokeWidth))
+        } else if #available(iOS 26.0, *) {
             self.glassEffect(.regular, in: .capsule)
         } else {
             self.glassCapsule()
@@ -212,7 +399,15 @@ extension View {
     /// 固定圆角的毛玻璃（大尺寸面板用：胶囊在高度大时两端圆角会过大）
     @ViewBuilder
     func liquidRoundedRect(_ radius: CGFloat) -> some View {
-        if #available(iOS 26.0, *) {
+        if Theme.useOpaqueSurfaces {
+            self.background(Theme.opaqueSurface,
+                            in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .strokeBorder(Theme.cardStroke,
+                                      lineWidth: Theme.highContrastStrokeWidth)
+                )
+        } else if #available(iOS 26.0, *) {
             self.glassEffect(.regular, in: .rect(cornerRadius: radius))
         } else {
             self
@@ -261,17 +456,33 @@ struct IconTile: View {
     var tint: Color = Theme.iconSymbol
     var bg: Color = Theme.iconBg
     var size: CGFloat = Theme.iconSize
+    var accessibilityText: String?
+    var accessibilityValue: String?
+    var accessibilityTraits: AccessibilityTraits = []
 
     var body: some View {
+        if let label = accessibilityText {
+            tile
+                .accessibilityElement()
+                .accessibilityLabel(label)
+                .accessibilityValue(accessibilityValue ?? "")
+                .accessibilityAddTraits(accessibilityTraits)
+        } else {
+            tile.accessibilityHidden(true)   // 装饰，标签由相邻文字提供
+        }
+    }
+
+    private var tile: some View {
         RoundedRectangle(cornerRadius: Theme.iconRadius, style: .continuous)
             .fill(bg)
             .frame(width: size, height: size)
             .overlay(
                 Image(systemName: symbol)
-                    .font(.system(size: size * 0.46, weight: .medium))
+                    .font(.system(size: Theme.iconInline,
+                                  weight: .medium,
+                                  relativeTo: .footnote))
                     .foregroundStyle(tint)
             )
-            .accessibilityHidden(true)   // 装饰，标签由相邻文字提供
     }
 }
 
@@ -300,7 +511,10 @@ struct SettingRow<Trailing: View>: View {
         HStack(spacing: 13) {
             IconTile(symbol: symbol,
                      tint: highlighted ? Theme.accent : Theme.iconSymbol,
-                     bg: highlighted ? Theme.accentSoft : Theme.iconBg)
+                     bg: highlighted ? Theme.accentSoft : Theme.iconBg,
+                     accessibilityText: "\(title)图标",
+                     accessibilityValue: subtitle ?? "",
+                     accessibilityTraits: highlighted ? .isSelected : [])
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(Theme.rowTitle)

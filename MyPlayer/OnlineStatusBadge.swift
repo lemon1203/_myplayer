@@ -27,6 +27,10 @@ struct OnlineStatusBadge: View {
                 .padding(compact ? 0 : 7)
                 .shadow(color: .black.opacity(compact ? 0 : 0.35),
                         radius: compact ? 0 : 1.5)
+                .accessibilityElement()
+                .accessibilityLabel("在线状态")
+                .accessibilityValue(text)
+                .accessibilityAddTraits(.updatesFrequently)
         } else {
             Text(text)
                 .font(.caption2.weight(.bold))
@@ -40,6 +44,10 @@ struct OnlineStatusBadge: View {
                 )
                 .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
                 .padding(compact ? 0 : 6)
+                .accessibilityElement()
+                .accessibilityLabel("在线状态")
+                .accessibilityValue(text)
+                .accessibilityAddTraits(.updatesFrequently)
         }
     }
 
@@ -47,7 +55,7 @@ struct OnlineStatusBadge: View {
         switch state {
         case .online: return Theme.live
         case .offline: return Theme.textTertiary
-        case .checking: return Color(hex: 0x3E9BFF)
+        case .checking: return Theme.statusChecking
         case .hidden: return .clear
         }
     }
@@ -56,8 +64,8 @@ struct OnlineStatusBadge: View {
     private var capsuleFill: Color {
         switch state {
         case .online: return Color(hex: 0x248A3D)
-        case .offline: return Color(hex: 0x5E5E63)
-        case .checking: return Color(hex: 0x0A63B8)
+        case .offline: return Theme.statusOfflineFill
+        case .checking: return Theme.statusChecking
         case .hidden: return .clear
         }
     }

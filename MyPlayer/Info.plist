@@ -86,10 +86,8 @@
 		<key>UISceneConfigurations</key>
 		<dict/>
 	</dict>
-	<key>UIStatusBarStyle</key>
-	<string>UIStatusBarStyleLightContent</string>
 	<key>UIViewControllerBasedStatusBarAppearance</key>
-	<false/>
+	<true/>
 	<key>UIRequiresFullScreen</key>
 	<false/>
 	<key>ITSAppUsesNonExemptEncryption</key>

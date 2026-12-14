@@ -13,6 +13,7 @@ struct PlatformGroup: Identifiable {
 /// 媒体库：大标题 + 网格卡片
 struct MediaView: View {
     @EnvironmentObject var store: StreamStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var showAdd = false
     @State private var editingItem: StreamItem?
@@ -41,6 +42,10 @@ struct MediaView: View {
     private var columns: [GridItem] {
         let n = max(1, min(3, gridColumns))
         return Array(repeating: GridItem(.flexible(), spacing: n == 1 ? 0 : 5), count: n)
+    }
+
+    private func animateUI(_ action: @escaping () -> Void) {
+        if reduceMotion { action() } else { withAnimation(.easeInOut(duration: 0.2), action) }
     }
 
     /// 正常模式显示未隐藏项；隐藏模式只显示隐藏项（同一套卡片布局）
@@ -252,7 +257,7 @@ struct MediaView: View {
                         editAction("square.and.arrow.up", label: "分享", enabled: !selected.isEmpty) {
                             shareSelected()
                         }
-                        editAction("trash", label: "删除", enabled: !selected.isEmpty) {
+                        editAction("trash", label: "删除", role: .destructive, enabled: !selected.isEmpty) {
                             deleteSelected()
                         }
                         editAction("arrow.uturn.backward", label: "返回", enabled: true) {
@@ -279,37 +284,43 @@ struct MediaView: View {
 
                         Menu {
                             Button {
-                                withAnimation(.easeInOut(duration: 0.2)) {
+                                animateUI {
                                     showHiddenMode.toggle()
                                 }
                             } label: {
                                 Label(showHiddenMode ? "退出隐藏模式" : "查看隐藏项",
                                       systemImage: showHiddenMode ? "eye.slash" : "eye")
                             }
+                            .accessibilityLabel(showHiddenMode ? "退出隐藏模式" : "查看隐藏项")
 
                             Button {
                                 enterEditMode()
                             } label: {
-                                Label("编辑", systemImage: "checkmark.circle")
+                                Label("编辑", systemImage: "pencil")
                             }
 
-                            // 二级菜单：外层只显示「排列方式 >」，点进去才是三项 + 勾选
+                            // 显式列项 + 勾选状态，避免空标题 Picker 的可访问性歧义
                             Menu {
-                                Picker(selection: $gridColumns) {
-                                    Label("单列布局", systemImage: "rectangle.grid.1x2").tag(1)
-                                    Label("双列布局", systemImage: "square.grid.2x2").tag(2)
-                                    Label("三列布局", systemImage: "square.grid.3x3").tag(3)
-                                } label: {
-                                    EmptyView()
+                                ForEach([1, 2, 3], id: \.self) { n in
+                                    Button {
+                                        gridColumns = n
+                                    } label: {
+                                        HStack(spacing: 8) {
+                                            Label(columnTitle(n), systemImage: columnSymbol(n))
+                                            Spacer(minLength: 8)
+                                            if gridColumns == n {
+                                                Image(systemName: "checkmark")
+                                                    .accessibilityLabel("已选")
+                                            }
+                                        }
+                                    }
                                 }
-                                .pickerStyle(.inline)
-                                .labelsHidden()
                             } label: {
                                 Label("排列方式", systemImage: "123.rectangle")
                             }
 
                             Button {
-                                withAnimation { groupByPlatform.toggle() }
+                                animateUI { groupByPlatform.toggle() }
                             } label: {
                                 Label(groupByPlatform ? "取消分组" : "分组显示",
                                       systemImage: groupByPlatform ? "square.grid.3x3" : "square.grid.2x2")
@@ -317,12 +328,12 @@ struct MediaView: View {
 
                         } label: {
                             Image(systemName: showHiddenMode ? "eye.slash" : "ellipsis")
-                                .font(.system(size: 16, weight: .semibold))
+                                .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
                                 .foregroundStyle(Theme.accent)
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
-                        .accessibilityLabel("更多")
+                        .accessibilityLabel(showHiddenMode ? "退出隐藏模式" : "更多")
                     }
                     .padding(.horizontal, 4)
                     .padding(.vertical, 3)
@@ -337,14 +348,14 @@ struct MediaView: View {
     // MARK: - 编辑模式
 
     private func enterEditMode() {
-        withAnimation(.easeInOut(duration: 0.2)) {
+        animateUI {
             selected.removeAll()
             editMode = true
         }
     }
 
     private func exitEditMode() {
-        withAnimation(.easeInOut(duration: 0.2)) {
+        animateUI {
             editMode = false
             selected.removeAll()
         }
@@ -380,11 +391,12 @@ struct MediaView: View {
     }
 
     /// 编辑模式顶栏图标按钮（尺寸与全站一致）
-    private func editAction(_ symbol: String, label: String, enabled: Bool,
+    private func editAction(_ symbol: String, label: String,
+                            role: ButtonRole? = nil, enabled: Bool,
                             action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button(role: role, action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
                 .foregroundStyle(enabled ? Theme.accent : Theme.textTertiary)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
@@ -396,12 +408,28 @@ struct MediaView: View {
     private func headerButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
                 .foregroundStyle(Theme.accent)
                 .frame(width: 44, height: 44)      // 与全站按钮统一的 44pt 触控区
                 .contentShape(Rectangle())
         }
         .accessibilityLabel(label)
+    }
+
+    private func columnTitle(_ n: Int) -> String {
+        switch n {
+        case 1: return "单列布局"
+        case 2: return "双列布局"
+        default: return "三列布局"
+        }
+    }
+
+    private func columnSymbol(_ n: Int) -> String {
+        switch n {
+        case 1: return "rectangle.grid.1x2"
+        case 2: return "square.grid.2x2"
+        default: return "square.grid.3x3"
+        }
     }
 
     // MARK: - 状态标记（照在线状态检测设置页的两种样式）
@@ -434,7 +462,8 @@ struct MediaView: View {
             .opacity(item.isHidden ? 0.45 : 1)
             .onTapGesture {
                 if editMode {
-                    withAnimation(.easeInOut(duration: 0.12)) { toggleSelect(item) }
+                    if reduceMotion { toggleSelect(item) }
+                    else { withAnimation(.easeInOut(duration: 0.12)) { toggleSelect(item) } }
                     return
                 }
                 if !editMode {
@@ -565,7 +594,7 @@ struct MediaView: View {
         // 正常模式的空状态不暴露"有隐藏项"；隐藏模式用专门的文案
         VStack(spacing: 16) {
             Image(systemName: showHiddenMode ? "eye.slash" : "play.slash")
-                .font(.system(size: Theme.iconHero, weight: .ultraLight))
+                .font(.system(size: Theme.iconHero, weight: .regular, relativeTo: .largeTitle))
                 .foregroundStyle(Theme.textTertiary)
 
             VStack(spacing: 7) {
@@ -584,13 +613,13 @@ struct MediaView: View {
             Button { showAdd = true } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "plus")
-                        .font(.system(size: Theme.iconTiny, weight: .semibold))
+                        .font(.system(size: Theme.iconInline, weight: .semibold, relativeTo: .caption))
                     Text("添加数据")
                         .font(.subheadline.weight(.semibold))
                 }
                 .padding(.horizontal, 24).padding(.vertical, 13)
-                .background(Theme.overlay(0.1), in: Capsule())
                 .foregroundStyle(Theme.textPrimary)
+                .liquidCapsule()
             }
             .padding(.top, 6)
             }
@@ -655,19 +684,20 @@ struct AddStreamView: View {
 
     var body: some View {
         ZStack {
-            Theme.bg.ignoresSafeArea()
+            Theme.bgGradient.ignoresSafeArea()
 
             VStack(spacing: 0) {
                 // 顶部
                 HStack {
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(Theme.accent)
-                            .frame(width: 44, height: 44)
-                            .liquidCircle()
-                    }
-                    .accessibilityLabel("关闭")
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
+                        .foregroundStyle(Theme.accent)
+                        .frame(width: 44, height: 44)
+                        .liquidCircle()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭")
 
                     Spacer()
                     Text(editing ? "修改配置" : "添加地址")
@@ -675,15 +705,14 @@ struct AddStreamView: View {
                         .foregroundStyle(Theme.textPrimary)
                     Spacer()
 
-                    Button { save() } label: {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(canSave ? Theme.textOnAccent : Theme.textTertiary)
-                            .frame(width: 44, height: 44)
-                            .background(canSave ? Theme.accent : Theme.overlay(0.08), in: Circle())
-                    }
-                    .disabled(!canSave)
-                    .accessibilityLabel("保存")
+                    Button("保存") { save() }
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minHeight: 44)
+                        .padding(.horizontal, 12)
+                        .buttonStyle(.borderedProminent)
+                        .tint(canSave ? Theme.accent : Theme.textTertiary)
+                        .disabled(!canSave)
+                        .accessibilityLabel("保存")
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
@@ -696,7 +725,7 @@ struct AddStreamView: View {
                             rowDivider
                             formRow("主播", text: $anchor, placeholder: "输入主播名称")
                             rowDivider
-                            formRow("封面", text: $cover, placeholder: "输入视频封面链接")
+                            formRow("封面", text: $cover, placeholder: "输入视频封面链接", keyboard: .URL)
                             rowDivider
                             formRow("平台", text: $platform, placeholder: "平台名称")
                         }
@@ -705,7 +734,7 @@ struct AddStreamView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 6) {
                                 Image(systemName: "link")
-                                    .font(.system(size: Theme.iconTiny, weight: .semibold))
+                                    .font(.system(size: Theme.iconTiny, weight: .semibold, relativeTo: .caption2))
                                     .foregroundStyle(Theme.textSecondary)
                                 Text("解析地址")
                                     .font(.subheadline.weight(.medium))
@@ -747,7 +776,7 @@ struct AddStreamView: View {
                         fieldGroup {
                             formRow("备注", text: $remark, placeholder: "添加自定义备注信息")
                             rowDivider
-                            formRow("Key", text: $key, placeholder: "解密密钥（若有）")
+                            formRow("Key", text: $key, placeholder: "解密密钥（若有）", secure: true)
                         }
                     }
                     .padding(.top, 18)
@@ -756,7 +785,7 @@ struct AddStreamView: View {
             }
         }
         // 跟随用户外观；之前强制 dark 会让浅色模式下系统 placeholder 变白看不见。
-        .preferredColorScheme(tm.resolvedColorScheme)
+        .preferredColorScheme(tm.preferredColorScheme)
     }
 
     private var canSave: Bool {
@@ -794,17 +823,25 @@ struct AddStreamView: View {
             .padding(.horizontal, 16)
     }
 
-    private func formRow(_ label: String, text: Binding<String>, placeholder: String) -> some View {
+    private func formRow(_ label: String, text: Binding<String>, placeholder: String,
+                         secure: Bool = false, keyboard: UIKeyboardType = .default) -> some View {
         HStack(spacing: 12) {
             Text(label)
                 .font(.subheadline)
                 .foregroundStyle(Theme.textPrimary)
                 .frame(width: 52, alignment: .leading)
-            TextField(placeholder, text: text)
+            Group {
+                if secure {
+                    SecureField(placeholder, text: text)
+                } else {
+                    TextField(placeholder, text: text)
+                }
+            }
                 .font(.subheadline)
                 .foregroundStyle(Theme.textPrimary)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+                .keyboardType(keyboard)
         }
         .frame(minHeight: 48)
         .padding(.horizontal, 14)
@@ -857,7 +894,7 @@ struct CoverImage: View {
                         .clipped()
                 } else {
                     Image(systemName: "play.rectangle")
-                        .font(.system(size: Theme.iconInline, weight: .light))
+                        .font(.system(size: Theme.iconInline, weight: .regular, relativeTo: .caption))
                         .foregroundStyle(Theme.textTertiary)
                 }
             }
@@ -887,6 +924,7 @@ struct CoverImage: View {
 // MARK: - 检测中光条（自绘：SwiftUI 没有公开 shimmer API）
 struct ShimmerBar: View {
     @State private var moving = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         GeometryReader { geo in
@@ -898,28 +936,40 @@ struct ShimmerBar: View {
 
             ZStack {
                 Color.black.opacity(0.08)
-                Rectangle()
-                    .fill(LinearGradient(
-                        stops: [
-                            .init(color: .clear, location: 0),
-                            .init(color: .white.opacity(0.03), location: 0.28),
-                            .init(color: .white.opacity(0.20), location: 0.5),
-                            .init(color: .white.opacity(0.03), location: 0.72),
-                            .init(color: .clear, location: 1)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom))
-                    .frame(width: diagonal * 2.2, height: bandHeight)
-                    // 光带本身垂直于左上→右下方向，移动时就是完整斜扫。
-                    .rotationEffect(.degrees(diagonalAngle + 90))
-                    .offset(
-                        x: moving ? w + bandHeight : -bandHeight,
-                        y: moving ? h + bandHeight : -bandHeight
-                    )
+                if !reduceMotion {
+                    Rectangle()
+                        .fill(LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0),
+                                .init(color: .white.opacity(0.03), location: 0.28),
+                                .init(color: .white.opacity(0.20), location: 0.5),
+                                .init(color: .white.opacity(0.03), location: 0.72),
+                                .init(color: .clear, location: 1)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom))
+                        .frame(width: diagonal * 2.2, height: bandHeight)
+                        // 光带本身垂直于左上→右下方向，移动时就是完整斜扫。
+                        .rotationEffect(.degrees(diagonalAngle + 90))
+                        .offset(
+                            x: moving ? w + bandHeight : -bandHeight,
+                            y: moving ? h + bandHeight : -bandHeight
+                        )
+                }
             }
             .frame(width: w, height: h)
             .clipped()
             .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(.linear(duration: 1.25).repeatForever(autoreverses: false)) {
+                    moving = true
+                }
+            }
+            .onChange(of: reduceMotion) { newValue in
+                guard !newValue else {
+                    moving = false
+                    return
+                }
                 withAnimation(.linear(duration: 1.25).repeatForever(autoreverses: false)) {
                     moving = true
                 }

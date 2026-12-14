@@ -36,8 +36,9 @@ final class NativeRecorder {
     private var lastVideoTime: CMTime = .zero
     private var lastAudioTime: CMTime = .zero
 
-    /// 结束时回调：文件路径、秒数
-    var onFinish: ((URL?, Double) -> Void)?
+    /// 结束时回调：文件路径、秒数、失败原因（成功时为 nil）。
+    /// 只有 AVAssetWriter.finishWriting 的真实结果回来后才触发。
+    var onFinish: ((URL?, Double, String?) -> Void)?
     var onError: ((String) -> Void)?
 
     // MARK: 开始
@@ -210,8 +211,9 @@ final class NativeRecorder {
             w.finishWriting { [weak self] in
                 guard let self = self else { return }
                 let ok = w.status == .completed
+                let failure = ok ? nil : (w.error?.localizedDescription ?? "写入器状态 \(w.status.rawValue)")
                 DispatchQueue.main.async {
-                    self.onFinish?(ok ? url : nil, seconds)
+                    self.onFinish?(ok ? url : nil, seconds, failure)
                 }
                 // 只有当前会话才清理状态；旧会话的延迟回调不碰新录制
                 self.queue.async {

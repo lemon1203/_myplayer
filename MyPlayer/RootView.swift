@@ -4,6 +4,9 @@ import SwiftUI
 struct RootView: View {
     @EnvironmentObject var store: StreamStore
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.colorSchemeContrast) private var colorContrast
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
     @ObservedObject private var tm = ThemeManager.shared
     @State private var tab: Tab = .media
 
@@ -30,7 +33,7 @@ struct RootView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            Theme.bg.ignoresSafeArea()
+            Theme.bgGradient.ignoresSafeArea()
 
             Group {
                 switch tab {
@@ -46,21 +49,41 @@ struct RootView: View {
 
         }
         .tint(tm.accent)
-        .preferredColorScheme(tm.resolvedColorScheme)
-        .onAppear { tm.updateSystemScheme(colorScheme) }
-        .onChange(of: colorScheme) { tm.updateSystemScheme($0) }
+        .preferredColorScheme(tm.preferredColorScheme)
+        .onAppear {
+            syncSystemSettings()
+        }
+        .onChange(of: colorScheme) { scheme in
+            if tm.appearance == "system" { tm.updateSystemScheme(scheme) }
+        }
+        .onChange(of: systemReduceMotion) { _ in syncSystemSettings() }
+        .onChange(of: colorContrast) { _ in syncSystemSettings() }
+        .onChange(of: systemReduceTransparency) { _ in syncSystemSettings() }
         .globalHUD()
+    }
+
+    private func syncSystemSettings() {
+        if tm.appearance == "system" { tm.updateSystemScheme(colorScheme) }
+        tm.updateAccessibility(reduceMotion: systemReduceMotion,
+                               increaseContrast: colorContrast == .increased,
+                               reduceTransparency: systemReduceTransparency)
     }
 
     private var tabBar: some View {
         HStack(spacing: 0) {
             ForEach(Tab.allCases, id: \.rawValue) { t in
                 Button {
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { tab = t }
+                    if tm.reduceMotion {
+                        tab = t
+                    } else {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { tab = t }
+                    }
                 } label: {
                     VStack(spacing: 3) {
                         Image(systemName: t.icon)
-                            .font(.system(size: Theme.iconBar, weight: .medium))
+                            .font(.system(size: Theme.iconBar,
+                                          weight: .medium,
+                                          relativeTo: .body))
                         Text(t.title)
                             .font(.caption2.weight(.medium))
                     }
@@ -70,6 +93,8 @@ struct RootView: View {
                     .contentShape(Rectangle())
                 }
                 .accessibilityLabel(t.title)
+                .accessibilityValue(tab == t ? "已选中" : "未选中")
+                .accessibilityAddTraits(tab == t ? .isSelected : [])
             }
         }
         .padding(.horizontal, 6)
