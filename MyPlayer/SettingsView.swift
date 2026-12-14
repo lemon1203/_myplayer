@@ -190,8 +190,10 @@ struct SettingsView: View {
                         .padding(.bottom, 110)
                 }
                 .padding(.top, 4)
+                .background(RootScrollOffsetReader())
             }
             .scrollIndicators(.hidden)
+            .trackRootScroll()
 
             if let t = toast { toastView(t) }
         }
@@ -312,15 +314,11 @@ struct SettingsView: View {
             Theme.bgGradient.ignoresSafeArea()
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    Capsule()
-                        .fill(Theme.overlay(0.2))
-                        .frame(width: 36, height: 5)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 10)
                     Text(title)
                         .font(.headline)
                         .foregroundStyle(Theme.textPrimary)
                         .padding(.horizontal, 24)
+                        .padding(.top, 12)
                     content()
                         .padding(.horizontal, 20)
                     Spacer(minLength: 30)
@@ -328,7 +326,7 @@ struct SettingsView: View {
             }
         }
         .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.hidden)
+        .presentationDragIndicator(.visible)
         .preferredColorScheme(tm.preferredColorScheme)
     }
 
@@ -481,11 +479,7 @@ struct SettingsView: View {
     private func toastView(_ t: String) -> some View {
         VStack {
             Spacer()
-            Text(t)
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(Theme.inverseText)
-                .padding(.horizontal, 16).padding(.vertical, 10)
-                .inverseCapsule()
+            FeedbackCapsule(text: t)
                 .padding(.bottom, 96)
         }
         .allowsHitTesting(false)

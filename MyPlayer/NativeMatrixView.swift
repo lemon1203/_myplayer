@@ -698,9 +698,7 @@ struct NativeMatrixView: View {
     private func toastView(_ t: String) -> some View {
         VStack {
             Spacer()
-            Text(t).font(.footnote.weight(.medium)).foregroundStyle(Theme.inverseText)
-                .padding(.horizontal, 16).padding(.vertical, 10)
-                .inverseCapsule()
+            FeedbackCapsule(text: t)
                 .padding(.bottom, 110)
         }
         .allowsHitTesting(false)

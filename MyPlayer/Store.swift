@@ -194,6 +194,17 @@ final class StreamStore: ObservableObject {
         save()
     }
 
+    /// 撤销删除：把条目按删除前的索引插回列表并持久化。
+    /// 只恢复列表数据；封面缓存与截图/录像文件不在恢复范围内。
+    func restore(_ entries: [(index: Int, item: StreamItem)]) {
+        guard !entries.isEmpty else { return }
+        for e in entries.sorted(by: { $0.index < $1.index }) {
+            let idx = min(max(e.index, 0), items.count)
+            items.insert(e.item, at: idx)
+        }
+        save()
+    }
+
     func move(from: IndexSet, to: Int) {
         items.move(fromOffsets: from, toOffset: to)
         save()

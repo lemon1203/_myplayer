@@ -322,7 +322,7 @@ final class LivePlayer: NSObject {
         guard retryCount <= LivePlayer.maxRetries else {
             running = false
             stopRecordingAndSave("重连失败")
-            setState(.closed, "重连 \(LivePlayer.maxRetries) 次均失败")
+            setState(.closed, "重连 \(LivePlayer.maxRetries) 次均失败：请检查网络或地址是否有效，然后点“重连”重试")
             return
         }
         let delay = min(pow(2.0, Double(retryCount - 1)), 30)
@@ -475,7 +475,7 @@ final class LivePlayer: NSObject {
             guard running else { return }
             // 主播下播 / 链接失效：先把录像落盘，再报断开
             stopRecordingAndSave("连接已断开")
-            setState(.closed, "连接已断开")
+            setState(.closed, "连接已断开：主播可能已下播，请检查地址后点“重连”重试")
         }
 
         flushPending()
@@ -617,7 +617,7 @@ final class LivePlayer: NSObject {
             }
         }
         guard sets.count >= 2 else {
-            setState(.failed, "视频参数集不完整")
+            setState(.failed, "视频参数集不完整：流数据异常，请确认地址有效后重连重试")
             return
         }
 
@@ -644,7 +644,7 @@ final class LivePlayer: NSObject {
         holders.forEach { $0.deallocate() }
 
         guard st == noErr, let fd = desc else {
-            setState(.failed, "视频格式描述创建失败 (\(st))")
+            setState(.failed, "视频格式无法识别（状态 \(st)）：该流编码不受支持，请换一条流重试")
             return
         }
         videoQueue.async { [weak self] in
@@ -703,7 +703,7 @@ final class LivePlayer: NSObject {
         AppLog.shared.log("解码会话结果 st=\(st) 有会话=\(s != nil)")
         guard st == noErr, let created = s else {
             AppLog.shared.log("解码器创建失败 status=\(st)")
-            setState(.failed, "解码器创建失败 (\(st))")
+            setState(.failed, "解码器创建失败（状态 \(st)）：设备资源或编码格式不支持，请重启 App 后重试")
             return
         }
         session = created
@@ -1066,7 +1066,7 @@ final class LivePlayer: NSObject {
             audioMixerVolume = { [weak p] v in p?.volume = v }
             AppLog.shared.log("音频引擎已启动 采样率=\(sampleRate) 声道=\(channels)")
         } catch {
-            setState(.failed, "音频引擎启动失败")
+            setState(.failed, "音频引擎启动失败：音频输出设备可能被占用，请重启 App 后重试")
         }
     }
 
@@ -1159,7 +1159,7 @@ final class LivePlayer: NSObject {
                                       body: String(format: "%.0f 秒 · %@", seconds, u.lastPathComponent))
                     }
                 } else {
-                    let detail = failure ?? "没有写出数据"
+                    let detail = failure ?? "没有写出数据，请检查存储空间后重试"
                     let visible = "录制失败：\(detail)"
                     AppLog.shared.log(visible)
                     StreamStore.shared.presentFeedback(visible)

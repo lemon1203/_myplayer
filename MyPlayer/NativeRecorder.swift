@@ -49,7 +49,7 @@ final class NativeRecorder {
         let bitrate = requestedBitrate ?? 4_000_000
         guard !isRecording, !isFinishing else { return false }
         guard size.width >= 16, size.height >= 16 else {
-            onError?("画面尺寸无效")
+            onError?("画面尺寸无效：还没收到可录制的视频帧，请等画面出现后重试")
             return false
         }
 
@@ -93,7 +93,7 @@ final class NativeRecorder {
             }
 
             guard w.canAdd(vi) else {
-                onError?("无法添加视频轨")
+                onError?("视频轨创建失败：设备编码资源暂时不足，请重启 App 后重试")
                 return false
             }
             w.add(vi)
@@ -113,7 +113,7 @@ final class NativeRecorder {
             }
 
             guard w.startWriting() else {
-                onError?("写入器启动失败：\(w.error?.localizedDescription ?? "")")
+                onError?("录制写入器启动失败（\(w.error?.localizedDescription ?? "状态异常")），请检查剩余存储空间后重试")
                 return false
             }
             w.startSession(atSourceTime: .zero)
@@ -135,7 +135,7 @@ final class NativeRecorder {
             }
             return true
         } catch {
-            onError?("创建写入器失败：\(error.localizedDescription)")
+            onError?("创建录制文件失败：\(error.localizedDescription)，请检查文档目录可写后重试")
             return false
         }
     }
@@ -211,7 +211,8 @@ final class NativeRecorder {
             w.finishWriting { [weak self] in
                 guard let self = self else { return }
                 let ok = w.status == .completed
-                let failure = ok ? nil : (w.error?.localizedDescription ?? "写入器状态 \(w.status.rawValue)")
+                let failure = ok ? nil
+                    : (w.error?.localizedDescription ?? "写入状态异常（\(w.status.rawValue)），请检查存储空间后重试")
                 DispatchQueue.main.async {
                     self.onFinish?(ok ? url : nil, seconds, failure)
                 }

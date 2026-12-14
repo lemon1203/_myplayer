@@ -1,4 +1,42 @@
 import SwiftUI
+import UIKit
+
+extension Notification.Name {
+    static let rootScrollOffset = Notification.Name("RootScrollOffset")
+}
+
+private struct RootScrollOffsetPreferenceKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
+private struct RootScrollOffsetReader: View {
+    var body: some View {
+        GeometryReader { geo in
+            Color.clear.preference(
+                key: RootScrollOffsetPreferenceKey.self,
+                value: geo.frame(in: .named("RootScroll")).minY
+            )
+        }
+        .frame(width: 0, height: 0)
+    }
+}
+
+extension View {
+    /// 主页面 ScrollView 统一上报滚动偏移，给 RootView 做 dock 最小化。
+    func trackRootScroll() -> some View {
+        self
+            .coordinateSpace(name: "RootScroll")
+            .onPreferenceChange(RootScrollOffsetPreferenceKey.self) { offset in
+                NotificationCenter.default.post(
+                    name: .rootScrollOffset,
+                    object: NSNumber(value: Double(offset))
+                )
+            }
+    }
+}
 
 /// 根视图：内容区 + 底部毛玻璃 tab bar
 struct RootView: View {
@@ -9,6 +47,8 @@ struct RootView: View {
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
     @ObservedObject private var tm = ThemeManager.shared
     @State private var tab: Tab = .media
+    @State private var dockMinimized = false
+    @State private var lastScrollOffset: CGFloat = 0
 
 
     enum Tab: Int, CaseIterable {
@@ -45,7 +85,11 @@ struct RootView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            tabBar
+            if dockMinimized {
+                minimizedTabBar
+            } else {
+                tabBar
+            }
 
         }
         .tint(Theme.accentAccessible)
@@ -59,6 +103,10 @@ struct RootView: View {
         .onChange(of: systemReduceMotion) { _ in syncSystemSettings() }
         .onChange(of: colorContrast) { _ in syncSystemSettings() }
         .onChange(of: systemReduceTransparency) { _ in syncSystemSettings() }
+        .onReceive(NotificationCenter.default.publisher(for: .rootScrollOffset)) { note in
+            guard let number = note.object as? NSNumber else { return }
+            handleRootScroll(CGFloat(truncating: number))
+        }
         .globalHUD()
     }
 
@@ -69,10 +117,52 @@ struct RootView: View {
                                reduceTransparency: systemReduceTransparency)
     }
 
+    /// 对齐 iPlayer：下滑内容后 dock 收成当前 tab 图标；回到顶部或下拉刷新感时展开。
+    private func handleRootScroll(_ offset: CGFloat) {
+        if !dockMinimized, offset < -12, offset < lastScrollOffset - 2 {
+            setDockMinimized(true)
+        } else if dockMinimized, offset >= -6 {
+            setDockMinimized(false)
+        }
+        lastScrollOffset = offset
+    }
+
+    private func setDockMinimized(_ value: Bool) {
+        if tm.reduceMotion {
+            dockMinimized = value
+        } else {
+            withAnimation(.easeInOut(duration: 0.18)) { dockMinimized = value }
+        }
+    }
+
+    private var minimizedTabBar: some View {
+        HStack {
+            Button {
+                setDockMinimized(false)
+            } label: {
+                Image(systemName: tab.icon)
+                    .font(.system(size: Theme.iconBar,
+                                  weight: .medium,
+                                  relativeTo: .body))
+                    .foregroundStyle(Theme.accentAccessible)
+                    .frame(width: 44, height: 44)
+                    .liquidCircle()
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("展开导航栏")
+
+            Spacer()
+        }
+        .padding(.leading, 22)
+        .padding(.bottom, max(0, 24 - UIApplication.shared.bottomSafeInset))
+    }
+
     private var tabBar: some View {
         HStack(spacing: 0) {
             ForEach(Tab.allCases, id: \.rawValue) { t in
                 Button {
+                    setDockMinimized(false)
+                    lastScrollOffset = 0
                     if tm.reduceMotion {
                         tab = t
                     } else {

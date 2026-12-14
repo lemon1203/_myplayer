@@ -46,7 +46,7 @@ final class AVPlaybackController: ObservableObject {
     func start(url: String) {
         guard let u = URL(string: url) else {
             failed = true
-            detail = "地址不合法"
+            detail = "地址不合法：请填写完整的 http(s):// 地址后重试"
             return
         }
         NotificationCenter.default.removeObserver(
@@ -204,8 +204,8 @@ final class AVPlaybackPiPDelegate: NSObject, AVPictureInPictureControllerDelegat
     func pictureInPictureControllerDidStartPictureInPicture(_ c: AVPictureInPictureController) {}
     func pictureInPictureControllerDidStopPictureInPicture(_ c: AVPictureInPictureController) {}
     func pictureInPictureController(_ c: AVPictureInPictureController,
-                                    failedToStartPictureInPictureWithError error: Error) {
-        let visible = "画中画启动失败：\(error.localizedDescription)"
+                                     failedToStartPictureInPictureWithError error: Error) {
+        let visible = "画中画启动失败：\(error.localizedDescription)。请确认系统画中画权限开启后重试"
         AppLog.shared.log(visible)
         StreamStore.shared.presentFeedback(visible)
     }
@@ -352,8 +352,12 @@ struct AVStreamView: View {
                         }
                         barButton("list.bullet", label: "播放列表") { showPlaylist = true }
                         barButton("pip", label: "画中画") {
+                            guard ctl.pipSupported else {
+                                toast = "设备不支持画中画：请换用支持画中画的系统版本或设备"
+                                return
+                            }
+                            toast = "正在请求画中画…"
                             ctl.startPiP()
-                            toast = ctl.pipSupported ? "已请求画中画" : "设备不支持画中画"
                         }
                     }
                     .padding(.horizontal, 6).padding(.vertical, 6)
@@ -366,9 +370,7 @@ struct AVStreamView: View {
             if let t = toast {
                 VStack {
                     Spacer()
-                    Text(t).font(.footnote.weight(.medium)).foregroundStyle(.white)
-                        .padding(.horizontal, 16).padding(.vertical, 10)
-                        .inverseCapsule()
+                    FeedbackCapsule(text: t)
                         .padding(.bottom, 120)
                 }
                 .allowsHitTesting(false)

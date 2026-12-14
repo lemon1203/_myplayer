@@ -49,7 +49,7 @@ final class LivePlayerController: ObservableObject {
 
     func start(_ url: String) {
         guard let u = URL(string: url) else {
-            detail = "地址不合法"
+            detail = "地址不合法：请填写完整的 http(s)://、rtmp:// 或 rtsp:// 地址后重试"
             stateName = "failed"
             return
         }
@@ -76,6 +76,11 @@ struct LiveStreamView: View {
     private let adopted: Bool
 
     @State private var gesturesOn = true      // 锁图标控制的是"手势是否生效"
+    @State private var gestureActive = false
+    @State private var gestureStartVolume: Float = 1
+    @State private var gestureStartBrightness: CGFloat = 0.5
+    @State private var gestureLockedHintShown = false
+    @State private var hintClearTask: DispatchWorkItem?
     @State private var showDebug = false
     @State private var showSwitchConfirm = false
     @State private var pendingSwitch: StreamItem?
@@ -150,9 +155,9 @@ struct LiveStreamView: View {
                     HStack(spacing: 10) {
                         VStack(spacing: 10) {
                             circleButton(gesturesOn ? "lock.open" : "lock.fill",
-                                         label: gesturesOn ? "禁用手势" : "启用手势") {
+                                         label: gesturesOn ? "锁定手势" : "解锁手势") {
                                 gesturesOn.toggle()
-                                toast = gesturesOn ? "控制手势已启用" : "控制手势已禁用"
+                                toast = gesturesOn ? "控制手势已启用" : "控制手势已锁定"
                             }
                             if store.items.count > 1 {
                                 circleButton("list.bullet.rectangle", label: "播放列表") {
@@ -174,6 +179,34 @@ struct LiveStreamView: View {
                 VStack {
                     Spacer()
                     bottomBar
+                }
+                .transition(.opacity)
+            }
+
+            // 手势锁定后保留常驻解锁入口：控件自动隐藏时也能看到状态并直接解锁。
+            if !gesturesOn && !controlsVisible {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Button {
+                            gesturesOn = true
+                            toast = "控制手势已启用"
+                            scheduleControlsHide()
+                        } label: {
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: Theme.iconBar,
+                                              weight: .semibold,
+                                              relativeTo: .headline))
+                                .foregroundStyle(.white)
+                                .frame(width: 44, height: 44)
+                                .liquidCircle()
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("解锁手势")
+                        .padding(.leading, 16)
+                        Spacer()
+                    }
+                    Spacer(minLength: 110)
                 }
                 .transition(.opacity)
             }
@@ -240,6 +273,8 @@ struct LiveStreamView: View {
         .onDisappear {
             hideControlsTask?.cancel()
             hideControlsTask = nil
+            hintClearTask?.cancel()
+            hintClearTask = nil
             ctl.player.disableNowPlaying()
             if recording { ctl.player.stopRecording() }
             // 从矩阵"领养"的播放器：返回矩阵时不能停，那格还要继续播
@@ -278,10 +313,45 @@ struct LiveStreamView: View {
         }
         .gesture(
             DragGesture(minimumDistance: 24)
-                .onEnded { v in
+                .onChanged { v in
                     guard gesturesOn else {
-                        hint = "控制手势已禁用"
-                        flashHint()
+                        if !gestureLockedHintShown {
+                            gestureLockedHintShown = true
+                            hint = "控制手势已锁定，点锁按钮解锁"
+                            flashHint()
+                        }
+                        return
+                    }
+
+                    // 横向手势保留给进度调节，竖向手势实时跟手更新亮度/音量。
+                    guard abs(v.translation.height) >= abs(v.translation.width) else { return }
+
+                    if !gestureActive {
+                        gestureActive = true
+                        gestureStartVolume = volume
+                        gestureStartBrightness = UIScreen.main.brightness
+                    }
+
+                    let delta = Float(-v.translation.height / 200.0)
+                    if v.startLocation.x > UIScreen.main.bounds.width / 2 {
+                        let next = min(1, max(0, gestureStartVolume + delta))
+                        volume = next
+                        muted = next <= 0
+                        ctl.player.setVolume(muted ? 0 : next)
+                        hint = "音量 \(Int(next * 100))%"
+                    } else {
+                        let next = min(1, max(0.02, gestureStartBrightness + CGFloat(delta)))
+                        UIScreen.main.brightness = next
+                        hint = "亮度 \(Int(next * 100))%"
+                    }
+                    flashHint()
+                }
+                .onEnded { v in
+                    defer {
+                        gestureActive = false
+                        gestureLockedHintShown = false
+                    }
+                    guard gesturesOn else {
                         return
                     }
 
@@ -296,20 +366,8 @@ struct LiveStreamView: View {
                             ctl.player.seekBy(seconds)
                             hint = String(format: "%+.0f 秒", seconds)
                         }
-                    } else {
-                        let delta = Float(-v.translation.height / 200.0)
-                        if v.startLocation.x > UIScreen.main.bounds.width / 2 {
-                            volume = min(1, max(0, volume + delta))
-                            muted = volume <= 0
-                            ctl.player.setVolume(muted ? 0 : volume)
-                            hint = "音量 \(Int(volume * 100))%"
-                        } else {
-                            let cur = UIScreen.main.brightness
-                            UIScreen.main.brightness = min(1, max(0.02, cur + CGFloat(delta)))
-                            hint = "亮度 \(Int(UIScreen.main.brightness * 100))%"
-                        }
+                        flashHint()
                     }
-                    flashHint()
                 }
         )
     }
@@ -324,12 +382,12 @@ struct LiveStreamView: View {
 
             HStack(spacing: 6) {
                 Text(timeText)
-                    .font(.system(size: 15, weight: .medium))
+                    .font(.system(size: 15, weight: .medium, relativeTo: .body))
                     .monospacedDigit()
                 Image(systemName: "arrow.down")
                     .font(.system(size: 11, weight: .bold, relativeTo: .caption2))
                 Text(String(format: "%.0f KB/s", ctl.speed))
-                    .font(.system(size: 15, weight: .medium))
+                    .font(.system(size: 15, weight: .medium, relativeTo: .body))
                     .monospacedDigit()
             }
             .foregroundStyle(.white)
@@ -364,7 +422,9 @@ struct LiveStreamView: View {
     private var bottomBar: some View {
         HStack(spacing: 0) {
             PlayerIconButton(symbol: "camera", label: "截图") {
-                toast = ctl.player.captureSnapshot() ? "已存入截图册" : "截图失败"
+                toast = ctl.player.captureSnapshot()
+                    ? "已存入截图册"
+                    : "截图失败：画面还没解出可保存的帧，请等画面出现后重试"
             }
             if recording {
                 // 录制中：闪烁绿点 + 时长（照 iPlayer）
@@ -418,8 +478,12 @@ struct LiveStreamView: View {
                 ctl.togglePlay()
             }
             PlayerIconButton(symbol: "pip.enter", label: "画中画") {
+                guard ctl.player.pipSupported else {
+                    toast = "设备不支持画中画：请换用支持画中画的系统版本或设备"
+                    return
+                }
+                toast = "正在请求画中画…"
                 ctl.player.startPictureInPicture()
-                toast = ctl.player.pipSupported ? "已请求画中画" : "设备不支持画中画"
             }
             PlayerIconButton(symbol: "iphone.landscape", label: "全屏") {
                 PlayerChrome.toggleFullscreen()
@@ -487,7 +551,7 @@ struct LiveStreamView: View {
             Image(systemName: symbol)
                 .font(.system(size: 15, weight: .regular, relativeTo: .body))
                 .frame(width: 22)
-            Text(title).font(.system(size: 15))
+            Text(title).font(.system(size: 15, weight: .regular, relativeTo: .body))
             Spacer(minLength: 0)
             if chevron {
                 Image(systemName: "chevron.right")
@@ -702,22 +766,62 @@ struct LiveStreamView: View {
     }
 
     private func hintView(_ t: String) -> some View {
-        VStack {
-            Spacer()
-            Text(t).font(.footnote.weight(.medium)).foregroundStyle(.white)
-                .padding(.horizontal, 16).padding(.vertical, 10)
-                .inverseCapsule()
-                .padding(.bottom, 150)
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: hintSymbol(t))
+                    .font(.system(size: Theme.iconSmall,
+                                  weight: .semibold,
+                                  relativeTo: .subheadline))
+                Text(t)
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+            }
+            .foregroundStyle(Theme.inverseText)
+
+            if let progress = hintProgress(t) {
+                Capsule()
+                    .fill(Color.white.opacity(0.22))
+                    .frame(width: 132, height: 4)
+                    .overlay(alignment: .leading) {
+                        Capsule()
+                            .fill(Theme.accentAccessible)
+                            .frame(width: 132 * min(max(progress, 0), 1))
+                    }
+            }
         }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .inverseCapsule()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .allowsHitTesting(false)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("播放调节")
+        .accessibilityValue(t)
+        .accessibilityAddTraits(.updatesFrequently)
+    }
+
+    private func hintSymbol(_ text: String) -> String {
+        if text.hasPrefix("亮度") { return "sun.max.fill" }
+        if text.hasPrefix("音量") { return "speaker.wave.2.fill" }
+        if text.hasPrefix("控制手势已锁定") { return "lock.fill" }
+        if text.contains("直播不支持进度调节") { return "info.circle" }
+        if text.contains("秒") { return "arrow.left.and.right" }
+        return "info.circle"
+    }
+
+    private func hintProgress(_ text: String) -> CGFloat? {
+        guard let percent = text.components(separatedBy: CharacterSet.decimalDigits.inverted)
+            .compactMap({ Int($0) })
+            .first else { return nil }
+        if text.hasPrefix("亮度") || text.hasPrefix("音量") {
+            return CGFloat(percent) / 100
+        }
+        return nil
     }
 
     private func toastView(_ t: String) -> some View {
         VStack {
             Spacer()
-            Text(t).font(.footnote.weight(.medium)).foregroundStyle(.white)
-                .padding(.horizontal, 16).padding(.vertical, 10)
-                .inverseCapsule()
+            FeedbackCapsule(text: t)
                 .padding(.bottom, 110)
         }
         .allowsHitTesting(false)
@@ -729,9 +833,12 @@ struct LiveStreamView: View {
     }
 
     private func flashHint() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+        hintClearTask?.cancel()
+        let task = DispatchWorkItem {
             hint = nil
         }
+        hintClearTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: task)
     }
 
     // MARK: 控件自动隐藏
@@ -766,7 +873,7 @@ struct LiveStreamView: View {
             recordStartedAt = Date()
             toast = "开始录制"
         } else {
-            toast = "录制启动失败"
+            toast = "录制启动失败：写入器还没就绪，请等画面出现后重试；若反复失败请重启 App"
         }
     }
 

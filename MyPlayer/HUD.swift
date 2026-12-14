@@ -2,6 +2,81 @@ import SwiftUI
 import UserNotifications
 import UIKit
 
+/// 轻量操作反馈的语义分级。
+/// HIG Feedback：反馈强度要匹配信息重要性；成功用短提示，失败要有明确图标和文字。
+enum FeedbackTone {
+    case success
+    case failure
+    case progress
+    case control
+    case info
+
+    init(_ text: String) {
+        if text.contains("失败") || text.contains("不支持") || text.contains("未导出")
+            || text.contains("暂时连不上") || text.contains("错误") {
+            self = .failure
+        } else if text.contains("正在") || text.contains("请求") {
+            self = .progress
+        } else if text.contains("开始") || text.contains("结束")
+            || text.contains("锁定") || text.contains("解锁") || text.contains("启用") {
+            self = .control
+        } else if text.contains("已") || text.contains("完成") || text.contains("成功") {
+            self = .success
+        } else {
+            self = .info
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .success: return "checkmark.circle.fill"
+        case .failure: return "exclamationmark.triangle.fill"
+        case .progress: return "arrow.triangle.2.circlepath"
+        case .control: return "lock.fill"
+        case .info: return "info.circle.fill"
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .success: return "操作成功"
+        case .failure: return "操作失败"
+        case .progress: return "正在进行"
+        case .control: return "控制状态"
+        case .info: return "提示"
+        }
+    }
+}
+
+/// 全 App 统一的短提示胶囊：图标 + 文字，反色底，VoiceOver 可读。
+struct FeedbackCapsule: View {
+    let text: String
+    var tone: FeedbackTone?
+
+    @ObservedObject private var tm = ThemeManager.shared
+
+    private var resolvedTone: FeedbackTone { tone ?? FeedbackTone(text) }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: resolvedTone.symbol)
+                .font(.system(size: Theme.iconTiny,
+                              weight: .semibold,
+                              relativeTo: .footnote))
+            Text(text)
+                .font(.footnote.weight(.medium))
+        }
+        .foregroundStyle(Theme.inverseText)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .inverseCapsule()
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(resolvedTone.label)
+        .accessibilityValue(text)
+        .preferredColorScheme(tm.preferredColorScheme)
+    }
+}
+
 /// 全局 HUD：加载态、进度、toast。
 /// 对应 iPlayer 的 PXHUDManager / PXHUD（_isLoading / _isShowingProgress /
 /// _loadingMessage / _progressValue / _toastData）。
@@ -66,11 +141,7 @@ struct HUDOverlay: ViewModifier {
                 if let t = hud.toast {
                     VStack {
                         Spacer()
-                        Text(t)
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(Theme.inverseText)
-                            .padding(.horizontal, 16).padding(.vertical, 10)
-                            .inverseCapsule()
+                        FeedbackCapsule(text: t)
                             .padding(.bottom, 100)
                     }
                     .transition(.opacity)

@@ -19,6 +19,7 @@ struct MediaView: View {
     @State private var editingItem: StreamItem?
     @State private var showFilePicker = false
     @State private var toast: String?
+    @State private var undoAction: (() -> Void)?
     @State private var gridColumns = 3
     @State private var showNativeMatrix = false
     @State private var playingNative: StreamItem?
@@ -101,10 +102,14 @@ struct MediaView: View {
                     }
                 }
                 .padding(.bottom, 110)
+                .background(RootScrollOffsetReader())
             }
             .scrollIndicators(.hidden)
+            .trackRootScroll()
 
-            if let t = toast { toastView(t) }
+            if let t = toast {
+                if undoAction != nil { undoToastView(t) } else { toastView(t) }
+            }
         }
         .onAppear {
             // 冷启动首次进入首页启动一次；从其它 tab 切回来只重绘列表。
@@ -145,6 +150,10 @@ struct MediaView: View {
         .fileImporter(isPresented: $showFilePicker,
                       allowedContentTypes: [.movie, .video, .audio, .mpeg4Movie, .quickTimeMovie],
                       allowsMultipleSelection: true) { result in
+            if case let .failure(err) = result {
+                flash("本地文件导入失败：\(err.localizedDescription)。请确认文件可访问后重试")
+                return
+            }
             guard case let .success(urls) = result else { return }
             var added = 0
             for u in urls {
@@ -156,6 +165,7 @@ struct MediaView: View {
                 if store.add(item) { added += 1 }
             }
             if added > 0 { flash("已导入 \(added) 个本地文件") }
+            else { flash("所选文件已在媒体库中，未重复添加") }
         }
         .fullScreenCover(isPresented: $showNativeMatrix) {
             NativeMatrixView(columns: {
@@ -210,9 +220,14 @@ struct MediaView: View {
             Button("取消", role: .cancel) { pendingDeleteLink = nil }
             Button("删除", role: .destructive) {
                 if let it = pendingDeleteLink {
+                    var removed: [(index: Int, item: StreamItem)] = []
+                    if let index = store.items.firstIndex(where: { $0.id == it.id }) {
+                        removed.append((index, it))
+                    }
                     CoverStore.remove(for: it.url)
                     withAnimation { store.remove(it) }
-                    flash("已删除链接（录像和截图已保留）")
+                    flash("已删除链接（录像和截图已保留）",
+                          undo: removed.isEmpty ? nil : { store.restore(removed) })
                 }
                 pendingDeleteLink = nil
             }
@@ -246,7 +261,7 @@ struct MediaView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 12) {
-            // 编辑模式：左上「完成」圆按钮 + 右上 分享/删除/返回 胶囊
+            // 编辑模式：左上「完成」圆按钮 + 右上 分享/删除/退出编辑 胶囊
             if editMode {
                 HStack(spacing: 10) {
                     PlayerCircleButton(symbol: "checkmark", label: "完成", tint: Theme.accentAccessible) {
@@ -260,7 +275,7 @@ struct MediaView: View {
                         editAction("trash", label: "删除", role: .destructive, enabled: !selected.isEmpty) {
                             deleteSelected()
                         }
-                        editAction("arrow.uturn.backward", label: "返回", enabled: true) {
+                        editAction("xmark", label: "退出编辑", enabled: true) {
                             exitEditMode()
                         }
                     }
@@ -382,12 +397,17 @@ struct MediaView: View {
     private func performBatchDelete() {
         let items = store.items.filter { selected.contains($0.id) }
         guard !items.isEmpty else { return }
+        var removed: [(index: Int, item: StreamItem)] = []
         for it in items {
+            if let index = store.items.firstIndex(where: { $0.id == it.id }) {
+                removed.append((index, it))
+            }
             CoverStore.remove(for: it.url)   // 封面缓存跟着清
             store.remove(it)
         }
         selected.removeAll()
-        flash("已删除 \(items.count) 个链接（录像和截图已保留）")
+        flash("已删除 \(items.count) 个链接（录像和截图已保留）",
+              undo: removed.isEmpty ? nil : { store.restore(removed) })
     }
 
     /// 编辑模式顶栏图标按钮（尺寸与全站一致）
@@ -633,21 +653,47 @@ struct MediaView: View {
     private func toastView(_ t: String) -> some View {
         VStack {
             Spacer()
-            Text(t)
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(Theme.inverseText)
-                .padding(.horizontal, 16).padding(.vertical, 10)
-                .inverseCapsule()
+            FeedbackCapsule(text: t)
                 .padding(.bottom, 96)
         }
         .allowsHitTesting(false)
         .transition(.opacity)
     }
 
-    private func flash(_ s: String) {
-        withAnimation { toast = s }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
-            withAnimation { toast = nil }
+    /// 删除后的短提示：4 秒内可点“撤销”恢复列表项。
+    /// 只恢复列表数据；封面缓存已清，不恢复封面文件。
+    @ViewBuilder
+    private func undoToastView(_ t: String) -> some View {
+        VStack {
+            Spacer().allowsHitTesting(false)
+            HStack(spacing: 8) {
+                FeedbackCapsule(text: t)
+                Button {
+                    undoAction?()
+                    withAnimation { toast = nil; undoAction = nil }
+                } label: {
+                    Text("撤销")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.inverseText)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .inverseCapsule()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("撤销删除")
+            }
+            .padding(.bottom, 96)
+        }
+        .transition(.opacity)
+    }
+
+    private func flash(_ s: String, undo: (() -> Void)? = nil) {
+        withAnimation { toast = s; undoAction = undo }
+        let delay: TimeInterval = undo == nil ? 1.6 : 4.0
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            withAnimation {
+                if toast == s { toast = nil; undoAction = nil }
+            }
         }
     }
 }

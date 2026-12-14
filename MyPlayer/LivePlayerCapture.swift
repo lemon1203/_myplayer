@@ -263,8 +263,8 @@ final class PiPDelegate: NSObject,
     }
 
     func pictureInPictureController(_ controller: AVPictureInPictureController,
-                                    failedToStartPictureInPictureWithError error: Error) {
-        let visible = "画中画启动失败：\(error.localizedDescription)"
+                                     failedToStartPictureInPictureWithError error: Error) {
+        let visible = "画中画启动失败：\(error.localizedDescription)。请确认系统画中画权限开启后重试"
         AppLog.shared.log(visible)
         DispatchQueue.main.async {
             StreamStore.shared.presentFeedback(visible)

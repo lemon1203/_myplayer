@@ -45,11 +45,8 @@ struct StorageView: View {
             }
             .overlay(alignment: .bottom) {
                 if let t = toast {
-                    Text(t).font(.footnote.weight(.medium)).foregroundStyle(Theme.inverseText)
-                        .padding(.horizontal, 16).padding(.vertical, 10)
-                        .inverseCapsule()
+                    FeedbackCapsule(text: t)
                         .padding(.bottom, 40)
-                        .accessibilityAddTraits(.updatesFrequently)
                 }
             }
             .task { measure() }

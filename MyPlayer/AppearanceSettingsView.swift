@@ -56,6 +56,13 @@ struct AppearanceSettingsView: View {
                 }
             }
             .preferredColorScheme(tm.preferredColorScheme)
+            .navigationDestination(isPresented: $showPicker) {
+                ColorPickerSheet(color: $customColor, isPresented: $showPicker)
+                    .onChange(of: customColor) { c in
+                        applyCustomColor(c)
+                    }
+                    .preferredColorScheme(tm.preferredColorScheme)
+            }
         }
     }
 
@@ -130,12 +137,6 @@ struct AppearanceSettingsView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("自定义颜色")
                 .accessibilityValue(useCustomAccent ? "已启用" : "未启用")
-                .sheet(isPresented: $showPicker) {
-                    ColorPickerSheet(color: $customColor, isPresented: $showPicker)
-                        .onChange(of: customColor) { c in
-                            applyCustomColor(c)
-                        }
-                }
             }
             .padding(14)
             .background(Theme.cardFill, in: RoundedRectangle(cornerRadius: Theme.cardRadius))
@@ -220,8 +221,26 @@ struct ColorPickerSheet: View {
     @Binding var isPresented: Bool
 
     var body: some View {
-        SystemColorPicker(color: $color, isPresented: $isPresented)
-            .ignoresSafeArea()
+        ZStack(alignment: .topLeading) {
+            SystemColorPicker(color: $color, isPresented: $isPresented)
+                .ignoresSafeArea()
+
+            Button { isPresented = false } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: Theme.iconBar,
+                                  weight: .semibold,
+                                  relativeTo: .headline))
+                    .foregroundStyle(Theme.accentAccessible)
+                    .frame(width: 44, height: 44)
+                    .background(Theme.overlay(0.18), in: Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭颜色选择器")
+            .padding(.leading, 12)
+            .padding(.top, 12)
+        }
+        .toolbar(.hidden, for: .navigationBar)
     }
 }
 
@@ -236,22 +255,6 @@ struct SystemColorPicker: UIViewControllerRepresentable {
         vc.supportsAlpha = true
         vc.delegate = context.coordinator
         vc.overrideUserInterfaceStyle = ThemeManager.shared.isDark ? .dark : .light
-
-        // UIColorPickerViewController 默认只给右侧吸管，补一个和 iPlayer 一致的左侧关闭按钮。
-        let close = UIButton(type: .system)
-        let pointSize = UIFontMetrics.default.scaledValue(for: 17)
-        let config = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold)
-        close.setImage(UIImage(systemName: "xmark", withConfiguration: config), for: .normal)
-        close.tintColor = .label
-        close.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.85)
-        close.layer.cornerRadius = 22
-        close.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
-        close.accessibilityLabel = "关闭颜色选择器"
-        let coordinator = context.coordinator
-        close.addAction(UIAction { _ in
-            coordinator.dismiss()
-        }, for: .touchUpInside)
-        vc.navigationItem.leftBarButtonItem = UIBarButtonItem(customView: close)
 
         return vc
     }

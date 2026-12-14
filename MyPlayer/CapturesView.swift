@@ -18,6 +18,8 @@ final class CaptureStore: ObservableObject {
 
     @Published var shots: [URL] = []
     @Published var records: [URL] = []
+    /// 已移出列表但仍在撤销窗口内的 URL；reload 时仍排除，离页再回来不会“复活”。
+    private var pendingUndoDelete: Set<URL> = []
 
     private let fm = FileManager.default
     private var docs: URL { fm.urls(for: .documentDirectory, in: .userDomainMask)[0] }
@@ -47,7 +49,7 @@ final class CaptureStore: ObservableObject {
             at: dir,
             includingPropertiesForKeys: [.creationDateKey, .fileSizeKey],
             options: [.skipsHiddenFiles])) ?? []
-        return items.sorted { a, b in
+        return items.filter { !pendingUndoDelete.contains($0) }.sorted { a, b in
             let da = (try? a.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
             let db = (try? b.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
             return da > db
@@ -106,7 +108,16 @@ final class CaptureStore: ObservableObject {
 
     func delete(_ urls: [URL]) {
         for u in urls { try? fm.removeItem(at: u) }
+        pendingUndoDelete.subtract(urls)
         reload()
+    }
+
+    func beginUndoDelete(_ urls: [URL]) {
+        pendingUndoDelete.formUnion(urls)
+    }
+
+    func cancelUndoDelete(_ urls: [URL]) {
+        pendingUndoDelete.subtract(urls)
     }
 
     func deleteAll(_ kind: Kind) {
@@ -421,7 +432,7 @@ struct CaptureFolderHeader: View {
                         .padding(.horizontal, 2)
 
                     Button(action: onExitSelection) {
-                        Image(systemName: "arrow.uturn.backward")
+                        Image(systemName: "xmark")
                             .font(.system(size: Theme.iconBar, weight: .semibold, relativeTo: .headline))
                             .foregroundStyle(Theme.accentAccessible)
                             .frame(width: 44, height: 44)
@@ -531,6 +542,7 @@ struct ShotsView: View {
     @ObservedObject private var store = CaptureStore.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var toast: String?
+    @State private var undoAction: (() -> Void)?
     @State private var preview: PreviewItem?
     @State private var selecting = false
     @State private var picked: Set<URL> = []
@@ -576,8 +588,10 @@ struct ShotsView: View {
                     }
                 }
                 .padding(.bottom, 110)
+                .background(RootScrollOffsetReader())
             }
             .scrollIndicators(.hidden)
+            .trackRootScroll()
             .onAppear { store.reload() }
 
             // 房间页眉固定在顶部，不随滚动、不被缩略图抢点击（返回按钮绝对可见）
@@ -610,7 +624,9 @@ struct ShotsView: View {
                 )
             }
 
-            if let t = toast { toastView(t) }
+            if let t = toast {
+                if undoAction != nil { undoToastView(t) } else { toastView(t) }
+            }
         }
         .fullScreenCover(item: $preview) { p in
             ShotPreview(url: p.url, all: selectedGroup?.urls ?? store.shots, onToast: { flash($0) })
@@ -631,8 +647,7 @@ struct ShotsView: View {
             Button("取消", role: .cancel) { pendingFolderDelete = nil }
             Button("删除", role: .destructive) {
                 if let g = pendingFolderDelete {
-                    store.delete(g.urls)
-                    flash("已删除 \(g.urls.count) 张")
+                    stageDelete(g.urls, message: "已删除 \(g.urls.count) 张")
                 }
                 pendingFolderDelete = nil
             }
@@ -690,7 +705,7 @@ struct ShotsView: View {
             HUD.shared.hideLoading()
             let n = exported.count
             guard n > 0 else {
-                flash("导出失败，未导出到相册")
+                flash("导出失败：系统相册写入被拒绝。请在“设置 > 隐私 > 照片”中允许写入后重试")
                 return
             }
             picked.removeAll()
@@ -711,7 +726,7 @@ struct ShotsView: View {
             HUD.shared.hideLoading()
             let n = exported.count
             guard n > 0 else {
-                flash("导出失败，源项未删除")
+                flash("导出失败：系统相册写入被拒绝，源项已保留。请在“设置 > 隐私 > 照片”中允许写入后重试")
                 return
             }
             store.delete(exported)
@@ -839,12 +854,53 @@ struct ShotsView: View {
     private func toastView(_ t: String) -> some View {
         VStack {
             Spacer()
-            Text(t).font(.footnote.weight(.medium)).foregroundStyle(Theme.inverseText)
-                .padding(.horizontal, 16).padding(.vertical, 10)
-                .inverseCapsule()
+            FeedbackCapsule(text: t)
                 .padding(.bottom, 120)
         }
         .allowsHitTesting(false)
+    }
+
+    /// 删除先移出内存列表、延迟落盘；4 秒内点“撤销”即取消删除并恢复列表。
+    private func stageDelete(_ urls: [URL], message: String) {
+        let indices = urls.compactMap { store.shots.firstIndex(of: $0) }
+        let removed = indices.map { store.shots[$0] }
+        guard !removed.isEmpty else { return }
+        store.beginUndoDelete(removed)
+        withAnimation { store.shots.removeAll { urls.contains($0) } }
+        let work = DispatchWorkItem { store.delete(removed) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: work)
+        flash(message, undo: {
+            work.cancel()
+            store.cancelUndoDelete(removed)
+            for (idx, url) in zip(indices, removed) where idx <= store.shots.count {
+                store.shots.insert(url, at: idx)
+            }
+        })
+    }
+
+    @ViewBuilder
+    private func undoToastView(_ t: String) -> some View {
+        VStack {
+            Spacer().allowsHitTesting(false)
+            HStack(spacing: 8) {
+                FeedbackCapsule(text: t)
+                Button {
+                    undoAction?()
+                    toast = nil
+                    undoAction = nil
+                } label: {
+                    Text("撤销")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.inverseText)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .inverseCapsule()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("撤销删除")
+            }
+            .padding(.bottom, 120)
+        }
     }
 
     private func requestDeleteShots(_ urls: [URL]) {
@@ -854,23 +910,41 @@ struct ShotsView: View {
     }
 
     private func performDeleteShots() {
-        let tag = selectedGroup?.tag
-        store.delete(pendingDeleteURLs)
+        let urls = pendingDeleteURLs
+        guard !urls.isEmpty else { return }
+        let indices = urls.compactMap { store.shots.firstIndex(of: $0) }
+        let removed = indices.map { store.shots[$0] }
+        let oldGroup = selectedGroup
+        store.beginUndoDelete(removed)
+        withAnimation { store.shots.removeAll { urls.contains($0) } }
         pendingDeleteURLs = []
         picked.removeAll()
         selecting = false
         // 删除后刷新文件夹快照；删空则退回文件夹首页。
-        if let tag = tag {
+        if let tag = oldGroup?.tag {
             selectedGroup = store.groups(.shots).first { $0.tag == tag }
         } else {
             selectedGroup = nil
         }
-        flash("已删除")
+        guard !removed.isEmpty else { return }
+        let work = DispatchWorkItem { store.delete(removed) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: work)
+        flash("已删除 \(removed.count) 张", undo: {
+            work.cancel()
+            store.cancelUndoDelete(removed)
+            for (idx, url) in zip(indices, removed) where idx <= store.shots.count {
+                store.shots.insert(url, at: idx)
+            }
+            selectedGroup = oldGroup
+        })
     }
 
-    private func flash(_ s: String) {
+    private func flash(_ s: String, undo: (() -> Void)? = nil) {
         toast = s
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { toast = nil }
+        undoAction = undo
+        DispatchQueue.main.asyncAfter(deadline: .now() + (undo == nil ? 1.6 : 4.0)) {
+            if toast == s { toast = nil; undoAction = nil }
+        }
     }
 }
 
@@ -961,6 +1035,11 @@ struct ShotPreview: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var index: Int = 0
     @State private var controlsVisible = true
+    @State private var scale: CGFloat = 1
+    @State private var gestureScale: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var gestureOffset: CGSize = .zero
+    @State private var chromeToggleTask: DispatchWorkItem?
 
     var body: some View {
         ZStack {
@@ -969,11 +1048,59 @@ struct ShotPreview: View {
             // 系统翻页（左右滑动带惯性动画，和系统相册一致）
             TabView(selection: $index) {
                 ForEach(Array(all.enumerated()), id: \.offset) { i, u in
-                    Group {
+                    ZStack {
                         if let img = UIImage(contentsOfFile: u.path) {
                             Image(uiImage: img)
                                 .resizable()
                                 .scaledToFit()
+                                .scaleEffect(scale * gestureScale)
+                                .offset(x: offset.width + gestureOffset.width,
+                                        y: offset.height + gestureOffset.height)
+                                .gesture(
+                                    MagnificationGesture()
+                                        .onChanged { value in
+                                            gestureScale = value
+                                        }
+                                        .onEnded { value in
+                                            let next = min(max(scale * value, 1), 5)
+                                            withAnimation(.easeOut(duration: 0.16)) {
+                                                scale = next
+                                                gestureScale = 1
+                                                if next <= 1 { offset = .zero }
+                                            }
+                                        }
+                                )
+                                .simultaneousGesture(
+                                    DragGesture()
+                                        .onChanged { value in
+                                            guard scale * gestureScale > 1 else { return }
+                                            gestureOffset = value.translation
+                                        }
+                                        .onEnded { value in
+                                            defer { gestureOffset = .zero }
+                                            guard scale * gestureScale > 1 else { return }
+                                            let base = CGSize(
+                                                width: offset.width + value.translation.width,
+                                                height: offset.height + value.translation.height
+                                            )
+                                            withAnimation(.easeOut(duration: 0.16)) {
+                                                offset = base
+                                            }
+                                        }
+                                )
+                                .onTapGesture(count: 2) {
+                                    cancelChromeToggle()
+                                    withAnimation(.easeOut(duration: 0.18)) {
+                                        if scale > 1 {
+                                            scale = 1
+                                            offset = .zero
+                                        } else {
+                                            scale = 2.5
+                                        }
+                                        gestureScale = 1
+                                        gestureOffset = .zero
+                                    }
+                                }
                         } else {
                             Color.black
                         }
@@ -983,6 +1110,12 @@ struct ShotPreview: View {
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
             .ignoresSafeArea()
+            .onChange(of: index) { _ in
+                scale = 1
+                offset = .zero
+                gestureScale = 1
+                gestureOffset = .zero
+            }
 
             // 控件：进入时显示，点击屏幕切换（不自动隐藏，和系统相册一致）
             if controlsVisible {
@@ -1011,16 +1144,32 @@ struct ShotPreview: View {
             }
         }
         .statusBarHidden(true)
-        .simultaneousGesture(
-            TapGesture().onEnded {
-                higAnimate(reduceMotion, .easeInOut(duration: 0.2)) {
-                    controlsVisible.toggle()
-                }
-            }
-        )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            scheduleChromeToggle()
+        }
         .onAppear {
             index = all.firstIndex(of: url) ?? 0
         }
+        .onDisappear {
+            cancelChromeToggle()
+        }
+    }
+
+    private func scheduleChromeToggle() {
+        cancelChromeToggle()
+        let task = DispatchWorkItem {
+            higAnimate(reduceMotion, .easeInOut(duration: 0.2)) {
+                controlsVisible.toggle()
+            }
+        }
+        chromeToggleTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22, execute: task)
+    }
+
+    private func cancelChromeToggle() {
+        chromeToggleTask?.cancel()
+        chromeToggleTask = nil
     }
 }
 
@@ -1030,6 +1179,7 @@ struct RecordsView: View {
     @ObservedObject private var store = CaptureStore.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var toast: String?
+    @State private var undoAction: (() -> Void)?
     @State private var playing: PreviewItem?
     @State private var selecting = false
     @State private var picked: Set<URL> = []
@@ -1074,8 +1224,10 @@ struct RecordsView: View {
                     }
                 }
                 .padding(.bottom, 110)
+                .background(RootScrollOffsetReader())
             }
             .scrollIndicators(.hidden)
+            .trackRootScroll()
             .onAppear { store.reload() }
 
             // 房间页眉固定在顶部，不随滚动、不被缩略图抢点击（返回按钮绝对可见）
@@ -1108,7 +1260,9 @@ struct RecordsView: View {
                 )
             }
 
-            if let t = toast { toastView(t) }
+            if let t = toast {
+                if undoAction != nil { undoToastView(t) } else { toastView(t) }
+            }
         }
         .fullScreenCover(item: $playing) { p in
             RecordPlayerView(url: p.url, onToast: { flash($0) })
@@ -1126,8 +1280,7 @@ struct RecordsView: View {
             Button("取消", role: .cancel) { pendingFolderDelete = nil }
             Button("删除", role: .destructive) {
                 if let g = pendingFolderDelete {
-                    store.delete(g.urls)
-                    flash("已删除 \(g.urls.count) 个")
+                    stageDelete(g.urls, message: "已删除 \(g.urls.count) 个")
                 }
                 pendingFolderDelete = nil
             }
@@ -1185,7 +1338,7 @@ struct RecordsView: View {
             HUD.shared.hideLoading()
             let n = exported.count
             guard n > 0 else {
-                flash("导出失败，未导出到相册")
+                flash("导出失败：系统相册写入被拒绝。请在“设置 > 隐私 > 照片”中允许写入后重试")
                 return
             }
             picked.removeAll()
@@ -1206,7 +1359,7 @@ struct RecordsView: View {
             HUD.shared.hideLoading()
             let n = exported.count
             guard n > 0 else {
-                flash("导出失败，源项未删除")
+                flash("导出失败：系统相册写入被拒绝，源项已保留。请在“设置 > 隐私 > 照片”中允许写入后重试")
                 return
             }
             store.delete(exported)
@@ -1330,12 +1483,53 @@ struct RecordsView: View {
     private func toastView(_ t: String) -> some View {
         VStack {
             Spacer()
-            Text(t).font(.footnote.weight(.medium)).foregroundStyle(Theme.inverseText)
-                .padding(.horizontal, 16).padding(.vertical, 10)
-                .inverseCapsule()
+            FeedbackCapsule(text: t)
                 .padding(.bottom, 120)
         }
         .allowsHitTesting(false)
+    }
+
+    /// 删除先移出内存列表、延迟落盘；4 秒内点“撤销”即取消删除并恢复列表与文件。
+    private func stageDelete(_ urls: [URL], message: String) {
+        let indices = urls.compactMap { store.records.firstIndex(of: $0) }
+        let removed = indices.map { store.records[$0] }
+        guard !removed.isEmpty else { return }
+        store.beginUndoDelete(removed)
+        withAnimation { store.records.removeAll { urls.contains($0) } }
+        let work = DispatchWorkItem { store.delete(removed) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: work)
+        flash(message, undo: {
+            work.cancel()
+            store.cancelUndoDelete(removed)
+            for (idx, url) in zip(indices, removed) where idx <= store.records.count {
+                store.records.insert(url, at: idx)
+            }
+        })
+    }
+
+    @ViewBuilder
+    private func undoToastView(_ t: String) -> some View {
+        VStack {
+            Spacer().allowsHitTesting(false)
+            HStack(spacing: 8) {
+                FeedbackCapsule(text: t)
+                Button {
+                    undoAction?()
+                    toast = nil
+                    undoAction = nil
+                } label: {
+                    Text("撤销")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.inverseText)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .inverseCapsule()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("撤销删除")
+            }
+            .padding(.bottom, 120)
+        }
     }
 
     private func requestDeleteRecords(_ urls: [URL]) {
@@ -1345,22 +1539,40 @@ struct RecordsView: View {
     }
 
     private func performDeleteRecords() {
-        let tag = selectedGroup?.tag
-        store.delete(pendingDeleteURLs)
+        let urls = pendingDeleteURLs
+        guard !urls.isEmpty else { return }
+        let indices = urls.compactMap { store.records.firstIndex(of: $0) }
+        let removed = indices.map { store.records[$0] }
+        let oldGroup = selectedGroup
+        store.beginUndoDelete(removed)
+        withAnimation { store.records.removeAll { urls.contains($0) } }
         pendingDeleteURLs = []
         picked.removeAll()
         selecting = false
-        if let tag = tag {
+        if let tag = oldGroup?.tag {
             selectedGroup = store.groups(.records).first { $0.tag == tag }
         } else {
             selectedGroup = nil
         }
-        flash("已删除")
+        guard !removed.isEmpty else { return }
+        let work = DispatchWorkItem { store.delete(removed) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: work)
+        flash("已删除 \(removed.count) 个", undo: {
+            work.cancel()
+            store.cancelUndoDelete(removed)
+            for (idx, url) in zip(indices, removed) where idx <= store.records.count {
+                store.records.insert(url, at: idx)
+            }
+            selectedGroup = oldGroup
+        })
     }
 
-    private func flash(_ s: String) {
+    private func flash(_ s: String, undo: (() -> Void)? = nil) {
         toast = s
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { toast = nil }
+        undoAction = undo
+        DispatchQueue.main.asyncAfter(deadline: .now() + (undo == nil ? 1.8 : 4.0)) {
+            if toast == s { toast = nil; undoAction = nil }
+        }
     }
 }
 
@@ -1512,9 +1724,12 @@ struct RecordPlayerView: View {
                             PlayerIconButton(symbol: "pip.enter", label: "画中画") {
                                 if let pip = pip {
                                     if pip.isPictureInPictureActive { pip.stopPictureInPicture() }
-                                    else { pip.startPictureInPicture() }
+                                    else {
+                                        localToast = "正在请求画中画…"
+                                        pip.startPictureInPicture()
+                                    }
                                 } else {
-                                    localToast = "设备不支持画中画"
+                                    localToast = "设备不支持画中画：请换用支持画中画的系统版本或设备"
                                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { localToast = nil }
                                 }
                             }
@@ -1534,10 +1749,8 @@ struct RecordPlayerView: View {
             if let t = localToast {
                 VStack {
                     Spacer()
-            Text(t).font(.footnote.weight(.medium)).foregroundStyle(Theme.inverseText)
-                .padding(.horizontal, 16).padding(.vertical, 10)
-                .inverseCapsule()
-                .padding(.bottom, 130)
+                    FeedbackCapsule(text: t)
+                        .padding(.bottom, 130)
                 }
                 .allowsHitTesting(false)
             }
@@ -1588,7 +1801,7 @@ struct RecordPlayerView: View {
                 if CaptureStore.shared.addShot(img, tag: tag, room: room) != nil {
                     localToast = "已存入截图册"
                 } else {
-                    localToast = "截图失败"
+                    localToast = "截图失败：当前帧无法导出为图片，请换个时间点重试"
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { localToast = nil }
             }
