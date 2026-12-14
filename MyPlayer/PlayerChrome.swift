@@ -81,19 +81,32 @@ struct PlayerCircleButton: View {
     }
 }
 
-/// 多选圆环：未选中空心，选中实心+勾。颜色跟随主题，覆盖在封面上时靠阴影保证可见。
+/// 多选圆环：覆盖在封面/缩略图上，始终按媒体叠层规则保证对比度。
+/// 未选中：半透明深色底 + 白色描边 + 阴影；选中：主题色实心圆 + 高对比勾。
 struct SelectRing: View {
     let isSelected: Bool
     var size: CGFloat = 22
     var label: String = "选择"
 
     var body: some View {
-        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-            .font(.system(size: size,
-                          weight: .medium,
-                          relativeTo: .body))
-            .foregroundStyle(isSelected ? Theme.accent : Theme.textPrimary)
-            .shadow(color: .black.opacity(0.38), radius: 2, y: 1)
+        ZStack {
+            if isSelected {
+                Circle()
+                    .fill(Theme.accent)
+                Image(systemName: "checkmark")
+                    .font(.system(size: size * 0.56,
+                                  weight: .bold,
+                                  relativeTo: .body))
+                    .foregroundStyle(Theme.textOnAccent)
+            } else {
+                Circle()
+                    .fill(Color.black.opacity(0.38))
+                Circle()
+                    .strokeBorder(Color.white.opacity(0.95), lineWidth: 2)
+            }
+        }
+        .frame(width: size, height: size)
+        .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
             .accessibilityLabel(label)
             .accessibilityValue(isSelected ? "已选中" : "未选中")
             .accessibilityAddTraits(isSelected ? .isSelected : [])

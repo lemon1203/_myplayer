@@ -785,6 +785,8 @@ struct ShotsView: View {
                 }
             }
             .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: Theme.innerRadius,
+                                        style: .continuous))
             .overlay(alignment: .topTrailing) {
                 if selecting {
                     SelectRing(isSelected: picked.contains(url))
@@ -801,7 +803,8 @@ struct ShotsView: View {
                 .shadow(color: .black.opacity(0.6), radius: 1)
                 .padding(6)
             }
-            .contentShape(Rectangle())
+            .contentShape(RoundedRectangle(cornerRadius: Theme.innerRadius,
+                                           style: .continuous))
             .onTapGesture {
                 if selecting {
                     if picked.contains(url) { picked.remove(url) } else { picked.insert(url) }
