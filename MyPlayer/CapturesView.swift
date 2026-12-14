@@ -382,16 +382,9 @@ struct CaptureFolderHeader: View {
             PlayerCircleButton(symbol: "chevron.left", label: "返回", tint: Theme.textPrimary, action: onBack)
 
             if selecting {
-                Button(action: onToggleSelectAll) {
-                    Image(systemName: allSelected ? "checkmark.circle.fill" : "checkmark.circle")
-                        .font(.headline.weight(.semibold))
-                        .foregroundStyle(Theme.accentAccessible)
-                        .frame(width: 44, height: 44)
-                        .liquidCircle()
-                }
-                .buttonStyle(.plain)
-                .disabled(total == 0)
-                .accessibilityLabel(allSelected ? "取消全选" : "全选")
+                SelectionDoneButton(label: allSelected ? "取消全选" : "全选",
+                                    action: onToggleSelectAll,
+                                    enabled: total > 0)
             }
 
             Spacer(minLength: 0)
@@ -422,14 +415,17 @@ struct CaptureFolderHeader: View {
                             Label("导出到相册并删除", systemImage: "photo")
                         }
                     } label: {
-                        Image(systemName: "ellipsis")
+                        Image(systemName: "ellipsis.circle")
                             .font(.headline.weight(.semibold))
-                            .foregroundStyle(selectedCount > 0 ? Theme.accent : Theme.textTertiary)
+                            .foregroundStyle(selectedCount > 0
+                                             ? Theme.accentAccessible
+                                             : Theme.textTertiary)
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .disabled(selectedCount == 0)
+                    .tint(selectedCount > 0 ? Theme.accentAccessible : Theme.textTertiary)
                     .accessibilityLabel("更多操作")
 
                     Rectangle()
@@ -467,17 +463,63 @@ struct CaptureFolderHeader: View {
     private var allSelected: Bool { total > 0 && selectedCount == total }
 }
 
-/// 文件夹图标 + 中间向上箭头，对齐 iPlayer 初始详情页右上按钮。
+/// iPlayer 初始详情页右上按钮：圆角描边文件夹 + 内部向上箭头。
 struct FolderUpArrowIcon: View {
     var body: some View {
         ZStack {
-            Image(systemName: "folder")
-                .font(.title3.weight(.medium))
-            Image(systemName: "arrow.up")
-                .font(.caption2.weight(.bold))
-                .offset(y: 2)
+            FolderOutlineShape()
+                .stroke(style: StrokeStyle(lineWidth: 1.9,
+                                           lineCap: .round,
+                                           lineJoin: .round))
+            ArrowUpShape()
+                .stroke(style: StrokeStyle(lineWidth: 1.9,
+                                           lineCap: .round,
+                                           lineJoin: .round))
         }
+        .frame(width: 24, height: 24)
         .accessibilityHidden(true)
+    }
+}
+
+private struct FolderOutlineShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let sx = rect.width / 24
+        let sy = rect.height / 24
+        func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: rect.minX + x * sx, y: rect.minY + y * sy)
+        }
+        var path = Path()
+        path.move(to: p(3, 8))
+        path.addLine(to: p(3, 18.2))
+        path.addQuadCurve(to: p(5.8, 21), control: p(3, 21))
+        path.addLine(to: p(18.2, 21))
+        path.addQuadCurve(to: p(21, 18.2), control: p(21, 21))
+        path.addLine(to: p(21, 10.8))
+        path.addQuadCurve(to: p(18.2, 8), control: p(21, 8))
+        path.addLine(to: p(10.2, 8))
+        path.addLine(to: p(8.5, 5.5))
+        path.addQuadCurve(to: p(7, 4.8), control: p(8.1, 4.8))
+        path.addLine(to: p(4.8, 4.8))
+        path.addQuadCurve(to: p(3, 6.6), control: p(3, 4.8))
+        path.closeSubpath()
+        return path
+    }
+}
+
+private struct ArrowUpShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let sx = rect.width / 24
+        let sy = rect.height / 24
+        func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: rect.minX + x * sx, y: rect.minY + y * sy)
+        }
+        var path = Path()
+        path.move(to: p(12, 17.4))
+        path.addLine(to: p(12, 11.6))
+        path.move(to: p(9.4, 14.2))
+        path.addLine(to: p(12, 11.6))
+        path.addLine(to: p(14.6, 14.2))
+        return path
     }
 }
 
@@ -594,7 +636,7 @@ struct ShotsView: View {
                     }
                 }
                 .padding(.bottom, 110)
-                .background(RootScrollOffsetReader())
+                .background(alignment: .top) { RootScrollOffsetReader() }
             }
             .scrollIndicators(.hidden)
             .trackRootScroll()
@@ -683,7 +725,7 @@ struct ShotsView: View {
                     Label("清空全部截图", systemImage: "trash")
                 }
             } label: {
-                Image(systemName: "ellipsis")
+                Image(systemName: "ellipsis.circle")
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(Theme.textPrimary)
                     .frame(width: 44, height: 44)
@@ -1059,15 +1101,17 @@ struct ShotPreview: View {
                             Image(uiImage: img)
                                 .resizable()
                                 .scaledToFit()
-                                .scaleEffect(scale * gestureScale)
-                                .offset(x: offset.width + gestureOffset.width,
-                                        y: offset.height + gestureOffset.height)
+                                .scaleEffect(i == index ? scale * gestureScale : 1)
+                                .offset(x: i == index ? offset.width + gestureOffset.width : 0,
+                                        y: i == index ? offset.height + gestureOffset.height : 0)
                                 .gesture(
                                     MagnificationGesture()
                                         .onChanged { value in
+                                            guard i == index else { return }
                                             gestureScale = value
                                         }
                                         .onEnded { value in
+                                            guard i == index else { return }
                                             let next = min(max(scale * value, 1), 5)
                                             withAnimation(.easeOut(duration: 0.16)) {
                                                 scale = next
@@ -1079,12 +1123,12 @@ struct ShotPreview: View {
                                 .simultaneousGesture(
                                     DragGesture()
                                         .onChanged { value in
-                                            guard scale * gestureScale > 1 else { return }
+                                            guard i == index, scale * gestureScale > 1 else { return }
                                             gestureOffset = value.translation
                                         }
                                         .onEnded { value in
                                             defer { gestureOffset = .zero }
-                                            guard scale * gestureScale > 1 else { return }
+                                            guard i == index, scale * gestureScale > 1 else { return }
                                             let base = CGSize(
                                                 width: offset.width + value.translation.width,
                                                 height: offset.height + value.translation.height
@@ -1095,6 +1139,7 @@ struct ShotPreview: View {
                                         }
                                 )
                                 .onTapGesture(count: 2) {
+                                    guard i == index else { return }
                                     cancelChromeToggle()
                                     withAnimation(.easeOut(duration: 0.18)) {
                                         if scale > 1 {
@@ -1116,6 +1161,7 @@ struct ShotPreview: View {
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
             .ignoresSafeArea()
+            .disabled(scale > 1)
             .onChange(of: index) { _ in
                 scale = 1
                 offset = .zero
@@ -1124,30 +1170,29 @@ struct ShotPreview: View {
             }
 
             // 控件：进入时显示，点击屏幕切换（不自动隐藏，和系统相册一致）
-            if controlsVisible {
-                VStack {
-                    HStack {
-                        PlayerCircleButton(symbol: "chevron.left", label: "返回") { dismiss() }
-
-                        Spacer()
-
-                        Text("\(index + 1) / \(all.count)")
-                            .font(.caption)
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 14).padding(.vertical, 7)
-                            .liquidCapsule()
-
-                        Spacer()
-
-                        // 占位，让页数保持视觉居中
-                        Color.clear.frame(width: 44, height: 44)
-                    }
-                    .padding(.horizontal, 16).padding(.top, 8)
+            VStack {
+                HStack {
+                    PlayerCircleButton(symbol: "chevron.left", label: "返回") { dismiss() }
 
                     Spacer()
+
+                    Text("\(index + 1) / \(all.count)")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(Theme.inverseText)
+                        .padding(.horizontal, 14).padding(.vertical, 7)
+                        .background(Theme.inverseSurface, in: Capsule())
+
+                    Spacer()
+
+                    // 占位，让页数保持视觉居中
+                    Color.clear.frame(width: 44, height: 44)
                 }
-                .transition(.opacity)
+                .padding(.horizontal, 16).padding(.top, 8)
+
+                Spacer()
             }
+            .opacity(controlsVisible ? 1 : 0)
+            .allowsHitTesting(controlsVisible)
         }
         .statusBarHidden(true)
         .contentShape(Rectangle())
@@ -1230,7 +1275,7 @@ struct RecordsView: View {
                     }
                 }
                 .padding(.bottom, 110)
-                .background(RootScrollOffsetReader())
+                .background(alignment: .top) { RootScrollOffsetReader() }
             }
             .scrollIndicators(.hidden)
             .trackRootScroll()
@@ -1316,7 +1361,7 @@ struct RecordsView: View {
                     Label("清空全部录像", systemImage: "trash")
                 }
             } label: {
-                Image(systemName: "ellipsis")
+                Image(systemName: "ellipsis.circle")
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(Theme.textPrimary)
                     .frame(width: 44, height: 44)
@@ -1673,12 +1718,14 @@ struct RecordPlayerView: View {
                             }
                         } label: {
                             Image(systemName: "ellipsis")
-                                .font(.headline.weight(.semibold))
+                                .font(.body.weight(.semibold))
                                 .foregroundStyle(.white)
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
-                                .liquidCircle()
+                                .background(Theme.inverseSurface, in: Circle())
                         }
+                        .buttonStyle(.plain)
+                        .tint(.white)
                         .accessibilityLabel("更多操作")
                     }
                     .padding(.horizontal, 16).padding(.top, 8)
@@ -1783,6 +1830,7 @@ struct RecordPlayerView: View {
         .onDisappear {
             hideTask?.cancel()
             hideTask = nil
+            PlayerChrome.restoreOrientationAfterFullscreen()
             if let o = timeObserver { player.removeTimeObserver(o); timeObserver = nil }
             player.pause()
         }

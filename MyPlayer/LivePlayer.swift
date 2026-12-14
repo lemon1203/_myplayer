@@ -38,6 +38,8 @@ final class LivePlayer: NSObject {
     /// 当前上屏目标。矩阵格与单播页各自持有 displayView，进入/退出单播时切换绑定，
     /// 避免同一个 UIView 在两个视图层级间转移导致 returns 后显示空白/尺寸错乱。
     var displayView = SBDisplayView()
+    /// 当前画面填充方式，bindDisplayView 后需要重新应用到新 layer。
+    var currentGravity: AVLayerVideoGravity = .resizeAspect
 
     // MARK: 内部状态
 
@@ -213,7 +215,7 @@ final class LivePlayer: NSObject {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             if let layer = view.layer as? AVSampleBufferDisplayLayer {
-                layer.videoGravity = .resizeAspect
+                layer.videoGravity = self.currentGravity
                 layer.flush()
             }
             // PiP 若已存在，重新绑定新的显示层，否则 PiP 继续喂旧 layer

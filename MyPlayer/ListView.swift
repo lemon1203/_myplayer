@@ -102,7 +102,7 @@ struct MediaView: View {
                     }
                 }
                 .padding(.bottom, 110)
-                .background(RootScrollOffsetReader())
+                .background(alignment: .top) { RootScrollOffsetReader() }
             }
             .scrollIndicators(.hidden)
             .trackRootScroll()
@@ -264,7 +264,7 @@ struct MediaView: View {
             // 编辑模式：左上「完成」圆按钮 + 右上 分享/删除/退出编辑 胶囊
             if editMode {
                 HStack(spacing: 10) {
-                    PlayerCircleButton(symbol: "checkmark", label: "完成", tint: Theme.accentAccessible) {
+                    SelectionDoneButton(label: "完成") {
                         exitEditMode()
                     }
                     Spacer()
@@ -342,7 +342,7 @@ struct MediaView: View {
                             }
 
                         } label: {
-                            Image(systemName: showHiddenMode ? "eye.slash" : "ellipsis")
+                            Image(systemName: showHiddenMode ? "eye.slash" : "ellipsis.circle")
                                 .font(.headline.weight(.semibold))
                                 .foregroundStyle(Theme.accentAccessible)
                                 .frame(width: 44, height: 44)
@@ -929,8 +929,7 @@ struct CoverImage: View {
         // 只裁不缩放比例，任何宽高比都不会被拉伸。
         GeometryReader { geo in
             ZStack {
-                LinearGradient(colors: [Color(hex: 0x24242A), Color(hex: 0x16161A)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                Theme.coverPlaceholder
 
                 if let img = image {
                     Image(uiImage: img)
@@ -941,7 +940,7 @@ struct CoverImage: View {
                 } else {
                     Image(systemName: "play.rectangle")
                         .font(.caption)
-                        .foregroundStyle(Theme.textTertiary)
+                        .foregroundStyle(Theme.coverPlaceholderIcon)
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)

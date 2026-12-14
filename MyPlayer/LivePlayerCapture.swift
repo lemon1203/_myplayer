@@ -68,11 +68,21 @@ extension LivePlayer {
 
     /// 画面填充方式：适应 / 填充 / 拉伸
     func setFillMode(_ index: Int) {
-        guard let layer = displayView.layer as? AVSampleBufferDisplayLayer else { return }
+        let gravity: AVLayerVideoGravity
         switch index {
-        case 1: layer.videoGravity = .resizeAspectFill
-        case 2: layer.videoGravity = .resize
-        default: layer.videoGravity = .resizeAspect
+        case 1: gravity = .resizeAspectFill
+        case 2: gravity = .resize
+        default: gravity = .resizeAspect
+        }
+        currentGravity = gravity
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if let layer = self.displayView.layer as? AVSampleBufferDisplayLayer {
+                layer.videoGravity = gravity
+            }
+            if let layer = self.displayView.superview?.layer as? AVSampleBufferDisplayLayer {
+                layer.videoGravity = gravity
+            }
         }
     }
 

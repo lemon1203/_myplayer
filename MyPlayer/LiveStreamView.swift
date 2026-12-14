@@ -266,6 +266,7 @@ struct LiveStreamView: View {
             ctl.player.enableNowPlaying(title: current.displayName)
             AppLog.shared.log("原生内核开播 \(current.url.stableHash)")
             controlsVisible = true
+            ctl.player.setFillMode(fillMode)
             scheduleControlsHide()
         }
         .onDisappear {
@@ -273,6 +274,7 @@ struct LiveStreamView: View {
             hideControlsTask = nil
             hintClearTask?.cancel()
             hintClearTask = nil
+            PlayerChrome.restoreOrientationAfterFullscreen()
             ctl.player.disableNowPlaying()
             if recording { ctl.player.stopRecording() }
             // 从矩阵"领养"的播放器：返回矩阵时不能停，那格还要继续播
@@ -380,12 +382,12 @@ struct LiveStreamView: View {
 
             HStack(spacing: 6) {
                 Text(timeText)
-                    .font(.body.weight(.medium))
+                    .font(.caption.weight(.semibold))
                     .monospacedDigit()
                 Image(systemName: "arrow.down")
                     .font(.caption2.weight(.bold))
                 Text(String(format: "%.0f KB/s", ctl.speed))
-                    .font(.body.weight(.medium))
+                    .font(.caption.weight(.semibold))
                     .monospacedDigit()
             }
             .foregroundStyle(.white)
@@ -725,8 +727,10 @@ struct LiveStreamView: View {
                 .font(.body.weight(.semibold))
                 .foregroundStyle(.white)
                 .frame(width: 44, height: 44)
-                .liquidCircle()
+                .background(Theme.inverseSurface, in: Circle())
         }
+        .buttonStyle(.plain)
+        .tint(.white)
         .accessibilityLabel(label)
     }
 
@@ -910,19 +914,29 @@ struct LiveSurface: UIViewRepresentable {
                 return
             }
 
-            current?.removeFromSuperview()
+            if let old = current {
+                host.removeConstraints(host.constraints.filter {
+                    $0.firstItem === old || $0.secondItem === old
+                })
+                old.removeFromSuperview()
+            }
             current = view
-            view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            view.translatesAutoresizingMaskIntoConstraints = false
             host.addSubview(view)
-            layout(view, in: host, size: size)
+            NSLayoutConstraint.activate([
+                view.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+                view.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+                view.topAnchor.constraint(equalTo: host.topAnchor),
+                view.bottomAnchor.constraint(equalTo: host.bottomAnchor)
+            ])
         }
 
         private func layout(_ view: UIView, in host: UIView, size: CGSize) {
-            let s = size == .zero ? host.bounds.size : size
-            let frame = s.width > 0 && s.height > 0
-                ? CGRect(origin: .zero, size: s)
-                : CGRect(x: 0, y: 0, width: 320, height: 320)
-            if view.frame != frame { view.frame = frame }
+            // 显示层用约束铺满宿主；这里只负责失败图层恢复。
+            if let layer = view.layer as? AVSampleBufferDisplayLayer,
+               layer.status == .failed {
+                layer.flush()
+            }
         }
     }
 }

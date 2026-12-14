@@ -89,6 +89,19 @@ enum Theme {
         return tm.isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.07)
     }
 
+    /// 无封面时的默认封面底：iPlayer 是灰色占位，不用纯黑。
+    static var coverPlaceholder: LinearGradient {
+        let tm = ThemeManager.shared
+        let colors = tm.isDark
+            ? [Color(hex: 0x4A4A4F), Color(hex: 0x2C2C2E)]
+            : [Color(hex: 0xAEAEB3), Color(hex: 0x8E8E93)]
+        return LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+
+    static var coverPlaceholderIcon: Color {
+        ThemeManager.shared.isDark ? Color.white.opacity(0.68) : Color(hex: 0x4A4A4F)
+    }
+
     // MARK: 文字
     static var textPrimary: Color {
         let tm = ThemeManager.shared

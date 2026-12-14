@@ -9,14 +9,34 @@ enum PlayerChrome {
     /// 切换横竖屏。与「自动旋转」设置解耦：手动全屏始终生效。
     static func toggleFullscreen() {
         guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }
-        let landscape = scene.interfaceOrientation.isLandscape
-        let target: UIInterfaceOrientationMask = landscape ? .portrait : .landscapeRight
+        let landscape = scene.effectiveGeometry.interfaceOrientation.isLandscape
+        if landscape {
+            restoreOrientationAfterFullscreen(scene: scene)
+            return
+        }
+        let target: UIInterfaceOrientationMask = .landscapeRight
 
         AppDelegate.manualOrientation = target
         AppDelegate.allowRotation = false
 
         topViewController()?.setNeedsUpdateOfSupportedInterfaceOrientations()
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: target))
+    }
+
+    /// 退出播放页或退出全屏后恢复 App 正常方向策略。
+    static func restoreOrientationAfterFullscreen() {
+        guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }
+        restoreOrientationAfterFullscreen(scene: scene)
+    }
+
+    private static func restoreOrientationAfterFullscreen(scene: UIWindowScene) {
+        let autoRotate = UserDefaults.standard.object(forKey: "autoRotate") == nil
+            ? true
+            : UserDefaults.standard.bool(forKey: "autoRotate")
+        AppDelegate.manualOrientation = .portrait
+        AppDelegate.allowRotation = autoRotate
+        topViewController()?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait))
     }
 
     /// 当前最顶层 VC（SwiftUI 的 fullScreenCover 也是 VC present 出来的）
@@ -77,8 +97,8 @@ struct PlayerCircleButton: View {
     }
 }
 
-/// 多选圆环：覆盖在封面/缩略图上，始终按媒体叠层规则保证对比度。
-/// 未选中：半透明深色底 + 白色描边 + 阴影；选中：主题色实心圆 + 高对比勾。
+/// 多选圆环：iPlayer 风格。
+/// 未选中：白色圆环；选中：主题色实心圆 + 半透明白勾。
 struct SelectRing: View {
     let isSelected: Bool
     var size: CGFloat = 22
@@ -91,12 +111,10 @@ struct SelectRing: View {
                     .fill(Theme.accent)
                 Image(systemName: "checkmark")
                     .font(.body.weight(.bold))
-                    .foregroundStyle(Theme.textOnAccent)
+                    .foregroundStyle(Color.white.opacity(0.92))
             } else {
                 Circle()
-                    .fill(Color.black.opacity(0.38))
-                Circle()
-                    .strokeBorder(Color.white.opacity(0.95), lineWidth: 2)
+                    .strokeBorder(Color.white.opacity(0.95), lineWidth: 2.2)
             }
         }
         .frame(width: size, height: size)
@@ -104,6 +122,33 @@ struct SelectRing: View {
             .accessibilityLabel(label)
             .accessibilityValue(isSelected ? "已选中" : "未选中")
             .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+/// iPlayer 风格选择完成按钮：玻璃圆底 + 主题色勾。
+struct SelectionDoneButton: View {
+    let label: String
+    let action: () -> Void
+    var enabled: Bool = true
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                Circle()
+                    .fill(Theme.overlay(0.06))
+                Image(systemName: "checkmark")
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(Theme.accentAccessible)
+            }
+            .frame(width: 44, height: 44)
+            .contentShape(Circle())
+            .liquidCircle()
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.45)
+        .tint(.white)
+        .accessibilityLabel(label)
     }
 }
 

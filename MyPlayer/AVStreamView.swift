@@ -390,6 +390,7 @@ struct AVStreamView: View {
             ctl.start(url: current.url)
         }
         .onDisappear {
+            PlayerChrome.restoreOrientationAfterFullscreen()
             ctl.stop()
         }
     }

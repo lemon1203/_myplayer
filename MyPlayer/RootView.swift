@@ -20,7 +20,6 @@ struct RootScrollOffsetReader: View {
                 value: geo.frame(in: .named("RootScroll")).minY
             )
         }
-        .frame(width: 0, height: 0)
     }
 }
 
