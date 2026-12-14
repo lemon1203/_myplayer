@@ -284,6 +284,7 @@ struct SettingsView: View {
                 }
             }
         }
+        .preferredColorScheme(tm.resolvedColorScheme)
     }
 
     private func messageDate(_ d: Date) -> String {
@@ -325,7 +326,7 @@ struct SettingsView: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.hidden)
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(tm.resolvedColorScheme)
     }
 
     private func infoSheet(_ title: String, _ body: String) -> some View {
@@ -432,6 +433,7 @@ struct SettingsView: View {
                 }
             }
         }
+        .preferredColorScheme(tm.resolvedColorScheme)
     }
 
     /// 带说明文字的单选项行（iPlayer 那种：标题 + 灰色说明 + 勾）
@@ -473,9 +475,9 @@ struct SettingsView: View {
             Spacer()
             Text(t)
                 .font(.footnote.weight(.medium))
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.inverseText)
                 .padding(.horizontal, 16).padding(.vertical, 10)
-                .liquidCapsule()
+                .inverseCapsule()
                 .padding(.bottom, 96)
         }
         .allowsHitTesting(false)

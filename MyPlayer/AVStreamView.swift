@@ -251,7 +251,7 @@ struct AVStreamView: View {
                         .font(.footnote.weight(.semibold))
                         .padding(.horizontal, 20).padding(.vertical, 10)
                         .background(Theme.accent, in: Capsule())
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.textOnAccent)
                 }
                 .padding(28)
             }

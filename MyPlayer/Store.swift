@@ -258,6 +258,7 @@ final class StreamStore: ObservableObject {
     private var coverTimer: Timer?
     private var onlineTimer: Timer?
     private var timersStarted = false
+    private var coverCursor = 0
 
     /// 冷启动只启动一次；从其它 tab 回到首页只刷新列表，不重新探测。
     func startTimersIfNeeded() {
@@ -304,15 +305,23 @@ final class StreamStore: ObservableObject {
         let auto = d.object(forKey: "autoUpdateCover") == nil ? false : d.bool(forKey: "autoUpdateCover")
         guard showCover, auto else { return }
 
-        let candidates = items.filter { item in
+        let all = items.filter { item in
             !item.isHidden
                 && item.isOnline == true
                 && (item.coverImage?.isEmpty ?? true)
                 && !LivePlayer.isPlaying(url: item.url)
         }
-        guard !candidates.isEmpty else { return }
+        guard !all.isEmpty else { return }
 
-        for item in candidates.prefix(4) {
+        // 每次从上次位置继续，最多 4 条；轮转保证所有链接都能排上。
+        let start = coverCursor % all.count
+        var ordered: [StreamItem] = []
+        ordered.append(contentsOf: all[start...])
+        if start > 0 { ordered.append(contentsOf: all[..<start]) }
+        let batch = Array(ordered.prefix(4))
+        coverCursor = (start + batch.count) % all.count
+
+        for item in batch {
             requestCoverIfNeeded(item, force: true)
         }
         coverTick += 1

@@ -566,6 +566,11 @@ struct LiveStreamView: View {
                 .frame(height: 150)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
 
+                LinearGradient(colors: [.clear, .black.opacity(0.78)],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: 150)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
+
                 OnlineStatusBadge(
                     state: OnlineStatusBadge.state(
                         for: it,
@@ -655,7 +660,7 @@ struct LiveStreamView: View {
                     .font(.footnote.weight(.semibold))
                     .padding(.horizontal, 18).padding(.vertical, 10)
                     .background(Theme.accent, in: Capsule())
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.textOnAccent)
                 Button("返回") { dismiss() }
                     .font(.footnote)
                     .padding(.horizontal, 18).padding(.vertical, 10)

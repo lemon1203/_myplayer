@@ -3,6 +3,8 @@ import SwiftUI
 /// 封面设置（照 iPlayer 截图逐项还原：显示封面 / 自动更新封面 / 更新间隔）
 struct CoverSettingsView: View {
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var store: StreamStore
+    @ObservedObject private var tm = ThemeManager.shared
 
     @AppStorage("showCover")          private var showCover: Bool = true
     @AppStorage("autoUpdateCover")    private var autoUpdate: Bool = false
@@ -31,6 +33,10 @@ struct CoverSettingsView: View {
                 }
             }
             .onAppear { secondsText = String(interval) }
+            .onChange(of: showCover) { _ in store.restartTimersWithoutImmediateProbe() }
+            .onChange(of: autoUpdate) { _ in store.restartTimersWithoutImmediateProbe() }
+            .onChange(of: interval) { _ in store.restartTimersWithoutImmediateProbe() }
+            .preferredColorScheme(tm.resolvedColorScheme)
         }
     }
 
@@ -102,7 +108,7 @@ struct CoverSettingsView: View {
                         } label: {
                             Text("\(p)s")
                                 .font(.footnote.weight(.medium))
-                                .foregroundStyle(interval == p ? .white : Theme.textSecondary)
+                                    .foregroundStyle(interval == p ? Theme.textOnAccent : Theme.textSecondary)
                                 .frame(maxWidth: .infinity)
                                 .frame(height: 36)
                                 .background(interval == p ? Theme.accent : Theme.iconBg,

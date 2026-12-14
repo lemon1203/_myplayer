@@ -345,19 +345,20 @@ struct SelectionBar: View {
     let onAll: () -> Void
     let onExport: () -> Void
     let onDelete: () -> Void
+    @ObservedObject private var tm = ThemeManager.shared
 
     var body: some View {
         HStack(spacing: 10) {
             Button(count == total ? "取消全选" : "全选", action: onAll)
                 .font(.footnote.weight(.medium))
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.textPrimary)
                 .padding(.horizontal, 14).padding(.vertical, 10)
                 .liquidCapsule()
 
             Button(action: onExport) {
                 Text("导出到相册（\(count)）")
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(count > 0 ? Theme.textPrimary : Theme.textTertiary)
                     .padding(.horizontal, 14).padding(.vertical, 10)
                     .background(count > 0 ? Theme.overlay(0.16) : Theme.overlay(0.08),
                                 in: Capsule())
@@ -367,13 +368,14 @@ struct SelectionBar: View {
             Button(action: onDelete) {
                 Text("删除（\(count)）")
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(count > 0 ? Theme.textOnAccent : Theme.textTertiary)
                     .padding(.horizontal, 14).padding(.vertical, 10)
                     .background(count > 0 ? Theme.accent : Theme.overlay(0.12), in: Capsule())
             }
             .disabled(count == 0)
         }
         .padding(.bottom, 100)
+        .preferredColorScheme(tm.resolvedColorScheme)
     }
 }
 
@@ -780,9 +782,9 @@ struct ShotsView: View {
     private func toastView(_ t: String) -> some View {
         VStack {
             Spacer()
-            Text(t).font(.footnote.weight(.medium)).foregroundStyle(.white)
+            Text(t).font(.footnote.weight(.medium)).foregroundStyle(Theme.inverseText)
                 .padding(.horizontal, 16).padding(.vertical, 10)
-                .liquidCapsule()
+                .inverseCapsule()
                 .padding(.bottom, 120)
         }
         .allowsHitTesting(false)
@@ -1202,7 +1204,7 @@ struct RecordsView: View {
             HStack {
                 Text(g.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
                 Spacer()
-                Text("\(g.urls.count)").font(.caption2).foregroundStyle(.white)
+                Text("\(g.urls.count)").font(.caption2).foregroundStyle(Theme.textOnAccent)
                     .padding(.horizontal, 8).padding(.vertical, 3)
                     .background(Theme.accent, in: Capsule())
             }
@@ -1489,10 +1491,10 @@ struct RecordPlayerView: View {
             if let t = localToast {
                 VStack {
                     Spacer()
-                    Text(t).font(.footnote.weight(.medium)).foregroundStyle(.white)
-                        .padding(.horizontal, 16).padding(.vertical, 10)
-                        .liquidCapsule()
-                        .padding(.bottom, 130)
+            Text(t).font(.footnote.weight(.medium)).foregroundStyle(Theme.inverseText)
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                .inverseCapsule()
+                .padding(.bottom, 130)
                 }
                 .allowsHitTesting(false)
             }

@@ -17,6 +17,9 @@ final class CoverFetcher {
     private let queue = DispatchQueue(label: "cover.fetcher")
     private var busy = false
     private var lastTry: [String: Date] = [:]
+    /// 定时批量刷新时排队，逐个抓；避免 busy 时把后续链接直接丢掉。
+    private var pending: [String] = []
+    private var pendingForce: [String: Bool] = [:]
 
     private var client: RTMPClient?
     private var formatDesc: CMVideoFormatDescription?
@@ -31,6 +34,8 @@ final class CoverFetcher {
     func cancel(_ urlString: String) {
         queue.async { [weak self] in
             guard let self = self else { return }
+            self.pending.removeAll { $0 == urlString }
+            self.pendingForce.removeValue(forKey: urlString)
             if self.currentURL == urlString, !self.saved {
                 self.client?.stop()
                 self.client = nil
@@ -38,6 +43,7 @@ final class CoverFetcher {
                 self.session = nil
                 self.formatDesc = nil
                 self.busy = false
+                self.startNextIfNeeded()
                 AppLog.shared.log("取消抓封面（开始播放）")
             }
         }
@@ -46,16 +52,42 @@ final class CoverFetcher {
     func request(_ urlString: String, force: Bool = false) {
         queue.async { [weak self] in
             guard let self = self else { return }
-            // 正在播放的流跳过抓封面：同一 token 只推一路，抓封面会和播放抢流，
-            // 导致播放端拿到 Play.Start 却零视频数据（一会能播一会不行）
-            guard !LivePlayer.isPlaying(url: urlString) else { return }
-            guard !self.busy else { return }
-            let now = Date()
-            if !force, let t = self.lastTry[urlString], now.timeIntervalSince(t) < 60 { return }
-            self.lastTry[urlString] = now
-            self.busy = true
-            self.run(urlString)
+            self.enqueue(urlString, force: force)
         }
+    }
+
+    private func enqueue(_ urlString: String, force: Bool) {
+        // 正在播放的流跳过抓封面：同一 token 只推一路，抓封面会和播放抢流。
+        guard !LivePlayer.isPlaying(url: urlString) else { return }
+        guard urlString != currentURL else { return }
+
+        if pending.contains(urlString) {
+            if force { pendingForce[urlString] = true }
+            return
+        }
+
+        // 普通请求保留 60 秒去重；定时强制刷新跳过。
+        if !force, let t = lastTry[urlString], Date().timeIntervalSince(t) < 60 { return }
+
+        pending.append(urlString)
+        pendingForce[urlString] = force
+        startNextIfNeeded()
+    }
+
+    /// 必须在 queue 内调用。一次只跑一路，完成后自动接下一路。
+    private func startNextIfNeeded() {
+        guard !busy, !pending.isEmpty else { return }
+        let urlString = pending.removeFirst()
+        let force = pendingForce.removeValue(forKey: urlString) ?? false
+
+        if !force, let t = lastTry[urlString], Date().timeIntervalSince(t) < 60 {
+            startNextIfNeeded()
+            return
+        }
+
+        lastTry[urlString] = Date()
+        busy = true
+        run(urlString)
     }
 
     // MARK: 主体
@@ -241,6 +273,7 @@ final class CoverFetcher {
             self.session = nil
             self.formatDesc = nil
             self.busy = false
+            self.startNextIfNeeded()
         }
     }
 }

@@ -20,7 +20,11 @@ final class ThemeManager: ObservableObject {
         didSet { UserDefaults.standard.set(appearance, forKey: "appearanceMode") }
     }
 
+    /// 由 SwiftUI 根视图同步进来的系统深浅色；system 模式用它，避免读取渲染时序不稳的 UITraitCollection.current。
+    @Published private(set) var systemIsDark = false
+
     private init() {
+        systemIsDark = UIScreen.main.traitCollection.userInterfaceStyle == .dark
         let saved = UserDefaults.standard.string(forKey: "accentHex")?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let usingCustomAccent = UserDefaults.standard.bool(forKey: "useCustomAccent")
@@ -51,12 +55,20 @@ final class ThemeManager: ObservableObject {
         }
     }
 
-    var colorScheme: ColorScheme? {
+    var resolvedColorScheme: ColorScheme {
         switch appearance {
         case "light": return .light
         case "dark":  return .dark
-        default:      return nil
+        default:      return systemIsDark ? .dark : .light
         }
+    }
+
+    /// 兼容旧调用：现在总是返回确定的 colorScheme，避免不同步。
+    var colorScheme: ColorScheme? { resolvedColorScheme }
+
+    func updateSystemScheme(_ scheme: ColorScheme) {
+        let next = scheme == .dark
+        if systemIsDark != next { systemIsDark = next }
     }
 
     /// 当前实际是否深色：显式选择优先，system 跟随系统
@@ -65,7 +77,7 @@ final class ThemeManager: ObservableObject {
         case "light": return false
         case "dark":  return true
         default:
-            return UITraitCollection.current.userInterfaceStyle == .dark
+            return systemIsDark
         }
     }
 

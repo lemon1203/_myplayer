@@ -3,6 +3,7 @@ import SwiftUI
 /// 存储空间（照 iPlayer 截图：已用空间 + 五段色条 + 占用明细 + 清理缓存）
 struct StorageView: View {
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var tm = ThemeManager.shared
     @ObservedObject private var captures = CaptureStore.shared
 
     @State private var appBytes: Int64 = 0
@@ -36,13 +37,14 @@ struct StorageView: View {
             }
             .overlay(alignment: .bottom) {
                 if let t = toast {
-                    Text(t).font(.footnote.weight(.medium)).foregroundStyle(.white)
+                    Text(t).font(.footnote.weight(.medium)).foregroundStyle(Theme.inverseText)
                         .padding(.horizontal, 16).padding(.vertical, 10)
-                        .liquidCapsule()
+                        .inverseCapsule()
                         .padding(.bottom, 40)
                 }
             }
             .task { measure() }
+            .preferredColorScheme(tm.resolvedColorScheme)
         }
     }
 

@@ -3,6 +3,7 @@ import SwiftUI
 /// 根视图：内容区 + 底部毛玻璃 tab bar
 struct RootView: View {
     @EnvironmentObject var store: StreamStore
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var tm = ThemeManager.shared
     @State private var tab: Tab = .media
 
@@ -40,15 +41,14 @@ struct RootView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // 个性化页内改主题时保持当前页面身份，避免 sheet 被强制收掉跳回主菜单；
-            // 其它 tab 仍按主题 key 重建，确保静态 Theme 颜色即时刷新。
-            .id(tab == .settings ? "settings-stable" : tm.accentHex + "|" + tm.appearance)
 
             tabBar
 
         }
         .tint(tm.accent)
-        .preferredColorScheme(tm.colorScheme)
+        .preferredColorScheme(tm.resolvedColorScheme)
+        .onAppear { tm.updateSystemScheme(colorScheme) }
+        .onChange(of: colorScheme) { tm.updateSystemScheme($0) }
         .globalHUD()
     }
 

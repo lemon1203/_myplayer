@@ -3,6 +3,8 @@ import SwiftUI
 /// 在线状态检测（照 iPlayer 设置页的第二张截图逐项还原）
 struct OnlineStatusSettingsView: View {
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var store: StreamStore
+    @ObservedObject private var tm = ThemeManager.shared
 
     @AppStorage("enableOnlineStatusDetection") private var enabled: Bool = true
     @AppStorage("onlineStatusCheckInterval") private var interval: Int = 60
@@ -39,6 +41,9 @@ struct OnlineStatusSettingsView: View {
                 }
             }
             .onAppear { secondsText = String(interval) }
+            .onChange(of: enabled) { _ in store.restartTimersWithoutImmediateProbe() }
+            .onChange(of: interval) { _ in store.restartTimersWithoutImmediateProbe() }
+            .preferredColorScheme(tm.resolvedColorScheme)
         }
     }
 
@@ -99,7 +104,7 @@ struct OnlineStatusSettingsView: View {
                     } label: {
                         Text("\(p)s")
                             .font(.footnote.weight(.medium))
-                            .foregroundStyle(interval == p ? .white : Theme.textSecondary)
+                            .foregroundStyle(interval == p ? Theme.textOnAccent : Theme.textSecondary)
                             .frame(maxWidth: .infinity)
                             .frame(height: 36)
                             .background(interval == p ? Theme.accent : Theme.iconBg,

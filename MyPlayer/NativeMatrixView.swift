@@ -459,7 +459,7 @@ struct NativeMatrixView: View {
                             .font(.system(size: 18, weight: .medium))
                         Text("添加").font(.caption2)
                     }
-                    .foregroundStyle(.white.opacity(0.6))
+                    .foregroundStyle(Theme.textSecondary)
                 }
             }
         }
@@ -592,14 +592,19 @@ struct NativeMatrixView: View {
                         AsyncImage(url: u) { ph in
                             ph.resizable().scaledToFill()
                         } placeholder: {
-                            Color.white.opacity(0.06)
+                            Theme.overlay(0.06)
                         }
                     } else {
-                        Color.white.opacity(0.06)
+                        Theme.overlay(0.06)
                     }
                 }
                 .frame(height: 150)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
+
+                LinearGradient(colors: [.clear, .black.opacity(0.78)],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: 150)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
 
                 OnlineStatusBadge(
                     state: OnlineStatusBadge.state(

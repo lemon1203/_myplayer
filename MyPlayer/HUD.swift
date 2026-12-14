@@ -44,6 +44,7 @@ final class HUD: ObservableObject {
 /// 全局 HUD 覆盖层
 struct HUDOverlay: ViewModifier {
     @ObservedObject private var hud = HUD.shared
+    @ObservedObject private var tm = ThemeManager.shared
 
     func body(content: Content) -> some View {
         content.overlay {
@@ -53,12 +54,13 @@ struct HUDOverlay: ViewModifier {
                         if let p = hud.progress {
                             ProgressView(value: p).progressViewStyle(.linear).frame(width: 160)
                         } else {
-                            ProgressView().tint(.white)
+                            ProgressView().tint(Theme.inverseText)
                         }
-                        Text(text).font(.footnote).foregroundStyle(.white.opacity(0.9))
+                        Text(text).font(.footnote).foregroundStyle(Theme.inverseText)
                     }
                     .padding(.horizontal, 22).padding(.vertical, 16)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: Theme.cardRadius))
+                    .background(Theme.inverseSurface,
+                                in: RoundedRectangle(cornerRadius: Theme.cardRadius))
                 }
 
                 if let t = hud.toast {
@@ -66,9 +68,9 @@ struct HUDOverlay: ViewModifier {
                         Spacer()
                         Text(t)
                             .font(.footnote.weight(.medium))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Theme.inverseText)
                             .padding(.horizontal, 16).padding(.vertical, 10)
-                            .liquidCapsule()
+                            .inverseCapsule()
                             .padding(.bottom, 100)
                     }
                     .transition(.opacity)
@@ -77,6 +79,7 @@ struct HUDOverlay: ViewModifier {
             }
             .animation(.easeInOut(duration: 0.18), value: hud.toast)
             .animation(.easeInOut(duration: 0.18), value: hud.loading)
+            .preferredColorScheme(tm.resolvedColorScheme)
         }
     }
 }

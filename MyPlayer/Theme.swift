@@ -43,6 +43,29 @@ enum Theme {
     static var accent: Color { ThemeManager.shared.accent }
     static var accentSoft: Color { ThemeManager.shared.accentSoft }
 
+    /// HUD / toast 的统一反色材质：深色主题用浅色半透明，浅色主题用深色半透明。
+    static var inverseSurface: Color {
+        ThemeManager.shared.isDark
+            ? Color.white.opacity(0.16)
+            : Color.black.opacity(0.78)
+    }
+    static var inverseText: Color { .white }
+
+    /// 放在强调色上的文字：亮色主题色用深色字，深色主题色用白字。
+    static var textOnAccent: Color { text(on: accent) }
+
+    static func text(on color: Color) -> Color {
+        let ui = UIColor(color)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        ui.getRed(&r, green: &g, blue: &b, alpha: &a)
+        let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        return luminance > 0.62 ? Color(hex: 0x1C1C1E) : .white
+    }
+
+    static func text(onHex hex: String) -> Color {
+        text(on: Color(hex: UInt32(hex, radix: 16) ?? 0xFFFFFF))
+    }
+
     /// 唯一的"有彩色"：直播中状态。琥珀色，表达 ON AIR，只出现在一处
     static let live = Color(hex: 0x34C759)
 
@@ -174,6 +197,16 @@ extension View {
         } else {
             self.glassCapsule()
         }
+    }
+
+    /// 固定高对比 toast / HUD 胶囊：覆盖浅色页面和亮视频画面时都能读。
+    func inverseCapsule() -> some View {
+        self
+            .background(Theme.inverseSurface, in: Capsule())
+            .overlay(
+                Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6)
+            )
+            .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
     }
 
     /// 固定圆角的毛玻璃（大尺寸面板用：胶囊在高度大时两端圆角会过大）

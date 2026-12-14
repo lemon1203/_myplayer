@@ -606,9 +606,9 @@ struct MediaView: View {
             Spacer()
             Text(t)
                 .font(.footnote.weight(.medium))
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.inverseText)
                 .padding(.horizontal, 16).padding(.vertical, 10)
-                .liquidCapsule()
+                .inverseCapsule()
                 .padding(.bottom, 96)
         }
         .allowsHitTesting(false)
@@ -627,6 +627,7 @@ struct MediaView: View {
 
 struct AddStreamView: View {
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var tm = ThemeManager.shared
 
     @State private var name = ""
     @State private var anchor = ""
@@ -677,7 +678,7 @@ struct AddStreamView: View {
                     Button { save() } label: {
                         Image(systemName: "checkmark")
                             .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(canSave ? .white : Theme.textTertiary)
+                            .foregroundStyle(canSave ? Theme.textOnAccent : Theme.textTertiary)
                             .frame(width: 44, height: 44)
                             .background(canSave ? Theme.accent : Theme.overlay(0.08), in: Circle())
                     }
@@ -718,7 +719,7 @@ struct AddStreamView: View {
                                 if url.isEmpty {
                                     Text("请输入流媒体 URL…\n支持 http(s)、rtmp、rtsp、m3u8")
                                         .font(.system(.footnote, design: .monospaced))
-                                        .foregroundStyle(Theme.textDecorative)
+                                        .foregroundStyle(Theme.textSecondary)
                                         .padding(.horizontal, 13)
                                         .padding(.vertical, 13)
                                         .allowsHitTesting(false)
@@ -754,7 +755,8 @@ struct AddStreamView: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        // 跟随用户外观；之前强制 dark 会让浅色模式下系统 placeholder 变白看不见。
+        .preferredColorScheme(tm.resolvedColorScheme)
     }
 
     private var canSave: Bool {
@@ -882,7 +884,7 @@ struct CoverImage: View {
     }
 }
 
-// MARK: - 检测中光条（对齐 iPlayer 添加瞬间的扫描动画）
+// MARK: - 检测中光条（自绘：SwiftUI 没有公开 shimmer API）
 struct ShimmerBar: View {
     @State private var moving = false
 
@@ -890,20 +892,35 @@ struct ShimmerBar: View {
         GeometryReader { geo in
             let w = geo.size.width
             let h = geo.size.height
-            ZStack(alignment: .leading) {
-                Color.black.opacity(0.12)
+            let diagonal = max(1, hypot(w, h))
+            let bandHeight = max(18, min(w, h) * 0.42)
+            let diagonalAngle = Double(atan2(h, w) * 180 / CGFloat.pi)
+
+            ZStack {
+                Color.black.opacity(0.08)
                 Rectangle()
                     .fill(LinearGradient(
-                        colors: [.clear, .white.opacity(0.45), .clear],
-                        startPoint: .leading, endPoint: .trailing))
-                    .frame(width: max(40, w * 0.6))
-                    .rotationEffect(.degrees(20))
-                    .offset(x: moving ? w * 1.2 : -w * 0.8)
+                        stops: [
+                            .init(color: .clear, location: 0),
+                            .init(color: .white.opacity(0.03), location: 0.28),
+                            .init(color: .white.opacity(0.20), location: 0.5),
+                            .init(color: .white.opacity(0.03), location: 0.72),
+                            .init(color: .clear, location: 1)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom))
+                    .frame(width: diagonal * 2.2, height: bandHeight)
+                    // 光带本身垂直于左上→右下方向，移动时就是完整斜扫。
+                    .rotationEffect(.degrees(diagonalAngle + 90))
+                    .offset(
+                        x: moving ? w + bandHeight : -bandHeight,
+                        y: moving ? h + bandHeight : -bandHeight
+                    )
             }
             .frame(width: w, height: h)
             .clipped()
             .onAppear {
-                withAnimation(.linear(duration: 1.1).repeatForever(autoreverses: false)) {
+                withAnimation(.linear(duration: 1.25).repeatForever(autoreverses: false)) {
                     moving = true
                 }
             }

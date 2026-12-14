@@ -47,6 +47,7 @@ struct AppearanceSettingsView: View {
                     customColor = Color(hex: c)
                 }
             }
+            .preferredColorScheme(tm.resolvedColorScheme)
         }
     }
 
@@ -141,7 +142,7 @@ struct AppearanceSettingsView: View {
                 if selected {
                     Image(systemName: "checkmark")
                         .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.text(onHex: hex))
                 }
             }
         }
@@ -213,10 +214,27 @@ struct SystemColorPicker: UIViewControllerRepresentable {
         vc.selectedColor = UIColor(color)
         vc.supportsAlpha = true
         vc.delegate = context.coordinator
+        vc.overrideUserInterfaceStyle = ThemeManager.shared.isDark ? .dark : .light
+
+        // UIColorPickerViewController 默认只给右侧吸管，补一个和 iPlayer 一致的左侧关闭按钮。
+        let close = UIButton(type: .system)
+        let config = UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
+        close.setImage(UIImage(systemName: "xmark", withConfiguration: config), for: .normal)
+        close.tintColor = .label
+        close.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.85)
+        close.layer.cornerRadius = 16
+        close.frame = CGRect(x: 0, y: 0, width: 32, height: 32)
+        let coordinator = context.coordinator
+        close.addAction(UIAction { _ in
+            coordinator.dismiss()
+        }, for: .touchUpInside)
+        vc.navigationItem.leftBarButtonItem = UIBarButtonItem(customView: close)
+
         return vc
     }
 
     func updateUIViewController(_ uiViewController: UIColorPickerViewController, context: Context) {
+        uiViewController.overrideUserInterfaceStyle = ThemeManager.shared.isDark ? .dark : .light
         let target = UIColor(color)
         if !uiViewController.selectedColor.isEqual(target) {
             uiViewController.selectedColor = target
@@ -241,6 +259,10 @@ struct SystemColorPicker: UIViewControllerRepresentable {
         }
 
         func colorPickerViewControllerDidFinish(_ viewController: UIColorPickerViewController) {
+            isPresented = false
+        }
+
+        func dismiss() {
             isPresented = false
         }
     }
