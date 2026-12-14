@@ -454,7 +454,7 @@ struct NativeMatrixView: View {
 
                 // 点击后出现的叠加控件（照 iPlayer：左上通道、右上关闭、底部 dock）
                 if focusedCell == index {
-                    overlayControls(index: index, player: p)
+                    overlayControls(index: index, player: p, cardWidth: w)
                         .transition(reduceMotion ? AnyTransition.identity : AnyTransition.opacity)
                 } else {
                     // 未聚焦时保留录制状态，但用文字/无障碍标签表达，不只依赖颜色
@@ -509,15 +509,50 @@ struct NativeMatrixView: View {
         else { withAnimation(.easeInOut(duration: 0.15)) { focusedCell = index } }
     }
 
-    /// 格子叠加控件：左上「通道 N」、右上关闭、底部 dock（全部毛玻璃，和单播页一致）
-    private func overlayControls(index: Int, player p: LivePlayer) -> some View {
-        VStack(spacing: 0) {
-            HStack(alignment: .center) {
+    /// 矩阵叠层比例：可见控件按卡片宽度缩放，命中区仍保持 44pt。
+    /// 2×2 卡片约 182–190pt 宽：关闭圆 / 通道标签约 30pt，dock 高 34pt、宽约 132–136pt；
+    /// 3×3 卡片约 122pt 宽：关闭圆 / 通道标签 26pt，dock 高 30pt、宽约 98pt。
+    private struct MatrixOverlayMetrics {
+        let cardWidth: CGFloat
+
+        var isCompact: Bool { cardWidth < 160 }
+
+        var closeDiameter: CGFloat {
+            min(32, max(isCompact ? 26 : 28, (cardWidth * 0.16).rounded()))
+        }
+
+        /// 44pt 命中框比可见圆多出的边距：让可见圆的右 / 上边距与通道标签对齐。
+        var edgeInset: CGFloat { (44 - closeDiameter) / 2 }
+
+        var channelHeight: CGFloat { closeDiameter }
+        var channelHPad: CGFloat { isCompact ? 8 : 10 }
+
+        var dockHeight: CGFloat { isCompact ? 30 : 34 }
+
+        var dockWidth: CGFloat {
+            if isCompact {
+                return min(cardWidth - 16, max(96, cardWidth * 0.80))
+            }
+            return min(cardWidth - 16, max(132, cardWidth * 0.72))
+        }
+
+        var dockBottomPadding: CGFloat {
+            max(0, 8 - (44 - dockHeight) / 2)
+        }
+    }
+
+    /// 格子叠加控件：左上「通道 N」、右上关闭、底部 dock。
+    /// 可见高度与卡片成比例，透明命中框保持 44pt；左右/上下内缩一致。
+    private func overlayControls(index: Int, player p: LivePlayer,
+                                 cardWidth: CGFloat) -> some View {
+        let m = MatrixOverlayMetrics(cardWidth: cardWidth)
+        return VStack(spacing: 0) {
+            HStack(alignment: .center, spacing: 6) {
                 Text("通道 \(index + 1)")
-                    .font(.caption2.weight(.medium))
+                    .font(.caption2.weight(.semibold))
                     .foregroundStyle(.white)
-                    .frame(height: 34)
-                    .padding(.horizontal, 12)
+                    .frame(height: m.channelHeight)
+                    .padding(.horizontal, m.channelHPad)
                     .playerChromeCapsule()
 
                 if p.isRecordingNow {
@@ -539,46 +574,62 @@ struct NativeMatrixView: View {
                     updateFocus(nil)
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.caption2.weight(.semibold))
+                        .font(.caption.weight(.bold))
                         .foregroundStyle(.white)
-                        .frame(width: 44, height: 44)
+                        .frame(width: m.closeDiameter, height: m.closeDiameter)
                         .playerChromeCircle()
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .accessibilityLabel("关闭通道 \(index + 1)")
             }
-            .padding(8)
+            .padding(.leading, m.edgeInset)
 
             Spacer()
 
             // 底部 dock：音量 / 暂停 / 全屏（录制在单播页里，和 iPlayer 一致）
-            HStack(spacing: 4) {
+            HStack(spacing: 0) {
                 dockButton(board.mutedCells.contains(index) ? "speaker.slash.fill" : "speaker.wave.2.fill",
-                           label: board.mutedCells.contains(index) ? "取消静音" : "静音") {
+                           label: board.mutedCells.contains(index) ? "取消静音" : "静音",
+                           width: m.dockWidth / 3,
+                           compact: m.isCompact) {
                     board.toggleMute(index)
                 }
-                dockButton(p.paused ? "play.fill" : "pause.fill", label: p.paused ? "播放" : "暂停") {
+                dockButton(p.paused ? "play.fill" : "pause.fill",
+                           label: p.paused ? "播放" : "暂停",
+                           width: m.dockWidth / 3,
+                           compact: m.isCompact) {
                     p.togglePlay()
                 }
-                dockButton("arrow.up.left.and.arrow.down.right", label: "全屏查看") {
+                dockButton("arrow.up.left.and.arrow.down.right", label: "全屏查看",
+                           width: m.dockWidth / 3,
+                           compact: m.isCompact) {
                     expanded = SlotIndex(id: index)
                 }
             }
-            .padding(.horizontal, 6).padding(.vertical, 3)
-            .playerChromeRoundedRect(18)
-            .padding(.horizontal, 10)
-            .padding(.bottom, 8)
+            .frame(width: m.dockWidth, height: 44)
+            .background {
+                Color.clear
+                    .frame(width: m.dockWidth, height: m.dockHeight)
+                    .playerChromeRoundedRect(m.dockHeight / 2)
+            }
+            .padding(.bottom, m.dockBottomPadding)
         }
     }
 
     private func dockButton(_ symbol: String, label: String,
+                            width: CGFloat, compact: Bool,
                             action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.caption.weight(.semibold))
+                .font(compact ? Font.footnote.weight(.semibold) : Font.subheadline.weight(.semibold))
                 .foregroundStyle(.white)
-                .frame(maxWidth: .infinity)
+                .frame(width: width)
                 .frame(height: 44)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .accessibilityLabel(label)
     }
 
