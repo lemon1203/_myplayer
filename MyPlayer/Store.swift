@@ -22,15 +22,19 @@ final class StreamStore: ObservableObject {
     /// 最近一次导入的结果文案。前台由界面内 toast 显示（HIG：反馈放在界面里，不要用弹窗）
     @Published var importMessage: String?
 
-    /// 当前页可见的一次性反馈（录制真实落盘结果、PiP 失败等）。
-    /// 写入消息中心留档，同时供界面内 toast/overlay 观察。
+    /// 最近一次界面反馈事件（录制真实落盘结果、PiP 失败等），同时写入消息中心留档。
+    /// @Published 会向新订阅者重放当前值：播放页用 dropFirst() 只响应播放期间新到的事件；
+    /// 订阅者不要在 onReceive 里把这里改回 nil（willSet 重入会被外层赋值覆盖，旧提示会在重进页面时复活）。
     @Published var feedbackMessage: String?
 
     /// 剪贴板里发现的流地址（等用户在界面上确认是否添加）
     @Published var pendingURL: String?
 
-    /// 封面缓存版本号：播放页抓完帧后 +1，列表据此重绘
-    @Published var coverTick = 0
+    /// 每个地址自己的封面刷新序号：只有真正换了封面的那张卡片会重绘。
+    /// 不再用一个全局 tick 去重置整张 LazyVGrid 的 identity。
+    @Published private(set) var coverVersions: [String: Int] = [:]
+    /// 首页重新出现时的读盘代次（全局 +1，只触发重新读缓存，不重建卡片、不改变滚动位置）。
+    @Published private(set) var coverRefreshGeneration = 0
 
     private var fileURL: URL {
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -251,6 +255,29 @@ final class StreamStore: ObservableObject {
         save()
     }
 
+    // MARK: - 封面刷新（逐卡、原位更新）
+
+    /// 每一张新封面落盘后调用：只推进该 URL 的版本号，对应卡片原位换图。
+    func noteCoverUpdated(_ url: String) {
+        if Thread.isMainThread {
+            coverVersions[url, default: 0] &+= 1
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.coverVersions[url, default: 0] &+= 1
+            }
+        }
+    }
+
+    /// 进入首页时让所有卡片重新读取一次缓存；视图身份保持不变。
+    func refreshCoverDisplay() {
+        coverRefreshGeneration &+= 1
+    }
+
+    /// 传给 CoverImage 的观察版本：自己的封面更新或整页重新读盘时才会变化。
+    func coverRevision(for url: String) -> Int {
+        coverRefreshGeneration &+ (coverVersions[url] ?? 0)
+    }
+
     /// 三态探测：http(s) 走 HTTP 插件，rtmp/rtsp 走 TCP 插件，其它 unsupported
     private func probeOnline() {
         let d = UserDefaults.standard
@@ -352,10 +379,10 @@ final class StreamStore: ObservableObject {
         let batch = Array(ordered.prefix(4))
         coverCursor = (start + batch.count) % all.count
 
+        // 只入队，不改列表 identity：CoverFetcher 内部串行，一张抓完并落盘后才轮到下一张。
         for item in batch {
             requestCoverIfNeeded(item, force: true)
         }
-        coverTick += 1
     }
 
     func stopTimers() {

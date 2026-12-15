@@ -464,10 +464,10 @@ struct NativeMatrixView: View {
                                 HStack(spacing: 4) {
                                     Image(systemName: "record.circle")
                                         .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.red)
+                                        .foregroundStyle(Theme.recordingIndicator)
                                     Text("录制中")
                                         .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.white)
+                                        .foregroundStyle(Theme.playerChromeForeground)
                                 }
                                 .padding(.horizontal, 6)
                                 .frame(height: 24)
@@ -552,7 +552,7 @@ struct NativeMatrixView: View {
             HStack(alignment: .center, spacing: 6) {
                 Text("通道 \(index + 1)")
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.playerChromeForeground)
                     .frame(height: m.channelHeight)
                     .padding(.horizontal, m.channelHPad)
                     .playerChromeCapsule()
@@ -561,10 +561,10 @@ struct NativeMatrixView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "record.circle")
                             .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.red)
+                            .foregroundStyle(Theme.recordingIndicator)
                         Text("录制中")
                             .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Theme.playerChromeForeground)
                     }
                     .accessibilityLabel("通道 \(index + 1) 正在录制")
                 }
@@ -577,7 +577,7 @@ struct NativeMatrixView: View {
                 } label: {
                     Image(systemName: "xmark")
                         .font(.caption.weight(.bold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.playerChromeForeground)
                         .frame(width: m.closeDiameter, height: m.closeDiameter)
                         .playerChromeCircle()
                         .frame(width: 44, height: 44)
@@ -626,7 +626,7 @@ struct NativeMatrixView: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(compact ? Font.footnote.weight(.semibold) : Font.subheadline.weight(.semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.playerChromeForeground)
                 .frame(width: width)
                 .frame(height: 44)
                 .contentShape(Rectangle())

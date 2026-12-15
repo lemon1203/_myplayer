@@ -190,7 +190,6 @@ struct SettingsView: View {
                         .padding(.bottom, 110)
                 }
                 .padding(.top, 4)
-                .background(alignment: .top) { RootScrollOffsetReader() }
             }
             .scrollIndicators(.hidden)
             .trackRootScroll()

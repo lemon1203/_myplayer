@@ -2,6 +2,7 @@ import SwiftUI
 import AVKit
 import AVFoundation
 import UIKit
+import Combine
 
 /// 对应 iPlayer 的 PXAVManager / PXAVPlayer：
 /// HLS(m3u8)、点播、本地文件走系统 AVPlayer，不引入任何第三方播放库。
@@ -231,6 +232,8 @@ struct AVStreamView: View {
     @State private var previewImage: UIImage?
     @State private var previewSeconds: Double = 0
     @State private var toast: String?
+    @State private var toastToken = 0
+    @State private var toastClearTask: DispatchWorkItem?
     @State private var showPlaylist = false
 
     init(item: StreamItem) {
@@ -243,30 +246,12 @@ struct AVStreamView: View {
             Color.black.ignoresSafeArea()
             AVSurfaceRepresentable(view: ctl.layerView).ignoresSafeArea()
 
-            if ctl.failed {
-                VStack(spacing: 12) {
-                    Image(systemName: "exclamationmark.triangle")
-                        .font(.title3)
-                        .foregroundStyle(.white.opacity(0.8))
-                    Text(ctl.detail ?? "播放失败")
-                        .font(.footnote).foregroundStyle(.white.opacity(0.8))
-                        .multilineTextAlignment(.center)
-                    HStack(spacing: 12) {
-                        errorButton("重试", prominent: true) {
-                            ctl.start(url: current.url)
-                        }
-                        errorButton("返回") { dismiss() }
-                    }
-                }
-                .padding(28)
-            }
-
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
                     Button { dismiss() } label: {
                         Image(systemName: "chevron.left")
                             .font(.body.weight(.semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Theme.playerChromeForeground)
                             .frame(width: 44, height: 44)
                             .playerChromeCircle()
                     }
@@ -276,7 +261,7 @@ struct AVStreamView: View {
                         Text(ctl.isLive ? "直播" : timeStr(ctl.position))
                             .font(.subheadline.weight(.medium)).monospacedDigit()
                     }
-                    .foregroundStyle(.white.opacity(0.9))
+                    .foregroundStyle(Theme.playerChromeForeground.opacity(0.9))
                     .padding(.horizontal, 15).padding(.vertical, 9)
                     .playerChromeCapsule()
 
@@ -285,11 +270,11 @@ struct AVStreamView: View {
                     Button {
                         rate = rate == 1 ? 1.5 : (rate == 1.5 ? 2 : 1)
                         ctl.setRate(rate)
-                        toast = "倍速 \(rate)x"
+                        showToast("倍速 \(rate)x")
                     } label: {
                         Text("\(rate, specifier: "%g")x")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Theme.playerChromeForeground)
                             .frame(width: 44, height: 44)
                             .playerChromeCircle()
                     }
@@ -308,7 +293,7 @@ struct AVStreamView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: Theme.innerRadius))
                             Text(timeStr(previewSeconds))
                                 .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.white.opacity(0.8))
+                                .foregroundStyle(Theme.playerChromeSecondary)
                         }
                         .padding(6)
                         .playerChromeRoundedRect(Theme.innerRadius)
@@ -353,10 +338,10 @@ struct AVStreamView: View {
                         barButton("list.bullet", label: "播放列表") { showPlaylist = true }
                         barButton("pip", label: "画中画") {
                             guard ctl.pipSupported else {
-                                toast = "设备不支持画中画：请换用支持画中画的系统版本或设备"
+                                showToast("设备不支持画中画：请换用支持画中画的系统版本或设备", seconds: 3)
                                 return
                             }
-                            toast = "正在请求画中画…"
+                            showToast("正在请求画中画…")
                             ctl.startPiP()
                         }
                     }
@@ -365,6 +350,11 @@ struct AVStreamView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, max(0, 38 - UIApplication.shared.bottomSafeInset))
+            }
+
+            // 错误页放在全部控件之后，整屏独占点击，避免重试 / 返回被上层透明布局抢走。
+            if ctl.failed {
+                errorOverlay
             }
 
             if let t = toast {
@@ -378,18 +368,17 @@ struct AVStreamView: View {
         }
         .statusBarHidden(true)
         .sheet(isPresented: $showPlaylist) { playlistSheet }
-        .onReceive(store.$feedbackMessage) { msg in
+        // 丢弃 @Published 重放入场前的旧反馈，只展示播放期间新到的事件。
+        .onReceive(store.$feedbackMessage.dropFirst()) { msg in
             guard let msg, !msg.isEmpty else { return }
-            store.feedbackMessage = nil
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                guard HUD.shared.toast == nil else { return }
-                toast = msg
-            }
+            showToast(msg, seconds: 3)
         }
         .onAppear {
             ctl.start(url: current.url)
         }
         .onDisappear {
+            toastClearTask?.cancel()
+            toastClearTask = nil
             PlayerChrome.restoreOrientationAfterFullscreen()
             ctl.stop()
         }
@@ -410,10 +399,10 @@ struct AVStreamView: View {
                         store.markPlayed(it)
                         ctl.start(url: it.url)
                         showPlaylist = false
-                        toast = "已切换到 \(it.displayName)"
+                        showToast("已切换到 \(it.displayName)")
                     } label: {
                         HStack(spacing: 12) {
-                            CoverImage(item: it)
+                            CoverImage(item: it, revision: store.coverRevision(for: it.url))
                                 .frame(width: 64, height: 40)
                                 .clipShape(RoundedRectangle(cornerRadius: 6))
                             VStack(alignment: .leading, spacing: 2) {
@@ -441,11 +430,53 @@ struct AVStreamView: View {
         }
     }
 
+    private var errorOverlay: some View {
+        ZStack {
+            Color.black.opacity(0.58).ignoresSafeArea()
+            VStack(spacing: 12) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.title3)
+                    .foregroundStyle(.white.opacity(0.8))
+                Text(ctl.detail ?? "播放失败")
+                    .font(.footnote).foregroundStyle(.white.opacity(0.8))
+                    .multilineTextAlignment(.center)
+                HStack(spacing: 12) {
+                    errorButton("重试", prominent: true) {
+                        ctl.start(url: current.url)
+                    }
+                    errorButton("返回") { dismiss() }
+                }
+            }
+            .padding(28)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+    }
+
+    /// AV 播放页同样用 token 管理本地提示：新提示取消旧计时，到时只清自己那一条。
+    private func showToast(_ text: String, seconds: TimeInterval = 1.8) {
+        toastClearTask?.cancel()
+        toastClearTask = nil
+        toastToken &+= 1
+        let token = toastToken
+        withAnimation(.easeInOut(duration: 0.15)) {
+            toast = text
+        }
+        let task = DispatchWorkItem {
+            guard self.toastToken == token else { return }
+            withAnimation(.easeInOut(duration: 0.18)) {
+                self.toast = nil
+            }
+        }
+        toastClearTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: task)
+    }
+
     private func barButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.body.weight(.medium))
-                .foregroundStyle(.white.opacity(0.95))
+                .foregroundStyle(Theme.playerChromeForeground.opacity(0.95))
                 .frame(maxWidth: .infinity).frame(height: 44)
         }
         .accessibilityLabel(label)
@@ -457,9 +488,10 @@ struct AVStreamView: View {
         Button(action: action) {
             Text(title)
                 .font(.footnote.weight(prominent ? .semibold : .regular))
-                .foregroundStyle(prominent ? Theme.accent : .white)
+                .foregroundStyle(prominent ? Theme.accentAccessible : Theme.playerChromeForeground)
                 .frame(minHeight: 44)
                 .padding(.horizontal, 18)
+                .contentShape(Capsule())
                 .playerChromeCapsule()
         }
         .buttonStyle(.plain)

@@ -5,35 +5,19 @@ extension Notification.Name {
     static let rootScrollOffset = Notification.Name("RootScrollOffset")
 }
 
-private struct RootScrollOffsetPreferenceKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
-    }
-}
-
-struct RootScrollOffsetReader: View {
-    var body: some View {
-        GeometryReader { geo in
-            Color.clear.preference(
-                key: RootScrollOffsetPreferenceKey.self,
-                value: geo.frame(in: .named("RootScroll")).minY
-            )
-        }
-    }
-}
-
 extension View {
     /// 主页面 ScrollView 统一上报滚动偏移，给 RootView 做 dock 最小化。
+    /// 使用 iOS 18+ ScrollGeometry：把内容顶部归一化为 0（向下滚动为正，顶部下拉橡皮筋为负）。
+    /// 不再依赖背景 GeometryReader + PreferenceKey，避免嵌套 ScrollView / Lazy 容器里偏移不更新。
     func trackRootScroll() -> some View {
-        self
-            .coordinateSpace(name: "RootScroll")
-            .onPreferenceChange(RootScrollOffsetPreferenceKey.self) { offset in
-                NotificationCenter.default.post(
-                    name: .rootScrollOffset,
-                    object: NSNumber(value: Double(offset))
-                )
-            }
+        self.onScrollGeometryChange(for: CGFloat.self) { geo in
+            geo.contentOffset.y + geo.contentInsets.top
+        } action: { _, offset in
+            NotificationCenter.default.post(
+                name: .rootScrollOffset,
+                object: NSNumber(value: Double(offset))
+            )
+        }
     }
 }
 
@@ -116,11 +100,16 @@ struct RootView: View {
                                reduceTransparency: systemReduceTransparency)
     }
 
-    /// 对齐 iPlayer：下滑内容后 dock 收成当前 tab 图标；回到顶部或下拉刷新感时展开。
+    /// 对齐 iPlayer：向下滚动内容后 dock 收成当前 tab 图标；回到顶部 / 顶部下拉橡皮筋时展开。
+    /// offset 口径由 trackRootScroll 统一：顶部 = 0，向下滚动为正，顶部下拉橡皮筋为负。
     private func handleRootScroll(_ offset: CGFloat) {
-        if !dockMinimized, offset < -12, offset < lastScrollOffset - 2 {
-            setDockMinimized(true)
-        } else if dockMinimized, offset >= -6 {
+        if !dockMinimized {
+            // 只在继续向下滚（offset 增大）时收起；不要求单帧位移足够大，慢速滚动也能触发。
+            if offset > 12, offset > lastScrollOffset {
+                setDockMinimized(true)
+            }
+        } else if offset <= 6 {
+            // 回到顶部（含顶部下拉回弹）立即恢复完整 dock；中途向上滚动但未到顶时保持收起。
             setDockMinimized(false)
         }
         lastScrollOffset = offset

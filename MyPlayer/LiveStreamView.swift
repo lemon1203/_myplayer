@@ -2,6 +2,7 @@ import SwiftUI
 import AVFoundation
 import AVKit
 import UIKit
+import Combine
 
 /// 原生内核播放页。
 /// 布局严格按 iPlayer 参考截图：
@@ -87,6 +88,8 @@ struct LiveStreamView: View {
     @State private var showPlaylist = false
     @State private var showMenu = false
     @State private var toast: String?
+    @State private var toastToken = 0
+    @State private var toastClearTask: DispatchWorkItem?
     @State private var hint: String?
 
     @State private var recording = false
@@ -115,29 +118,77 @@ struct LiveStreamView: View {
             LiveSurface(view: ctl.displayView).ignoresSafeArea()
 
             if ctl.stateName == "connecting" {
-                VStack(spacing: 8) {
-                    ProgressView()
-                        .tint(.white)
-                        .scaleEffect(reduceMotion ? 1 : 1.2)
-                    if let detail = ctl.detail, !detail.isEmpty {
-                        Text(detail)
-                            .font(.footnote)
-                            .foregroundStyle(.white.opacity(0.82))
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 24)
-                    }
-                }
-                .allowsHitTesting(false)
+                // 连接 / 缓冲时只显示系统转圈；不再显示「已连接，协商中」、重连倒计时等技术文案。
+                ProgressView()
+                    .tint(.white)
+                    .scaleEffect(reduceMotion ? 1 : 1.2)
+                    .allowsHitTesting(false)
             }
 
-            if ctl.stateName == "failed" || ctl.stateName == "closed" {
-                errorOverlay
-            }
-
-            // 点屏幕切换控件显隐（放在控件之下，不拦它们的点击）
+            // 播放手势层：只负责空白画面上的单击显隐与滑动调亮度/音量。
+            // 放在所有按钮之下；根 ZStack 不再挂手势，避免顶栏返回 / 更多按钮被整屏点击层抢走。
             Color.clear
                 .contentShape(Rectangle())
                 .onTapGesture { toggleControls() }
+                .gesture(
+                    DragGesture(minimumDistance: 24)
+                        .onChanged { v in
+                            guard gesturesOn else {
+                                if !gestureLockedHintShown {
+                                    gestureLockedHintShown = true
+                                    hint = "控制手势已锁定，点锁按钮解锁"
+                                    flashHint()
+                                }
+                                return
+                            }
+
+                            // 横向手势保留给进度调节，竖向手势实时跟手更新亮度/音量。
+                            guard abs(v.translation.height) >= abs(v.translation.width) else { return }
+
+                            if !gestureActive {
+                                gestureActive = true
+                                gestureStartVolume = volume
+                                gestureStartBrightness = UIScreen.main.brightness
+                            }
+
+                            let delta = Float(-v.translation.height / 200.0)
+                            if v.startLocation.x > UIScreen.main.bounds.width / 2 {
+                                let next = min(1, max(0, gestureStartVolume + delta))
+                                volume = next
+                                muted = next <= 0
+                                ctl.player.setVolume(muted ? 0 : next)
+                                hint = "音量 \(Int(next * 100))%"
+                            } else {
+                                let next = min(1, max(0.02, gestureStartBrightness + CGFloat(delta)))
+                                UIScreen.main.brightness = next
+                                hint = "亮度 \(Int(next * 100))%"
+                            }
+                            flashHint()
+                        }
+                        .onEnded { v in
+                            defer {
+                                gestureActive = false
+                                gestureLockedHintShown = false
+                            }
+                            guard gesturesOn else {
+                                return
+                            }
+
+                            let horizontal = abs(v.translation.width) > abs(v.translation.height)
+
+                            if horizontal {
+                                // 全区左右滑动 · 调节进度（直播流没有进度可调）
+                                if ctl.player.isLiveStream {
+                                    hint = "直播不支持进度调节"
+                                } else {
+                                    let seconds = Double(v.translation.width / 30)
+                                    ctl.player.seekBy(seconds)
+                                    hint = String(format: "%+.0f 秒", seconds)
+                                }
+                                flashHint()
+                            }
+                        }
+                )
 
             // 顶栏
             if controlsVisible {
@@ -156,8 +207,8 @@ struct LiveStreamView: View {
                         VStack(spacing: 10) {
                             circleButton(gesturesOn ? "lock.open" : "lock.fill",
                                          label: gesturesOn ? "锁定手势" : "解锁手势") {
-                                gesturesOn.toggle()
-                                toast = gesturesOn ? "控制手势已启用" : "控制手势已锁定"
+                            gesturesOn.toggle()
+                            showToast(gesturesOn ? "控制手势已启用" : "控制手势已锁定")
                             }
                             if store.items.count > 1 {
                                 circleButton("list.bullet.rectangle", label: "播放列表") {
@@ -190,12 +241,12 @@ struct LiveStreamView: View {
                     HStack {
                         Button {
                             gesturesOn = true
-                            toast = "控制手势已启用"
+                            showToast("控制手势已启用")
                             scheduleControlsHide()
                         } label: {
                             Image(systemName: "lock.fill")
                                 .font(.headline.weight(.semibold))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Theme.playerChromeForeground)
                                 .frame(width: 44, height: 44)
                                 .playerChromeCircle()
                         }
@@ -226,6 +277,12 @@ struct LiveStreamView: View {
             }
 
             if showDebug { debugPanel }
+
+            // 错误页必须是最后绘制的交互层（提示层除外，提示层 allowsHitTesting(false)），
+            // 这样重连 / 返回按钮不会被顶栏、底栏或整屏交互层的命中区域抢走。
+            if ctl.stateName == "failed" || ctl.stateName == "closed" {
+                errorOverlay
+            }
 
             if let h = hint { hintView(h) }
             if let t = toast { toastView(t) }
@@ -274,6 +331,8 @@ struct LiveStreamView: View {
             hideControlsTask = nil
             hintClearTask?.cancel()
             hintClearTask = nil
+            toastClearTask?.cancel()
+            toastClearTask = nil
             PlayerChrome.restoreOrientationAfterFullscreen()
             ctl.player.disableNowPlaying()
             if recording { ctl.player.stopRecording() }
@@ -302,74 +361,12 @@ struct LiveStreamView: View {
             if showDebug { hideControlsTask?.cancel() }
             else { scheduleControlsHide() }
         }
-        .onReceive(store.$feedbackMessage) { msg in
+        // @Published 会给新订阅者重放当前值；dropFirst 丢掉入场时的旧值，只接真正新到的事件。
+        .onReceive(store.$feedbackMessage.dropFirst()) { msg in
             guard let msg, !msg.isEmpty else { return }
-            store.feedbackMessage = nil
-            // 录制结果回调通常已用 HUD.shared.show 展示；延迟一拍避免同屏重复提示。
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                guard HUD.shared.toast == nil else { return }
-                toast = msg
-            }
+            // 录制落盘等异步结果就在当前可见的直播页显示，不再让位于 RootView 的 HUD 抢走。
+            showToast(msg, seconds: 3)
         }
-        .gesture(
-            DragGesture(minimumDistance: 24)
-                .onChanged { v in
-                    guard gesturesOn else {
-                        if !gestureLockedHintShown {
-                            gestureLockedHintShown = true
-                            hint = "控制手势已锁定，点锁按钮解锁"
-                            flashHint()
-                        }
-                        return
-                    }
-
-                    // 横向手势保留给进度调节，竖向手势实时跟手更新亮度/音量。
-                    guard abs(v.translation.height) >= abs(v.translation.width) else { return }
-
-                    if !gestureActive {
-                        gestureActive = true
-                        gestureStartVolume = volume
-                        gestureStartBrightness = UIScreen.main.brightness
-                    }
-
-                    let delta = Float(-v.translation.height / 200.0)
-                    if v.startLocation.x > UIScreen.main.bounds.width / 2 {
-                        let next = min(1, max(0, gestureStartVolume + delta))
-                        volume = next
-                        muted = next <= 0
-                        ctl.player.setVolume(muted ? 0 : next)
-                        hint = "音量 \(Int(next * 100))%"
-                    } else {
-                        let next = min(1, max(0.02, gestureStartBrightness + CGFloat(delta)))
-                        UIScreen.main.brightness = next
-                        hint = "亮度 \(Int(next * 100))%"
-                    }
-                    flashHint()
-                }
-                .onEnded { v in
-                    defer {
-                        gestureActive = false
-                        gestureLockedHintShown = false
-                    }
-                    guard gesturesOn else {
-                        return
-                    }
-
-                    let horizontal = abs(v.translation.width) > abs(v.translation.height)
-
-                    if horizontal {
-                        // 全区左右滑动 · 调节进度（直播流没有进度可调）
-                        if ctl.player.isLiveStream {
-                            hint = "直播不支持进度调节"
-                        } else {
-                            let seconds = Double(v.translation.width / 30)
-                            ctl.player.seekBy(seconds)
-                            hint = String(format: "%+.0f 秒", seconds)
-                        }
-                        flashHint()
-                    }
-                }
-        )
     }
 
     // MARK: 顶栏
@@ -390,7 +387,7 @@ struct LiveStreamView: View {
                     .font(.caption.weight(.semibold))
                     .monospacedDigit()
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(Theme.playerChromeForeground)
             .padding(.horizontal, 18).padding(.vertical, 8)
             .playerChromeCapsule()
 
@@ -422,9 +419,11 @@ struct LiveStreamView: View {
     private var bottomBar: some View {
         HStack(spacing: 0) {
             PlayerIconButton(symbol: "camera", label: "截图") {
-                toast = ctl.player.captureSnapshot()
-                    ? "已存入截图册"
-                    : "截图失败：画面还没解出可保存的帧，请等画面出现后重试"
+                let saved = ctl.player.captureSnapshot()
+                showToast(saved
+                          ? "已存入截图册"
+                          : "截图失败：画面还没解出可保存的帧，请等画面出现后重试",
+                          seconds: saved ? 1.8 : 3)
             }
             if recording {
                 // 录制中：闪烁绿点 + 时长（照 iPlayer）
@@ -437,25 +436,25 @@ struct LiveStreamView: View {
                             // 缩小版的 record.circle（绿色），照 iPlayer
                             Image(systemName: "record.circle")
                                 .font(.caption.weight(.medium))
-                                .foregroundStyle(Color.green)
+                                .foregroundStyle(Theme.recordingIndicatorGreen)
                                 .opacity(on ? 1 : 0.3)
                             Text(reduceMotion ? "REC \(recTimeText(elapsed))" : recTimeText(elapsed))
                                 .font(.system(size: reduceMotion ? 11 : 16,
                                               weight: .semibold).monospacedDigit())
-                                .foregroundStyle(Color.white)
+                                .foregroundStyle(Theme.playerChromeForeground)
                         }
                         .frame(width: 64, height: 48)
                         .background(
                             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .fill(Color.white.opacity(0.09))
+                                .fill(Theme.playerChromeForeground.opacity(0.09))
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 18, style: .continuous)
                                 .strokeBorder(
                                     LinearGradient(
                                         colors: [
-                                            Color.white.opacity(0.30),
-                                            Color.white.opacity(0.06)
+                                            Theme.playerChromeForeground.opacity(0.30),
+                                            Theme.playerChromeForeground.opacity(0.06)
                                         ],
                                         startPoint: .topLeading,
                                         endPoint: .bottomTrailing
@@ -463,7 +462,7 @@ struct LiveStreamView: View {
                                     lineWidth: 0.8
                                 )
                         )
-                        .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+                        .shadow(color: Theme.playerChromeShadow, radius: 10, y: 4)
                         .frame(maxWidth: .infinity)
                     }
                 }
@@ -479,10 +478,10 @@ struct LiveStreamView: View {
             }
             PlayerIconButton(symbol: "pip.enter", label: "画中画") {
                 guard ctl.player.pipSupported else {
-                    toast = "设备不支持画中画：请换用支持画中画的系统版本或设备"
+                    showToast("设备不支持画中画：请换用支持画中画的系统版本或设备", seconds: 3)
                     return
                 }
-                toast = "正在请求画中画…"
+                showToast("正在请求画中画…")
                 ctl.player.startPictureInPicture()
             }
             PlayerIconButton(symbol: "iphone.landscape", label: "全屏") {
@@ -559,7 +558,7 @@ struct LiveStreamView: View {
                     .opacity(0.55)
             }
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(Theme.playerChromeForeground)
         .padding(.horizontal, 14)
         .frame(height: 46)
         .contentShape(Rectangle())
@@ -580,19 +579,19 @@ struct LiveStreamView: View {
             if let d = ctl.detail { Text("说明：\(d)") }
             Button {
                 UIPasteboard.general.string = AppLog.shared.trace(120)
-                toast = "日志已复制"
+                showToast("日志已复制")
             } label: {
             Text("复制日志")
                 .font(.caption.weight(.semibold))
                 .padding(.horizontal, 10).padding(.vertical, 6)
-                .foregroundStyle(.white)
-                .background(Color.white.opacity(0.14), in: Capsule())
+                .foregroundStyle(Theme.playerChromeForeground)
+                .background(Theme.playerChromeForeground.opacity(0.12), in: Capsule())
             }
             .buttonStyle(.plain)
             .padding(.top, 4)
         }
         .font(.caption2.monospaced())
-        .foregroundStyle(.white.opacity(0.85))
+        .foregroundStyle(Theme.playerChromeSecondary)
         .padding(12)
         .playerChromeRoundedRect(Theme.innerRadius)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -713,7 +712,7 @@ struct LiveStreamView: View {
             ctl.start(it.url)
         }
         recording = false
-        toast = "已切换到 \(it.displayName)"
+        showToast("已切换到 \(it.displayName)")
     }
 
     // MARK: 组件
@@ -724,31 +723,43 @@ struct LiveStreamView: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.body.weight(.semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.playerChromeForeground)
                 .frame(width: 44, height: 44)
+                .contentShape(Circle())
                 .playerChromeCircle()
         }
         .buttonStyle(.plain)
-        .tint(.white)
+        .tint(Theme.playerChromeForeground)
         .accessibilityLabel(label)
     }
 
     private var errorOverlay: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "exclamationmark.triangle")
-                .font(.title3)
-                .foregroundStyle(.white.opacity(0.8))
-            Text(ctl.detail ?? "播放失败")
-                .font(.footnote).foregroundStyle(.white.opacity(0.8))
-                .multilineTextAlignment(.center)
-            HStack(spacing: 12) {
-                errorButton("重连", prominent: true) {
-                    ctl.player.switchTo(current.url)
+        ZStack {
+            // 失败 / 断开页是模态层：整屏压暗并独占点击，底下的亮度音量手势层与 dock 不再抢触摸。
+            Color.black.opacity(0.58).ignoresSafeArea()
+
+            VStack(spacing: 12) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.title3)
+                    .foregroundStyle(.white.opacity(0.8))
+                Text(ctl.detail ?? "播放失败")
+                    .font(.footnote).foregroundStyle(.white.opacity(0.8))
+                    .multilineTextAlignment(.center)
+                HStack(spacing: 12) {
+                    errorButton("重连", prominent: true) {
+                        recording = false
+                        recordStartedAt = nil
+                        controlsVisible = true
+                        ctl.player.switchTo(current.url)
+                        scheduleControlsHide()
+                    }
+                    errorButton("返回") { dismiss() }
                 }
-                errorButton("返回") { dismiss() }
             }
+            .padding(28)
         }
-        .padding(28)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
     }
 
     @ViewBuilder
@@ -757,9 +768,10 @@ struct LiveStreamView: View {
         Button(action: action) {
             Text(title)
                 .font(.footnote.weight(prominent ? .semibold : .regular))
-                .foregroundStyle(prominent ? Theme.accent : .white)
+                .foregroundStyle(prominent ? Theme.accentAccessible : Theme.playerChromeForeground)
                 .frame(minHeight: 44)
                 .padding(.horizontal, 18)
+                .contentShape(Capsule())
                 .playerChromeCapsule()
         }
         .buttonStyle(.plain)
@@ -824,11 +836,27 @@ struct LiveStreamView: View {
                 .padding(.bottom, 110)
         }
         .allowsHitTesting(false)
-        .onAppear {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
-                if toast == t { toast = nil }
+        .transition(.opacity)
+    }
+
+    /// 当前页统一的轻量提示：新提示立即替换旧提示并取消旧计时；
+    /// 每次用递增 token 校验，只有最后一条提示的计时器能把 toast 清空。
+    private func showToast(_ text: String, seconds: TimeInterval = 1.8) {
+        toastClearTask?.cancel()
+        toastClearTask = nil
+        toastToken &+= 1
+        let token = toastToken
+        withAnimation(.easeInOut(duration: 0.15)) {
+            toast = text
+        }
+        let task = DispatchWorkItem {
+            guard self.toastToken == token else { return }
+            withAnimation(.easeInOut(duration: 0.18)) {
+                self.toast = nil
             }
         }
+        toastClearTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: task)
     }
 
     private func flashHint() {
@@ -865,14 +893,14 @@ struct LiveStreamView: View {
         if recording {
             ctl.player.stopRecording()
             recording = false
-            toast = "正在保存录制…"
+            showToast("正在保存录制…", seconds: 8)
             recordStartedAt = nil
         } else if ctl.player.startRecordingDefault() != nil {
             recording = true
             recordStartedAt = Date()
-            toast = "开始录制"
+            showToast("开始录制")
         } else {
-            toast = "录制启动失败：写入器还没就绪，请等画面出现后重试；若反复失败请重启 App"
+            showToast("录制启动失败：写入器还没就绪，请等画面出现后重试；若反复失败请重启 App", seconds: 3)
         }
     }
 

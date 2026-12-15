@@ -27,8 +27,7 @@ struct MediaView: View {
     @State private var showHiddenMode = false
     @State private var editMode = false
     @State private var selected: Set<UUID> = []
-    @State private var shareItems: [Any] = []
-    @State private var showShare = false
+    @State private var sharePayload: SharePayload?
     @State private var confirmBatchDelete = false
     @State private var pendingDeleteLink: StreamItem?
     @State private var confirmDeleteLink = false
@@ -53,6 +52,12 @@ struct MediaView: View {
     private var visibleItems: [StreamItem] {
         // 直接使用 store.items 的持久化顺序：老数据保持既有显示顺序，新添加项已 append 到末尾。
         store.items.filter { showHiddenMode ? $0.isHidden : !$0.isHidden }
+    }
+
+    /// 当前显示的卡片是否已全部选中（隐藏模式只统计当前显示的隐藏项）。
+    private var allVisibleSelected: Bool {
+        let ids = visibleItems.map(\.id)
+        return !ids.isEmpty && ids.allSatisfy { selected.contains($0) }
     }
 
     /// 按平台分组（分组显示开启时用）
@@ -89,7 +94,6 @@ struct MediaView: View {
                                 .padding(.horizontal, 20)
                             }
                         }
-                        .id(store.coverTick)
                     } else {
                         LazyVGrid(columns: columns, spacing: 10) {
                             ForEach(visibleItems) { item in
@@ -97,11 +101,9 @@ struct MediaView: View {
                             }
                         }
                         .padding(.horizontal, 20)
-                        .id(store.coverTick)
                     }
                 }
                 .padding(.bottom, 110)
-                .background(alignment: .top) { RootScrollOffsetReader() }
             }
             .scrollIndicators(.hidden)
             .trackRootScroll()
@@ -113,7 +115,7 @@ struct MediaView: View {
         .onAppear {
             // 冷启动首次进入首页启动一次；从其它 tab 切回来只重绘列表。
             store.startTimersIfNeeded()
-            store.coverTick += 1
+            store.refreshCoverDisplay()
         }
         .onChange(of: coverRefresh) { _ in store.restartTimersWithoutImmediateProbe() }
         .onChange(of: onlineInterval) { _ in store.restartTimersWithoutImmediateProbe() }
@@ -137,8 +139,13 @@ struct MediaView: View {
         .onReceive(NotificationCenter.default.publisher(for: .playerMessage)) { n in
             if let s = n.object as? String { store.addMessage(s) }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .coverUpdated)) { _ in
-            withAnimation { store.coverTick += 1 }
+        // 逐卡更新：只推进收到通知的那个 URL 的版本号，不加全局动画、不重置 ForEach / LazyVGrid。
+        .onReceive(NotificationCenter.default.publisher(for: .coverUpdated)) { note in
+            if let url = note.object as? String {
+                store.noteCoverUpdated(url)
+            } else {
+                store.refreshCoverDisplay()
+            }
         }
         .onReceive(store.$importMessage) { msg in
             // 前台从 URL Scheme 导入时，用界面内提示反馈（后台才发系统通知）
@@ -206,8 +213,8 @@ struct MediaView: View {
                 flash(added ? "已添加" : "已存在，已更新")
             }
         }
-        .sheet(isPresented: $showShare) {
-            ShareSheet(items: shareItems)
+        .sheet(item: $sharePayload) { payload in
+            ShareSheet(items: payload.items)
         }
         .alert("批量删除", isPresented: $confirmBatchDelete) {
             Button("取消", role: .cancel) {}
@@ -260,12 +267,13 @@ struct MediaView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 12) {
-            // 编辑模式：左上「完成」圆按钮 + 右上 分享/删除/退出编辑 胶囊
+            // 编辑模式：左上全选 / 取消全选互动勾 + 右上 分享/删除/退出编辑 胶囊
             if editMode {
                 HStack(spacing: 10) {
-                    SelectionDoneButton(label: "完成") {
-                        exitEditMode()
-                    }
+                    SelectionToggleButton(label: allVisibleSelected ? "取消全选" : "全选",
+                                          isOn: !selected.isEmpty,
+                                          action: toggleSelectAllVisible,
+                                          enabled: !visibleItems.isEmpty)
                     Spacer()
                     HStack(spacing: 0) {
                         editAction("square.and.arrow.up", label: "分享", enabled: !selected.isEmpty) {
@@ -379,11 +387,24 @@ struct MediaView: View {
         if selected.contains(item.id) { selected.remove(item.id) } else { selected.insert(item.id) }
     }
 
+    /// 顶部勾：一个都没选 → 全选当前显示的卡片；已全选 → 取消全选；部分选中 → 补齐全选。
+    private func toggleSelectAllVisible() {
+        let ids = Set(visibleItems.map(\.id))
+        guard !ids.isEmpty else { return }
+        animateUI {
+            if ids.isSubset(of: selected) {
+                selected.subtract(ids)
+            } else {
+                selected.formUnion(ids)
+            }
+        }
+    }
+
     private func shareSelected() {
         let items = store.items.filter { selected.contains($0.id) }
         guard !items.isEmpty else { return }
-        shareItems = items.map { URLImport.makeLink(for: $0) ?? $0.url }
-        showShare = true
+        // 一次状态更新同时带上内容与展示请求，首次点击就交给系统完整的 activityItems。
+        sharePayload = SharePayload(items: items.map { URLImport.makeLink(for: $0) ?? $0.url })
     }
 
     /// 点删除：先弹确认，不直接删
@@ -569,7 +590,7 @@ struct MediaView: View {
         Theme.overlay(0.06)
             .aspectRatio(1, contentMode: .fit)
             .overlay {
-                CoverImage(item: item)
+                CoverImage(item: item, revision: store.coverRevision(for: item.url))
             }
             .overlay {
                 // 只有首次添加后的探测扫光条；冷启动 / 定时检测只更新状态点，不闪封面。
@@ -921,9 +942,13 @@ final class CoverCache {
 /// 统一 scaledToFill + 外层 clipped，只裁不拉伸。
 struct CoverImage: View {
     let item: StreamItem
+    /// 该 URL 的封面版本（见 StreamStore.coverRevision）。版本变化只让这一张卡片重新读图，
+    /// 不重建 ForEach / LazyVGrid，所以滚动位置和其他卡片都保持原位。
+    var revision: Int = 0
     @State private var remote: UIImage?
 
     var body: some View {
+        let _ = revision
         // 用 GeometryReader 拿到容器的真实尺寸，再按这个尺寸做 scaledToFill + clipped：
         // 只裁不缩放比例，任何宽高比都不会被拉伸。
         GeometryReader { geo in

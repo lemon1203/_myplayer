@@ -382,9 +382,11 @@ struct CaptureFolderHeader: View {
             PlayerCircleButton(symbol: "chevron.left", label: "返回", tint: Theme.textPrimary, action: onBack)
 
             if selecting {
-                SelectionDoneButton(label: allSelected ? "取消全选" : "全选",
-                                    action: onToggleSelectAll,
-                                    enabled: total > 0)
+                // 只要已有卡片被选中就显示实心主题色 + 白勾；一个都没选时显示主题色圆环勾。
+                SelectionToggleButton(label: allSelected ? "取消全选" : "全选",
+                                      isOn: selectedCount > 0,
+                                      action: onToggleSelectAll,
+                                      enabled: total > 0)
             }
 
             Spacer(minLength: 0)
@@ -548,8 +550,7 @@ struct ShotsView: View {
     @State private var folderDragOffset: CGFloat = 0
     @State private var pendingFolderDelete: CaptureStore.Group?
     @State private var confirmFolderDelete = false
-    @State private var shareItems: [Any] = []
-    @State private var showShare = false
+    @State private var sharePayload: SharePayload?
     @State private var pendingDeleteURLs: [URL] = []
     @State private var confirmDeleteURLs = false
 
@@ -592,8 +593,8 @@ struct ShotsView: View {
         } message: {
             Text("将永久删除全部 \(store.shots.count) 张截图，此操作不可撤销。")
         }
-        .sheet(isPresented: $showShare) {
-            ShareSheet(items: shareItems)
+        .sheet(item: $sharePayload) { payload in
+            ShareSheet(items: payload.items)
         }
         .alert("删除文件夹", isPresented: $confirmFolderDelete) {
             Button("取消", role: .cancel) { pendingFolderDelete = nil }
@@ -636,9 +637,6 @@ struct ShotsView: View {
                 }
             }
             .padding(.bottom, 110)
-            .background(alignment: .top) {
-                if selectedGroup == nil { RootScrollOffsetReader() }
-            }
         }
         .scrollIndicators(.hidden)
         .trackRootScroll()
@@ -658,7 +656,6 @@ struct ShotsView: View {
                     }
                 }
                 .padding(.bottom, 110)
-                .background(alignment: .top) { RootScrollOffsetReader() }
             }
             .scrollIndicators(.hidden)
             .trackRootScroll()
@@ -786,8 +783,7 @@ struct ShotsView: View {
 
     private func shareSelectedShots() {
         guard !picked.isEmpty else { return }
-        shareItems = Array(picked)
-        showShare = true
+        sharePayload = SharePayload(items: Array(picked))
     }
 
     private func exportSelectedShots() {
@@ -1137,7 +1133,8 @@ struct ShotPreview: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            // 系统翻页（左右滑动带惯性动画，和系统相册一致）
+            // 系统翻页（左右滑动带惯性动画，和系统相册一致）。
+            // 1x 时图片上只有捏合 + 双击，不再挂 DragGesture，横向滑动完整交还 TabView 分页。
             TabView(selection: $index) {
                 ForEach(Array(all.enumerated()), id: \.offset) { i, u in
                     ZStack {
@@ -1145,7 +1142,7 @@ struct ShotPreview: View {
                             Image(uiImage: img)
                                 .resizable()
                                 .scaledToFit()
-                                .scaleEffect(i == index ? scale * gestureScale : 1)
+                                .scaleEffect(i == index ? effectiveScale : 1)
                                 .offset(x: i == index ? offset.width + gestureOffset.width : 0,
                                         y: i == index ? offset.height + gestureOffset.height : 0)
                                 .gesture(
@@ -1156,30 +1153,7 @@ struct ShotPreview: View {
                                         }
                                         .onEnded { value in
                                             guard i == index else { return }
-                                            let next = min(max(scale * value, 1), 5)
-                                            withAnimation(.easeOut(duration: 0.16)) {
-                                                scale = next
-                                                gestureScale = 1
-                                                if next <= 1 { offset = .zero }
-                                            }
-                                        }
-                                )
-                                .simultaneousGesture(
-                                    DragGesture()
-                                        .onChanged { value in
-                                            guard i == index, scale * gestureScale > 1 else { return }
-                                            gestureOffset = value.translation
-                                        }
-                                        .onEnded { value in
-                                            defer { gestureOffset = .zero }
-                                            guard i == index, scale * gestureScale > 1 else { return }
-                                            let base = CGSize(
-                                                width: offset.width + value.translation.width,
-                                                height: offset.height + value.translation.height
-                                            )
-                                            withAnimation(.easeOut(duration: 0.16)) {
-                                                offset = base
-                                            }
+                                            commitMagnification(value)
                                         }
                                 )
                                 .onTapGesture(count: 2) {
@@ -1205,7 +1179,7 @@ struct ShotPreview: View {
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
             .ignoresSafeArea()
-            .disabled(scale > 1)
+            .allowsHitTesting(scale <= 1)
             .onChange(of: index) { _ in
                 scale = 1
                 offset = .zero
@@ -1213,18 +1187,25 @@ struct ShotPreview: View {
                 gestureOffset = .zero
             }
 
+            // 放大态：独立交互层接管拖动 / 捏合 / 双击还原，并挡住底层分页，避免误翻页。
+            if scale > 1 {
+                zoomInteractionLayer
+            }
+
             // 控件：进入时显示，点击屏幕切换（不自动隐藏，和系统相册一致）
             VStack {
                 HStack {
-                    PlayerCircleButton(symbol: "chevron.left", label: "返回") { dismiss() }
+                    // 截图查看与播放器叠层共用同一套自适应 chrome：
+                    // 浅色 = 乳白磨砂 + 深色图标；深色 = 烟灰玻璃 + 白色图标。
+                    PlayerCircleButton(symbol: "chevron.left", label: "返回", overMedia: true) { dismiss() }
 
                     Spacer()
 
                     Text("\(index + 1) / \(all.count)")
                         .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(Theme.inverseText)
+                        .foregroundStyle(Theme.playerChromeForeground)
                         .padding(.horizontal, 14).padding(.vertical, 7)
-                        .background(Theme.inverseSurface, in: Capsule())
+                        .playerChromeCapsule()
 
                     Spacer()
 
@@ -1248,6 +1229,72 @@ struct ShotPreview: View {
         }
         .onDisappear {
             cancelChromeToggle()
+        }
+    }
+
+    /// 当前显示倍率：捏合过程中实时跟手，并限制在 1x–5x。
+    private var effectiveScale: CGFloat {
+        min(max(scale * gestureScale, 1), 5)
+    }
+
+    /// 放大后的手势层：不再依赖 TabView 内部滚动视图，双击始终能把 1x–5x 还原回 1x。
+    private var zoomInteractionLayer: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .ignoresSafeArea()
+            .gesture(
+                MagnificationGesture()
+                    .onChanged { value in
+                        gestureScale = value
+                    }
+                    .onEnded { value in
+                        commitMagnification(value)
+                    }
+            )
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 4)
+                    .onChanged { value in
+                        guard scale * gestureScale > 1 else { return }
+                        gestureOffset = value.translation
+                    }
+                    .onEnded { value in
+                        guard scale * gestureScale > 1 else {
+                            gestureOffset = .zero
+                            return
+                        }
+                        let next = CGSize(
+                            width: offset.width + value.translation.width,
+                            height: offset.height + value.translation.height
+                        )
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            offset = next
+                            gestureOffset = .zero
+                        }
+                    }
+            )
+            .onTapGesture(count: 2) {
+                cancelChromeToggle()
+                withAnimation(.easeOut(duration: 0.18)) {
+                    scale = 1
+                    offset = .zero
+                    gestureScale = 1
+                    gestureOffset = .zero
+                }
+            }
+            .onTapGesture {
+                scheduleChromeToggle()
+            }
+    }
+
+    private func commitMagnification(_ value: CGFloat) {
+        let next = min(max(scale * value, 1), 5)
+        withAnimation(.easeOut(duration: 0.16)) {
+            scale = next
+            gestureScale = 1
+            if next <= 1 {
+                offset = .zero
+                gestureOffset = .zero
+            }
         }
     }
 
@@ -1285,8 +1332,7 @@ struct RecordsView: View {
     @State private var confirmFolderDelete = false
     @State private var pendingDeleteURLs: [URL] = []
     @State private var confirmDeleteURLs = false
-    @State private var shareItems: [Any] = []
-    @State private var showShare = false
+    @State private var sharePayload: SharePayload?
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -1314,6 +1360,9 @@ struct RecordsView: View {
         }
         .fullScreenCover(item: $playing) { p in
             RecordPlayerView(url: p.url, onToast: { flash($0) })
+        }
+        .sheet(item: $sharePayload) { payload in
+            ShareSheet(items: payload.items)
         }
         .alert("清空全部录像？", isPresented: $confirmClear) {
             Button("清空", role: .destructive) {
@@ -1364,9 +1413,6 @@ struct RecordsView: View {
                 }
             }
             .padding(.bottom, 110)
-            .background(alignment: .top) {
-                if selectedGroup == nil { RootScrollOffsetReader() }
-            }
         }
         .scrollIndicators(.hidden)
         .trackRootScroll()
@@ -1389,7 +1435,6 @@ struct RecordsView: View {
                     .padding(.horizontal, 16)
                 }
                 .padding(.bottom, 110)
-                .background(alignment: .top) { RootScrollOffsetReader() }
             }
             .scrollIndicators(.hidden)
             .trackRootScroll()
@@ -1516,8 +1561,7 @@ struct RecordsView: View {
 
     private func shareSelectedRecords() {
         guard !picked.isEmpty else { return }
-        shareItems = Array(picked)
-        showShare = true
+        sharePayload = SharePayload(items: Array(picked))
     }
 
     private func exportSelectedRecords() {
@@ -1858,13 +1902,13 @@ struct RecordPlayerView: View {
                         } label: {
                             Image(systemName: "ellipsis")
                                 .font(.body.weight(.semibold))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Theme.playerChromeForeground)
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                                 .playerChromeCircle()
                         }
                         .buttonStyle(.plain)
-                        .tint(.white)
+                        .tint(Theme.playerChromeForeground)
                         .accessibilityLabel("更多操作")
                     }
                     .padding(.horizontal, 16).padding(.top, 8)
@@ -1877,7 +1921,7 @@ struct RecordPlayerView: View {
                         HStack(spacing: 10) {
                             Text(timeText(current))
                                 .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.white.opacity(0.85))
+                                .foregroundStyle(Theme.playerChromeSecondary)
                             Slider(value: $current, in: 0...max(duration, 0.1)) { editing in
                                 seeking = editing
                                 if !editing {
@@ -1887,10 +1931,10 @@ struct RecordPlayerView: View {
                                     }
                                 }
                             }
-                            .tint(.white)
+                            .tint(Theme.playerChromeForeground)
                             Text(timeText(duration))
                                 .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.white.opacity(0.85))
+                                .foregroundStyle(Theme.playerChromeSecondary)
                         }
                         .padding(.horizontal, 16)
 

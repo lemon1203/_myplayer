@@ -62,7 +62,7 @@ enum PlayerChrome {
 struct PlayerIconButton: View {
     let symbol: String
     let label: String
-    var tint: Color = .white
+    var tint: Color = Theme.playerChromeForeground
     let action: () -> Void
 
     var body: some View {
@@ -81,8 +81,8 @@ struct PlayerIconButton: View {
 struct PlayerCircleButton: View {
     let symbol: String
     let label: String
-    /// 覆盖在视频上时用白色；覆盖在普通页面上用 Theme.textPrimary（浅色主题下可见）
-    var tint: Color = .white
+    /// 覆盖在视频上时跟随深浅色切换（浅色深字 / 深色白字）；普通页面可显式传 Theme.textPrimary。
+    var tint: Color = Theme.playerChromeForeground
     /// 视频叠层上使用深色着色玻璃，避免浅色主题下白图标看不清。
     var overMedia: Bool = false
     let action: () -> Void
@@ -108,7 +108,7 @@ struct PlayerCircleButton: View {
 }
 
 /// 多选圆环：iPlayer 风格。
-/// 未选中：白色圆环；选中：主题色实心圆 + 半透明白勾。
+/// 未选中：白色圆环；选中：主题色实心圆 + 透明勾（镂空，透出下方封面 / 截图 / 录像缩略图）。
 struct SelectRing: View {
     let isSelected: Bool
     var size: CGFloat = 22
@@ -117,11 +117,17 @@ struct SelectRing: View {
     var body: some View {
         ZStack {
             if isSelected {
-                Circle()
-                    .fill(Theme.accent)
-                Image(systemName: "checkmark")
-                    .font(.body.weight(.bold))
-                    .foregroundStyle(Color.white.opacity(0.92))
+                // 用 destinationOut 把勾从主题色圆盘里挖掉，而不是画一个白勾。
+                // compositingGroup 隔离混合，只挖圆盘，不会影响下层卡片内容。
+                ZStack {
+                    Circle()
+                        .fill(Theme.accent)
+                    Image(systemName: "checkmark")
+                        .font(.body.weight(.bold))
+                        .foregroundStyle(Color.black)
+                        .blendMode(.destinationOut)
+                }
+                .compositingGroup()
             } else {
                 Circle()
                     .strokeBorder(Color.white.opacity(0.95), lineWidth: 2.2)
@@ -135,20 +141,33 @@ struct SelectRing: View {
     }
 }
 
-/// iPlayer 风格选择完成按钮：玻璃圆底 + 主题色勾。
-struct SelectionDoneButton: View {
+/// 顶部「全选 / 取消全选」互动勾，对齐 iPlayer：
+/// 没有任何选中项 = 玻璃圆底上只有主题色圆环 + 主题色勾；
+/// 有选中项 = 主题色实心圆 + 白色勾，让用户一眼看出已进入选中状态。
+struct SelectionToggleButton: View {
     let label: String
+    var isOn: Bool = false
     let action: () -> Void
     var enabled: Bool = true
 
     var body: some View {
         Button(action: action) {
             ZStack {
-                Circle()
-                    .fill(Theme.overlay(0.06))
-                Image(systemName: "checkmark")
-                    .font(.headline.weight(.semibold))
-                    .foregroundStyle(Theme.accentAccessible)
+                if isOn {
+                    Circle()
+                        .fill(Theme.accent)
+                        .frame(width: 26, height: 26)
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 12.5, weight: .bold))
+                        .foregroundStyle(Color.white.opacity(0.96))
+                } else {
+                    Circle()
+                        .strokeBorder(Theme.accentAccessible, lineWidth: 2.4)
+                        .frame(width: 26, height: 26)
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 12.5, weight: .bold))
+                        .foregroundStyle(Theme.accentAccessible)
+                }
             }
             .frame(width: 44, height: 44)
             .contentShape(Circle())
@@ -157,9 +176,18 @@ struct SelectionDoneButton: View {
         .buttonStyle(.plain)
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.45)
-        .tint(.white)
         .accessibilityLabel(label)
+        .accessibilityValue(isOn ? "已选中内容" : "未选中内容")
+        .accessibilityAddTraits(isOn ? AccessibilityTraits.isSelected : AccessibilityTraits())
     }
+}
+
+/// 系统分享请求：把待分享内容随 Identifiable 一起交给 `.sheet(item:)`。
+/// 不能只靠一个 Bool + 另一个 @State 数组：sheet 首次构建时可能读到还未刷新的空数组，
+/// 表现为第一次弹出空白分享面板、第二次才出现应用图标和分享选项。
+struct SharePayload: Identifiable {
+    let id = UUID()
+    let items: [Any]
 }
 
 /// 系统分享面板（多选导出/分享用）

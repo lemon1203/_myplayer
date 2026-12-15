@@ -151,16 +151,49 @@ enum Theme {
     }
     static var inverseText: Color { .white }
 
-    /// 播放器叠层专用：玻璃加黑色 tint，浅色主题下也保持深底白字。
-    /// 普通页面仍用 liquidCircle / liquidCapsule，不跟随到内容层。
+    /// 播放器叠层专用中性提亮：跟随系统浅色 / 深色外观，只用很轻的白色抬亮磨砂层。
+    /// 浅色是乳白磨砂（配深色图标），深色是烟灰玻璃（配白色图标）；不再叠黑 tint 压暗。
     static var playerChromeTint: Color {
         let tm = ThemeManager.shared
-        return Color.black.opacity(tm.isDark ? 0.36 : 0.60)
+        return tm.isDark ? Color.white.opacity(0.08) : Color.white.opacity(0.30)
     }
 
-    /// 增强对比 / 减少透明时播放器控件的实心深色替身。
+    /// 播放器叠层上的图标 / 文字前景：随深浅色外观切换，不再固定白色。
+    static var playerChromeForeground: Color {
+        ThemeManager.shared.isDark ? .white : Color(hex: 0x1C1C1E)
+    }
+
+    /// 播放器叠层上的次级前景（时间 / 网速 / 调试面板等）。
+    static var playerChromeSecondary: Color {
+        let tm = ThemeManager.shared
+        return tm.isDark ? Color.white.opacity(0.84) : Color(hex: 0x1C1C1E).opacity(0.74)
+    }
+
+    /// 增强对比 / 减少透明时播放器控件的实心替身：浅色乳白、深色石墨灰，均不是近纯黑。
     static var playerChromeOpaque: Color {
-        ThemeManager.shared.isDark ? Color(hex: 0x1C1C1E) : Color(hex: 0x161618)
+        ThemeManager.shared.isDark ? Color(hex: 0x242426) : Color(hex: 0xF5F5F7)
+    }
+
+    /// 播放器玻璃悬浮阴影：浅色轻、深色略强。
+    static var playerChromeShadow: Color {
+        ThemeManager.shared.isDark ? Color.black.opacity(0.30) : Color.black.opacity(0.14)
+    }
+
+    /// 录制状态红点：浅色玻璃上用深红，深色玻璃上用系统亮红。
+    static var recordingIndicator: Color {
+        ThemeManager.shared.isDark ? Color(hex: 0xFF453A) : Color(hex: 0xD70015)
+    }
+
+    /// 录制状态绿点：浅色玻璃上用深绿，深色玻璃上用系统亮绿。
+    static var recordingIndicatorGreen: Color {
+        ThemeManager.shared.isDark ? Color(hex: 0x30D158) : Color(hex: 0x248A3D)
+    }
+
+    /// 普通页面功能层玻璃（dock / 工具条圆按钮等）的中性提亮：
+    /// 浅色外观保持乳白磨砂感并在浅底上可辨，深色外观略微抬亮，不压成黑块。
+    static var controlGlassTint: Color {
+        let tm = ThemeManager.shared
+        return tm.isDark ? Color.white.opacity(0.06) : Color.white.opacity(0.24)
     }
 
     /// 放在强调色上的文字：亮色主题色用深色字，深色主题色用白字。
@@ -293,7 +326,7 @@ enum Theme {
 
     /// 减弱透明/高对比时玻璃控件的实心替身；普通状态仍用系统材质。
     static var opaqueSurface: Color {
-        ThemeManager.shared.isDark ? Color(hex: 0x151517) : Color(hex: 0xF7F7F9)
+        ThemeManager.shared.isDark ? Color(hex: 0x242426) : Color(hex: 0xF7F7F9)
     }
 
     static var useOpaqueSurfaces: Bool {
@@ -445,7 +478,7 @@ extension View {
                 .overlay(Circle().strokeBorder(Theme.cardStroke,
                                                lineWidth: Theme.highContrastStrokeWidth))
         } else if #available(iOS 26.0, *) {
-            self.glassEffect(.regular, in: .circle)
+            self.glassEffect(.regular.tint(Theme.controlGlassTint), in: .circle)
         } else {
             self.glassCircle()
         }
@@ -458,23 +491,25 @@ extension View {
                 .overlay(Capsule().strokeBorder(Theme.cardStroke,
                                                 lineWidth: Theme.highContrastStrokeWidth))
         } else if #available(iOS 26.0, *) {
-            self.glassEffect(.regular, in: .capsule)
+            self.glassEffect(.regular.tint(Theme.controlGlassTint), in: .capsule)
         } else {
             self.glassCapsule()
         }
     }
 
-    /// 播放器叠层统一材质：深色着色玻璃 + 高光描边，保证返回、更多、底栏图标在亮画面和浅色主题下清晰。
+    /// 播放器叠层统一材质：系统原生自适应 Liquid Glass。
+    /// 浅色外观 = 乳白磨砂 + 深色图标；深色外观 = 烟灰半透明玻璃 + 白色图标。
+    /// 只用中性白提亮，不叠黑 tint，所以浅色不再深黑、深色不再近纯黑。
     @ViewBuilder
     private func playerChromeBackground<S: InsettableShape>(_ shape: S) -> some View {
         if Theme.useOpaqueSurfaces {
             self
                 .background(Theme.playerChromeOpaque, in: shape)
                 .overlay(
-                    shape.strokeBorder(Color.white.opacity(0.24),
+                    shape.strokeBorder(Theme.playerChromeForeground.opacity(0.22),
                                         lineWidth: Theme.highContrastStrokeWidth)
                 )
-                .shadow(color: .black.opacity(0.24), radius: 8, y: 3)
+                .shadow(color: Theme.playerChromeShadow, radius: 8, y: 3)
         } else if #available(iOS 26.0, *) {
             self
                 .glassEffect(.regular.tint(Theme.playerChromeTint), in: shape)
@@ -488,12 +523,12 @@ extension View {
                         lineWidth: 0.8
                     )
                 )
-                .shadow(color: .black.opacity(0.30), radius: 10, y: 4)
+                .shadow(color: Theme.playerChromeShadow, radius: 10, y: 4)
         } else {
             self
                 .background(Theme.playerChromeOpaque.opacity(0.88), in: shape)
-                .overlay(shape.strokeBorder(Color.white.opacity(0.20), lineWidth: 0.8))
-                .shadow(color: .black.opacity(0.28), radius: 10, y: 4)
+                .overlay(shape.strokeBorder(Theme.playerChromeForeground.opacity(0.20), lineWidth: 0.8))
+                .shadow(color: Theme.playerChromeShadow, radius: 10, y: 4)
         }
     }
 
@@ -531,7 +566,7 @@ extension View {
                                       lineWidth: Theme.highContrastStrokeWidth)
                 )
         } else if #available(iOS 26.0, *) {
-            self.glassEffect(.regular, in: .rect(cornerRadius: radius))
+            self.glassEffect(.regular.tint(Theme.controlGlassTint), in: .rect(cornerRadius: radius))
         } else {
             self
                 .background(.ultraThinMaterial,

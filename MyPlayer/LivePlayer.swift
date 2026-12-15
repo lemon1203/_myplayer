@@ -440,7 +440,8 @@ final class LivePlayer: NSObject {
     private func handle(_ e: RTMPClient.Event) {
         switch e {
         case .connected:
-            setState(.connecting, "已连接，协商中")
+            // 连接 / 协商阶段只保留界面转圈，不再向用户显示「已连接，协商中」这类技术文案。
+            setState(.connecting, nil)
 
         case .status(let s):
             let low = s.lowercased()
@@ -475,9 +476,9 @@ final class LivePlayer: NSObject {
 
         case .closed:
             guard running else { return }
-            // 主播下播 / 链接失效：先把录像落盘，再报断开
+            // 服务端关闭连接 / 链接失效：先把录像落盘，再报断开
             stopRecordingAndSave("连接已断开")
-            setState(.closed, "连接已断开：主播可能已下播，请检查地址后点“重连”重试")
+            setState(.closed, "连接已断开，请检查地址后点重连重试")
         }
 
         flushPending()
@@ -888,7 +889,10 @@ final class LivePlayer: NSObject {
             coverPending = false
             if let img = snapshotImage() {
                 if CoverStore.save(img, for: urlStr) {
-                    NotificationCenter.default.post(name: .coverUpdated, object: urlStr)
+                    // 解码回调在 videoQueue：封面通知统一切回主线程，只触发对应卡片原位换图。
+                    DispatchQueue.main.async {
+                        NotificationCenter.default.post(name: .coverUpdated, object: urlStr)
+                    }
                     AppLog.shared.log("已抓取封面（首帧）")
                 }
             }
@@ -1151,10 +1155,11 @@ final class LivePlayer: NSObject {
             DispatchQueue.main.async {
                 HUD.shared.hideLoading()
                 if let u = url, failure == nil {
-                    let visible = String(format: "录制完成：%.0f 秒，已保存 %@", seconds, u.lastPathComponent)
-                    AppLog.shared.log(visible)
+                    // 日志留完整文件名；界面反馈用短文案，直播页本地 toast 与返回后的全局 HUD 共用。
+                    let visible = "录制已保存：\(Int(seconds)) 秒"
+                    AppLog.shared.log(String(format: "录制完成：%.1f 秒，已保存 %@", seconds, u.lastPathComponent))
                     StreamStore.shared.presentFeedback(visible)
-                    HUD.shared.show("录制已保存：\(Int(seconds)) 秒", seconds: 3)
+                    HUD.shared.show(visible, seconds: 3)
                     if UIApplication.shared.applicationState != .active {
                         Notifier.requestIfNeeded()
                         Notifier.post(title: "录像已保存",
