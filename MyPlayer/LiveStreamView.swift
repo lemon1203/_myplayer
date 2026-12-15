@@ -149,8 +149,7 @@ struct LiveStreamView: View {
                             guard gesturesOn else {
                                 if !gestureLockedHintShown {
                                     gestureLockedHintShown = true
-                                    hint = "控制手势已锁定，点锁按钮解锁"
-                                    flashHint()
+                                    showToast("控制手势已锁定，点锁按钮解锁", seconds: 1.6)
                                     revealLockOnlyTemporarily()
                                 }
                                 return
@@ -285,13 +284,13 @@ struct LiveStreamView: View {
                 .padding(.trailing, 14)
             }
 
-            if showDebug { debugPanel }
-
-            // 错误页必须是最后绘制的交互层（提示层除外，提示层 allowsHitTesting(false)），
-            // 这样重连 / 返回按钮不会被顶栏、底栏或整屏交互层的命中区域抢走。
+            // 错误页只让「重连 / 返回」按钮区域命中，不再整屏独占；
+            // 调试面板绘制在其上，面板里的复制 / 关闭按钮仍可点。
             if ctl.stateName == "failed" || ctl.stateName == "closed" {
                 errorOverlay
             }
+
+            if showDebug { debugPanel }
 
             if let h = hint { hintView(h) }
             if let t = toast { toastView(t) }
@@ -594,6 +593,35 @@ struct LiveStreamView: View {
 
     private var debugPanel: some View {
         VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Button {
+                    UIPasteboard.general.string = AppLog.shared.trace(120)
+                    showToast("日志已复制")
+                } label: {
+                    Text("复制日志")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .foregroundStyle(Theme.playerChromeForeground)
+                        .background(Theme.playerChromeForeground.opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                Button {
+                    withAnimation { showDebug = false }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.playerChromeForeground)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭调试面板")
+            }
+            .padding(.bottom, 2)
+
             Text("Viewport / Frames   \(Int(ctl.player.pictureSize.width))×\(Int(ctl.player.pictureSize.height)) / \(String(format: "%.1f", ctl.fps))")
             Text("Network Activity    \(ctl.bytes / 1024) KB")
             Text("Connection Speed    \(String(format: "%.0f", ctl.speed)) KB/s")
@@ -606,24 +634,13 @@ struct LiveStreamView: View {
             Text("Drop / DecErr / AudErr  \(m.droppedFrames) / \(m.decodeErrors) / \(m.audioDecodeFails)")
             Text("Retry / Direct      \(m.retries) / \(m.directDisplay ? "on" : "off")")
             if let d = ctl.detail { Text("说明：\(d)") }
-            Button {
-                UIPasteboard.general.string = AppLog.shared.trace(120)
-                showToast("日志已复制")
-            } label: {
-            Text("复制日志")
-                .font(.caption.weight(.semibold))
-                .padding(.horizontal, 10).padding(.vertical, 6)
-                .foregroundStyle(Theme.playerChromeForeground)
-                .background(Theme.playerChromeForeground.opacity(0.12), in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .padding(.top, 4)
         }
         .font(.caption2.monospaced())
         .foregroundStyle(Theme.playerChromeSecondary)
         .padding(12)
         .playerChromeRoundedRect(Theme.innerRadius)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: 380, alignment: .topLeading)
+        .fixedSize(horizontal: false, vertical: true)
         .padding(.top, 56)
         .padding(.leading, 14)
     }
@@ -776,8 +793,8 @@ struct LiveStreamView: View {
 
     private var errorOverlay: some View {
         ZStack {
-            // 失败 / 断开页是模态层：整屏压暗并独占点击，底下的亮度音量手势层与 dock 不再抢触摸。
-            Color.black.opacity(0.58).ignoresSafeArea()
+            // 只做视觉压暗，不拦截点击：空白处的手势 / 调试面板按钮仍可用。
+            Color.black.opacity(0.58).ignoresSafeArea().allowsHitTesting(false)
 
             VStack(spacing: 12) {
                 Image(systemName: "exclamationmark.triangle")
@@ -798,9 +815,9 @@ struct LiveStreamView: View {
                 }
             }
             .padding(28)
+            // 命中区只在提示卡片本身；卡片外的屏幕不被错误层占用。
+            .contentShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .contentShape(Rectangle())
     }
 
     @ViewBuilder

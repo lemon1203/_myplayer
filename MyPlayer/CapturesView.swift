@@ -2077,14 +2077,10 @@ struct RecordPlayerView: View {
                         }
                         .padding(.horizontal, 16)
 
-                        // 按钮行：截图 · 录屏 · 后退10 · 播放 · 前进10 · 画中画 · 全屏
+                        // 按钮行：截图 · 后退10 · 播放 · 前进10 · 画中画 · 全屏
                         HStack(spacing: 0) {
                             PlayerIconButton(symbol: "camera", label: "截图") {
                                 captureFrame()
-                            }
-                            PlayerIconButton(symbol: "record.circle", label: "录屏") {
-                                localToast = "回放页不支持录制，请在直播页录制"
-                                scheduleLocalToast("回放页不支持录制，请在直播页录制", seconds: 2)
                             }
                             PlayerIconButton(symbol: "gobackward.10", label: "后退 10 秒") {
                                 seek(by: -10)
@@ -2312,7 +2308,7 @@ struct RecordPlayerView: View {
         guard gesturesOn else {
             if !gestureLockedHintShown {
                 gestureLockedHintShown = true
-                showGestureHint("控制手势已锁定，点锁按钮解锁", duration: 1.6)
+                scheduleLocalToast("控制手势已锁定，点锁按钮解锁", seconds: 1.6)
                 revealLockOnlyTemporarily()
             }
             return
@@ -2527,7 +2523,7 @@ struct RecordPlayerView: View {
             controlsVisible = false
             lockOnlyVisible = true
         }
-        showGestureHint("控制手势已锁定", duration: 1.6)
+        scheduleLocalToast("控制手势已锁定", seconds: 1.6)
         scheduleLockOnlyHide()
     }
 
@@ -2539,7 +2535,7 @@ struct RecordPlayerView: View {
             lockOnlyVisible = false
             controlsVisible = true
         }
-        showGestureHint("控制手势已启用")
+        scheduleLocalToast("控制手势已启用")
         scheduleHide()
     }
 
