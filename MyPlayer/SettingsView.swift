@@ -162,6 +162,8 @@ struct SettingsView: View {
                     }
                 }
                 .listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
+                .background(Theme.bgGradient.ignoresSafeArea())
 
                 if let t = toast { toastView(t) }
             }

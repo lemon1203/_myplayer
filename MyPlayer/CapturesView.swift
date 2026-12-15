@@ -594,6 +594,7 @@ struct ShotsView: View {
         }
         .navigationTitle(selectedGroup == nil ? "截图册" : "详情")
         .navigationBarTitleDisplayMode(selectedGroup == nil ? .large : .inline)
+        .background(Theme.bgGradient.ignoresSafeArea())
         .tint(Theme.accentAccessible)
         .toolbar { shotsToolbar }
         }
@@ -1454,6 +1455,7 @@ struct RecordsView: View {
         }
         .navigationTitle(selectedGroup == nil ? "录像库" : "详情")
         .navigationBarTitleDisplayMode(selectedGroup == nil ? .large : .inline)
+        .background(Theme.bgGradient.ignoresSafeArea())
         .tint(Theme.accentAccessible)
         .toolbar { recordsToolbar }
         }

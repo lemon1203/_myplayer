@@ -185,11 +185,8 @@ struct OnlineStatusSettingsView: View {
     }
 
     private var capsuleBadge: some View {
-        Text("在线")
-            .font(.caption2.weight(.medium))
-            .foregroundStyle(Theme.liveText)
-            .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(Theme.live.opacity(0.15), in: Capsule())
+        // 标记样式预览直接复用真实徽标，强制胶囊样式：实色绿底 + 白色粗体字 + 高光描边。
+        OnlineStatusBadge(state: .online, compact: true, forcedStyle: 1)
             .accessibilityLabel("文字胶囊示例：在线")
     }
 
@@ -221,13 +218,16 @@ struct OnlineStatusSettingsView: View {
 
     private func legendRow(state: OnlineStatusState, title: String, detail: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
-            if state == .hidden {
-                Text("无标记").font(.caption2).foregroundStyle(Theme.textTertiary).frame(width: 46)
-            } else {
-                OnlineStatusBadge(state: state, compact: true)
-                    .frame(width: 46, alignment: .leading)
-                    .padding(.top, 6)
+            Group {
+                if state == .hidden {
+                    Text("无标记").font(.caption2).foregroundStyle(Theme.textTertiary)
+                } else {
+                    OnlineStatusBadge(state: state, compact: true)
+                }
             }
+            // 所有图例标记共用同一居中列；高度与正文标题首行一致，圆点 / 胶囊 / 无标记都在同一水平中心。
+            // 60pt 也足够容纳「检测中」胶囊，不再被旧 46pt 列宽挤成两行。
+            .frame(width: 60, height: 22, alignment: .center)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.body).foregroundStyle(Theme.textPrimary)
                 Text(detail).font(.caption2).foregroundStyle(Theme.textTertiary)

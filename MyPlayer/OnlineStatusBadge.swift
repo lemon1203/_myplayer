@@ -13,6 +13,8 @@ enum OnlineStatusState: Equatable {
 struct OnlineStatusBadge: View {
     let state: OnlineStatusState
     var compact: Bool = false
+    /// 仅用于设置页「标记样式」预览：强制展示某一种样式，不改全局 @AppStorage。
+    var forcedStyle: Int? = nil
 
     @AppStorage("onlineStatusBadgeStyle") private var style: Int = 0
 
@@ -20,7 +22,7 @@ struct OnlineStatusBadge: View {
     var body: some View {
         if state == .hidden {
             EmptyView()
-        } else if style == 0 {
+        } else if (forcedStyle ?? style) == 0 {
             Circle()
                 .fill(color)
                 .frame(width: 8, height: 8)

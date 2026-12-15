@@ -76,10 +76,10 @@ struct MediaView: View {
             GeometryReader { geo in
             ScrollView {
                 if visibleItems.isEmpty {
-                    // 空状态也放进同一个 ScrollView：下拉时原生大标题与其它两库一样跟随，仍保持区域正中。
-                    emptyState
+                    // 只保留透明可滚动视口：用于下拉回弹与原生大标题跟手，空状态本体固定在 overlay 不跟着移动。
+                    Color.clear
                         .frame(maxWidth: .infinity)
-                        .frame(minHeight: geo.size.height)
+                        .frame(height: geo.size.height)
                 } else {
                 VStack(alignment: .leading, spacing: 18) {
                     if groupByPlatform {
@@ -112,6 +112,12 @@ struct MediaView: View {
             }
             .scrollIndicators(.hidden)
             .scrollBounceBehavior(.always, axes: .vertical)
+            }
+
+            if visibleItems.isEmpty {
+                // 与录像库 / 截图册一致：提示本体固定居中，只有上方原生大标题响应下拉手势。
+                emptyState
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
             if let t = toast {
@@ -264,6 +270,7 @@ struct MediaView: View {
         }
         .navigationTitle("媒体库")
         .navigationBarTitleDisplayMode(.large)
+        .background(Theme.bgGradient.ignoresSafeArea())
         .tint(Theme.accentAccessible)
         .toolbar {
             if editMode {
@@ -731,8 +738,12 @@ struct MediaView: View {
             } actions: {
                 Button { showAdd = true } label: {
                     Label("添加数据", systemImage: "plus")
+                        .font(.headline)
                 }
-                .buttonStyle(.glass)
+                // 空状态里的主操作：系统 large 尺寸 + prominent 玻璃，不再用紧凑的小号独立玻璃胶囊。
+                .buttonStyle(.glassProminent)
+                .controlSize(.large)
+                .tint(Theme.accent)
             }
         }
     }
