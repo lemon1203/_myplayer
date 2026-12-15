@@ -291,8 +291,9 @@ final class PiPDelegate: NSObject,
                                      failedToStartPictureInPictureWithError error: Error) {
         let visible = "画中画启动失败：\(error.localizedDescription)。请确认系统画中画权限开启后重试"
         AppLog.shared.log(visible)
+        let p = player
         DispatchQueue.main.async {
-            player?.finishPictureInPictureIfNeeded()
+            p?.finishPictureInPictureIfNeeded()
             StreamStore.shared.presentFeedback(visible)
             HUD.shared.show(visible, seconds: 3)
         }
