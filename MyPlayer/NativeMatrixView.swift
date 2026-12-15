@@ -509,7 +509,9 @@ struct NativeMatrixView: View {
         else { withAnimation(.easeInOut(duration: 0.15)) { focusedCell = index } }
     }
 
-    /// 矩阵叠层比例：可见控件按卡片宽度缩放，命中区仍保持 44pt。
+    /// 矩阵叠层比例：可见控件按卡片宽度缩放；命中区高度 44pt，宽度见 dockWidth。
+    /// 2×2：关闭按钮与三个 dock 按钮均为 44×44pt，符合 HIG 最低触控目标。
+    /// 3×3：关闭按钮 44×44pt；dock 受卡片宽度限制，每键约 32×44pt，宽度低于 44pt。
     /// 2×2 卡片约 182–190pt 宽：关闭圆 / 通道标签约 30pt，dock 高 34pt、宽约 132–136pt；
     /// 3×3 卡片约 122pt 宽：关闭圆 / 通道标签 26pt，dock 高 30pt、宽约 98pt。
     private struct MatrixOverlayMetrics {
