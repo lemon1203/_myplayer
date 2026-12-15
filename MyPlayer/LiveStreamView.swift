@@ -308,12 +308,18 @@ struct LiveStreamView: View {
         }
 
         .onAppear {
-            // 「自动更新封面」开启、且这条流没有自定义封面时，才允许抓首帧
+            // 通过播放页抓首帧封面的规则：
+            // · 有自定义封面：永远不自动覆盖；
+            // · 显示封面开启、自动更新开启：保留播放时刷新封面的行为；
+            // · 自动更新关闭：只有在本地还没有任何封面时才补抓一次，已有首帧封面不再重复覆盖。
             let d = UserDefaults.standard
+            let showCover = d.object(forKey: "showCover") == nil
+                ? true : d.bool(forKey: "showCover")
             let auto = d.object(forKey: "autoUpdateCover") == nil
                 ? false : d.bool(forKey: "autoUpdateCover")
             let hasCustom = (current.coverImage?.isEmpty == false)
-            ctl.player.allowCoverCapture = auto && !hasCustom
+            let hasLocalCover = current.localCoverURL != nil
+            ctl.player.allowCoverCapture = showCover && !hasCustom && (auto || !hasLocalCover)
 
             if !adopted { ctl.start(current.url) }
             else {
@@ -768,7 +774,7 @@ struct LiveStreamView: View {
         Button(action: action) {
             Text(title)
                 .font(.footnote.weight(prominent ? .semibold : .regular))
-                .foregroundStyle(prominent ? Theme.accentAccessible : Theme.playerChromeForeground)
+                .foregroundStyle(prominent ? Theme.playerChromeAccent : Theme.playerChromeForeground)
                 .frame(minHeight: 44)
                 .padding(.horizontal, 18)
                 .contentShape(Capsule())

@@ -33,6 +33,12 @@ struct RootView: View {
     @State private var dockMinimized = false
     @State private var lastScrollOffset: CGFloat = 0
 
+    // dock 完整态与最小化图标共用同一套尺寸，保证两者垂直中心严格一致。
+    private let dockIconSize: CGFloat = 44
+    private let dockMinBottomInset: CGFloat = 24
+    private let dockItemHeight: CGFloat = 52
+    private let dockVerticalPadding: CGFloat = 5
+
 
     enum Tab: Int, CaseIterable {
         case media, record, shot, settings
@@ -131,7 +137,7 @@ struct RootView: View {
                 Image(systemName: tab.icon)
                     .font(.body.weight(.medium))
                     .foregroundStyle(Theme.accentAccessible)
-                    .frame(width: 44, height: 44)
+                    .frame(width: dockIconSize, height: dockIconSize)
                     .liquidCircle()
             }
             .buttonStyle(.plain)
@@ -140,7 +146,20 @@ struct RootView: View {
             Spacer()
         }
         .padding(.leading, 22)
-        .padding(.bottom, max(0, 24 - UIApplication.shared.bottomSafeInset))
+        .padding(.bottom, max(0, dockMinBottomInset - UIApplication.shared.bottomSafeInset))
+    }
+
+    /// 完整胶囊相对底部安全区默认位置需要下移 / 上移多少，才能让它的垂直中心
+    /// 与最小化圆形图标完全同高。
+    ///
+    /// 最小化图标中心（相对安全区底边）= 其底部 padding + 图标半高；
+    /// 完整胶囊中心（相对安全区底边）= 条目高一半 + 上下内边距。
+    /// 两者之差就是唯一需要补偿的垂直偏移，不再写死「距底 19pt」。
+    private var dockCenterAlignmentOffsetY: CGFloat {
+        let iconBottomPadding = max(0, dockMinBottomInset - UIApplication.shared.bottomSafeInset)
+        let minimizedCenter = iconBottomPadding + dockIconSize / 2
+        let expandedCenter = dockItemHeight / 2 + dockVerticalPadding
+        return expandedCenter - minimizedCenter
     }
 
     private var tabBar: some View {
@@ -150,13 +169,12 @@ struct RootView: View {
             }
         }
         .padding(.horizontal, 6)
-        .padding(.vertical, 5)
+        .padding(.vertical, dockVerticalPadding)
         .liquidCapsule()
         .padding(.horizontal, 28)
-        // 浮动胶囊压进底部安全区：实测参考 App 距屏幕底 ≈ 19.5pt，
-        // 若只在安全区内（34pt + 8pt = 42pt）会明显偏高。
-        .padding(.bottom, 19)
-        .ignoresSafeArea(.container, edges: .bottom)
+        // 以最小化图标所在位置为锚点：展开 / 收起时两者垂直中心保持同一条水平线。
+        // 胶囊比图标高，所以会从同一中心向上、向下各多延伸 9pt，而不是整体偏高。
+        .offset(y: dockCenterAlignmentOffsetY)
     }
 
     private func tabButton(_ t: Tab) -> some View {
@@ -177,7 +195,7 @@ struct RootView: View {
             }
             .foregroundStyle(tab == t ? Theme.accent : Theme.textSecondary)
             .frame(maxWidth: .infinity)
-            .frame(height: 52)
+            .frame(height: dockItemHeight)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

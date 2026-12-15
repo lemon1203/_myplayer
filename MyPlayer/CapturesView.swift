@@ -1828,6 +1828,14 @@ struct RecordPlayerView: View {
     @State private var rate: Float = 1.0
     @State private var pip: AVPictureInPictureController?
     @State private var seeking = false
+    /// 拖动进度条时的「最新目标优先」串行 seek 状态：
+    /// 同一时刻只允许一个 seek 在路上，拖动产生的新值覆盖 pending，不会被丢弃或堆积。
+    @State private var scrubInFlight = false
+    @State private var pendingScrubTime: Double?
+    @State private var pendingScrubIsFinal = false
+    @State private var scrubEndRequested = false
+    @State private var wasPlayingBeforeScrub = false
+    @State private var scrubSession = 0
     @State private var playerLayer: AVPlayerLayer?
     @State private var gravity: AVLayerVideoGravity = .resizeAspect
 
@@ -1922,13 +1930,20 @@ struct RecordPlayerView: View {
                             Text(timeText(current))
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(Theme.playerChromeSecondary)
-                            Slider(value: $current, in: 0...max(duration, 0.1)) { editing in
-                                seeking = editing
-                                if !editing {
-                                    player.seek(to: CMTime(seconds: current, preferredTimescale: 600),
-                                                toleranceBefore: .zero, toleranceAfter: .zero) { _ in
-                                        if isPlaying { player.rate = rate }
+                            Slider(value: Binding(
+                                get: { current },
+                                set: { value in
+                                    current = value
+                                    if seeking {
+                                        // 松手后若 SwiftUI 还补发一次最终值，也把它作为最终目标追上。
+                                        enqueueScrubSeek(to: value, isFinal: scrubEndRequested)
                                     }
+                                }
+                            ), in: 0...max(duration, 0.1)) { editing in
+                                if editing {
+                                    beginScrub()
+                                } else {
+                                    endScrub()
                                 }
                             }
                             .tint(Theme.playerChromeForeground)
@@ -1992,6 +2007,13 @@ struct RecordPlayerView: View {
             }
         }
         .onAppear {
+            scrubSession &+= 1
+            seeking = false
+            scrubInFlight = false
+            pendingScrubTime = nil
+            pendingScrubIsFinal = false
+            scrubEndRequested = false
+            wasPlayingBeforeScrub = false
             let item = AVPlayerItem(url: url)
             player.replaceCurrentItem(with: item)
             isPlaying = true
@@ -2013,6 +2035,12 @@ struct RecordPlayerView: View {
         .onDisappear {
             hideTask?.cancel()
             hideTask = nil
+            scrubSession &+= 1
+            scrubInFlight = false
+            pendingScrubTime = nil
+            pendingScrubIsFinal = false
+            scrubEndRequested = false
+            seeking = false
             PlayerChrome.restoreOrientationAfterFullscreen()
             if let o = timeObserver { player.removeTimeObserver(o); timeObserver = nil }
             player.pause()
@@ -2020,6 +2048,82 @@ struct RecordPlayerView: View {
     }
 
     // MARK: 回放页新增操作
+
+    // MARK: 拖动进度条：暂停 → 跟手预览帧 → 松手精确落点 → 恢复播放
+
+    /// 手指按下滑块：暂停实际播放（保留 isPlaying 作为「松手后是否恢复」的原始意图），
+    /// 并让周期时间观察器停止回写 current，避免和用户拖动的位置打架。
+    private func beginScrub() {
+        guard !seeking else { return }
+        scrubSession &+= 1
+        seeking = true
+        scrubEndRequested = false
+        pendingScrubTime = nil
+        pendingScrubIsFinal = false
+        wasPlayingBeforeScrub = isPlaying
+        if isPlaying { player.pause() }
+        hideTask?.cancel()
+        hideTask = nil
+    }
+
+    /// 拖动过程中每个新位置都只记成「最新目标」。若上一个 seek 还在执行，就等它回调后立刻追到最新值，
+    /// 不会像直接对每个滑动事件 seek 那样把解码器塞满、越拖越卡。
+    private func enqueueScrubSeek(to seconds: Double, isFinal: Bool) {
+        let upper = max(0, duration)
+        let safe = seconds.isFinite ? seconds : 0
+        pendingScrubTime = min(max(0, safe), upper)
+        pendingScrubIsFinal = isFinal
+        pumpScrubSeeks()
+    }
+
+    private func pumpScrubSeeks() {
+        guard seeking, !scrubInFlight, let target = pendingScrubTime else { return }
+        pendingScrubTime = nil
+        let isFinal = pendingScrubIsFinal
+        pendingScrubIsFinal = false
+        scrubInFlight = true
+        let session = scrubSession
+        let time = CMTime(seconds: target, preferredTimescale: 600)
+        // 拖动中允许 ±50ms 容差，优先尽快解出最近帧保持跟手；松手那一帧用零容差精确落点。
+        let tolerance: CMTime = isFinal
+            ? .zero
+            : CMTime(seconds: 0.05, preferredTimescale: 600)
+        player.seek(to: time, toleranceBefore: tolerance, toleranceAfter: tolerance) { _ in
+            DispatchQueue.main.async {
+                guard session == scrubSession else { return }
+                scrubInFlight = false
+                if pendingScrubTime != nil {
+                    // 拖动期间又来了更新的目标：立刻追最新位置，不在过时帧上停。
+                    pumpScrubSeeks()
+                } else if isFinal {
+                    finishScrub()
+                }
+            }
+        }
+    }
+
+    /// 手指松开：把当前最终位置作为最后一次零容差 seek 排入；
+    /// 等它真正完成后才恢复播放，保证看到的是松手位置的帧。
+    private func endScrub() {
+        guard seeking else { return }
+        scrubEndRequested = true
+        enqueueScrubSeek(to: current, isFinal: true)
+    }
+
+    private func finishScrub() {
+        guard seeking else { return }
+        seeking = false
+        scrubInFlight = false
+        scrubEndRequested = false
+        pendingScrubTime = nil
+        pendingScrubIsFinal = false
+        let shouldResume = wasPlayingBeforeScrub && isPlaying
+        wasPlayingBeforeScrub = false
+        if shouldResume {
+            player.rate = rate
+            scheduleHide()
+        }
+    }
 
     /// 截取当前帧存进截图册（按原录像的 tag/room 归档）
     private func captureFrame() {

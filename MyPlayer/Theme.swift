@@ -151,42 +151,46 @@ enum Theme {
     }
     static var inverseText: Color { .white }
 
-    /// 播放器叠层专用中性提亮：跟随系统浅色 / 深色外观，只用很轻的白色抬亮磨砂层。
-    /// 浅色是乳白磨砂（配深色图标），深色是烟灰玻璃（配白色图标）；不再叠黑 tint 压暗。
+    /// 播放器叠层专用中性提亮：媒体 chrome 固定采用系统深色玻璃外观，不再随 App 浅 / 深色切换。
+    /// 只用极轻的白色抬亮烟灰玻璃，不叠重黑 tint，因此不会变成近纯黑。
     static var playerChromeTint: Color {
-        let tm = ThemeManager.shared
-        return tm.isDark ? Color.white.opacity(0.08) : Color.white.opacity(0.30)
+        Color.white.opacity(0.08)
     }
 
-    /// 播放器叠层上的图标 / 文字前景：随深浅色外观切换，不再固定白色。
+    /// 播放器叠层上的图标 / 文字前景：固定白色，盖在任意亮暗视频帧与烟灰玻璃上保持一致。
     static var playerChromeForeground: Color {
-        ThemeManager.shared.isDark ? .white : Color(hex: 0x1C1C1E)
+        .white
     }
 
     /// 播放器叠层上的次级前景（时间 / 网速 / 调试面板等）。
     static var playerChromeSecondary: Color {
-        let tm = ThemeManager.shared
-        return tm.isDark ? Color.white.opacity(0.84) : Color(hex: 0x1C1C1E).opacity(0.74)
+        Color.white.opacity(0.84)
     }
 
-    /// 增强对比 / 减少透明时播放器控件的实心替身：浅色乳白、深色石墨灰，均不是近纯黑。
+    /// 增强对比 / 减少透明时播放器控件的实心替身：固定石墨灰，不是近纯黑。
     static var playerChromeOpaque: Color {
-        ThemeManager.shared.isDark ? Color(hex: 0x242426) : Color(hex: 0xF5F5F7)
+        Color(hex: 0x242426)
     }
 
-    /// 播放器玻璃悬浮阴影：浅色轻、深色略强。
+    /// 播放器玻璃悬浮阴影：固定深色 chrome 的观感。
     static var playerChromeShadow: Color {
-        ThemeManager.shared.isDark ? Color.black.opacity(0.30) : Color.black.opacity(0.14)
+        Color.black.opacity(0.30)
     }
 
-    /// 录制状态红点：浅色玻璃上用深红，深色玻璃上用系统亮红。
+    /// 固定深色播放器玻璃上的录制红点：系统亮红。
     static var recordingIndicator: Color {
-        ThemeManager.shared.isDark ? Color(hex: 0xFF453A) : Color(hex: 0xD70015)
+        Color(hex: 0xFF453A)
     }
 
-    /// 录制状态绿点：浅色玻璃上用深绿，深色玻璃上用系统亮绿。
+    /// 固定深色播放器玻璃上的录制绿点：系统亮绿。
     static var recordingIndicatorGreen: Color {
-        ThemeManager.shared.isDark ? Color(hex: 0x30D158) : Color(hex: 0x248A3D)
+        Color(hex: 0x30D158)
+    }
+
+    /// 播放器深色 chrome 上的强调文字：始终按固定石墨灰底计算对比度，
+    /// 不受 App 当前浅色 / 深色影响（浅色 App 里也不会被压成深色看不清）。
+    static var playerChromeAccent: Color {
+        accessibleForeground(accent, against: playerChromeOpaque, minRatio: 4.5)
     }
 
     /// 普通页面功能层玻璃（dock / 工具条圆按钮等）的中性提亮：
@@ -497,9 +501,9 @@ extension View {
         }
     }
 
-    /// 播放器叠层统一材质：系统原生自适应 Liquid Glass。
-    /// 浅色外观 = 乳白磨砂 + 深色图标；深色外观 = 烟灰半透明玻璃 + 白色图标。
-    /// 只用中性白提亮，不叠黑 tint，所以浅色不再深黑、深色不再近纯黑。
+    /// 播放器叠层统一材质：系统原生 Liquid Glass 固定深色外观 + 白图标。
+    /// HIG 允许沉浸媒体固定使用深色界面；无论 App 浅色还是深色，播放控件都是同一种烟灰玻璃。
+    /// 只用中性白提亮，不叠黑 tint，所以不是近纯黑。
     @ViewBuilder
     private func playerChromeBackground<S: InsettableShape>(_ shape: S) -> some View {
         if Theme.useOpaqueSurfaces {
@@ -513,6 +517,8 @@ extension View {
         } else if #available(iOS 26.0, *) {
             self
                 .glassEffect(.regular.tint(Theme.playerChromeTint), in: shape)
+                // 只对 chrome 自身固定深色环境：底层视频、App 页面、系统菜单不受影响。
+                .environment(\.colorScheme, .dark)
                 .overlay(
                     shape.strokeBorder(
                         LinearGradient(

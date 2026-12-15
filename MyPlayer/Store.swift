@@ -151,7 +151,7 @@ final class StreamStore: ObservableObject {
         return true         // 新增
     }
 
-    /// 单条即时探测：标记检测中 → 探测在线 → 在线则抓封面，完成后清标记。
+    /// 单条即时探测：标记检测中 → 探测在线 → 在线则抓一次首帧封面，完成后清标记。
     /// 卡片据此显示 shimmer 光条与"检测中"角标。
     private func probeItemImmediately(_ item: StreamItem) {
         let low = item.url.lowercased()
@@ -163,7 +163,7 @@ final class StreamStore: ObservableObject {
             guard let self = self else { return }
             if case .online = result {
                 self.setOnline(item.url, true)
-                self.requestCoverIfNeeded(item)
+                self.requestFirstAddCoverIfNeeded(item)
             } else if case .offline = result {
                 self.setOnline(item.url, false)
             }
@@ -230,6 +230,18 @@ final class StreamStore: ObservableObject {
     /// 在线且未自定义封面时，抓一次首帧（对应封面设置里的"自动更新封面"）
     private func requestCoverIfNeeded(_ item: StreamItem) {
         requestCoverIfNeeded(item, force: false)
+    }
+
+    /// 首次添加链接的封面首帧：只受「显示封面」与是否已有自定义 / 本地封面约束，
+    /// 不受「自动更新封面」开关影响。「自动更新封面」只控制之后定时间隔的再次刷新。
+    private func requestFirstAddCoverIfNeeded(_ item: StreamItem) {
+        let d = UserDefaults.standard
+        let showCover = d.object(forKey: "showCover") == nil ? true : d.bool(forKey: "showCover")
+        guard showCover else { return }
+        guard item.coverImage?.isEmpty ?? true else { return }     // 有自定义封面就跳过
+        guard !FileManager.default.fileExists(atPath: CoverStore.fileURL(for: item.url).path) else { return }
+        // force：新链接首次进入就抓，不受普通请求 60 秒去重记录影响。
+        CoverFetcher.shared.request(item.url, force: true)
     }
 
     private func requestCoverIfNeeded(_ item: StreamItem, force: Bool) {

@@ -58,7 +58,7 @@ struct CoverSettingsView: View {
             .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius)
                         .strokeBorder(Theme.cardStroke, lineWidth: 0.5))
 
-            Text("开启「显示封面」后将在首页卡片展示房间封面。开启「自动更新封面」后，未自定义封面的网络流媒体房间在列表可见且流媒体在线时将自动刷新封面首帧。")
+            Text("开启「显示封面」后将在首页卡片展示房间封面；首次添加在线链接时会自动抓取一次封面首帧，无需开启自动更新。开启「自动更新封面」后，未自定义封面的网络流媒体房间在列表可见且流媒体在线时还会按下方间隔持续刷新封面首帧。")
                 .font(.caption2)
                 .foregroundStyle(Theme.textTertiary)
         }

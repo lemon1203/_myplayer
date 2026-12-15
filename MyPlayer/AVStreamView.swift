@@ -488,7 +488,7 @@ struct AVStreamView: View {
         Button(action: action) {
             Text(title)
                 .font(.footnote.weight(prominent ? .semibold : .regular))
-                .foregroundStyle(prominent ? Theme.accentAccessible : Theme.playerChromeForeground)
+                .foregroundStyle(prominent ? Theme.playerChromeAccent : Theme.playerChromeForeground)
                 .frame(minHeight: 44)
                 .padding(.horizontal, 18)
                 .contentShape(Capsule())
