@@ -158,7 +158,8 @@ extension View {
 }
 
 /// 系统通知（对应 PXNotificationDaemon）。
-/// 只在需要时请求权限；被拒绝时静默跳过，不影响功能。
+/// 首次启动由 AppDelegate 请求一次授权（系统只在 .notDetermined 时弹窗）；
+/// 被拒绝时静默跳过，不影响功能，后续真正发通知前仍会兜底调用。
 enum Notifier {
     private static var asked = false
 

@@ -34,10 +34,10 @@ struct RootView: View {
     @State private var lastScrollOffset: CGFloat = 0
 
     // dock 完整态与最小化图标共用同一套尺寸，保证两者垂直中心严格一致。
-    private let dockIconSize: CGFloat = 44
-    private let dockMinBottomInset: CGFloat = 24
-    private let dockItemHeight: CGFloat = 52
-    private let dockVerticalPadding: CGFloat = 5
+    private let dockIconSize: CGFloat = DockLayout.controlHeight
+    private let dockMinBottomInset: CGFloat = DockLayout.minBottomInset
+    private let dockItemHeight: CGFloat = DockLayout.itemHeight
+    private let dockVerticalPadding: CGFloat = DockLayout.verticalPadding
 
 
     enum Tab: Int, CaseIterable {
@@ -156,10 +156,7 @@ struct RootView: View {
     /// 完整胶囊中心（相对安全区底边）= 条目高一半 + 上下内边距。
     /// 两者之差就是唯一需要补偿的垂直偏移，不再写死「距底 19pt」。
     private var dockCenterAlignmentOffsetY: CGFloat {
-        let iconBottomPadding = max(0, dockMinBottomInset - UIApplication.shared.bottomSafeInset)
-        let minimizedCenter = iconBottomPadding + dockIconSize / 2
-        let expandedCenter = dockItemHeight / 2 + dockVerticalPadding
-        return expandedCenter - minimizedCenter
+        DockLayout.homeExpandedAlignmentOffset()
     }
 
     private var tabBar: some View {
@@ -174,7 +171,9 @@ struct RootView: View {
         .padding(.horizontal, 28)
         // 以最小化图标所在位置为锚点：展开 / 收起时两者垂直中心保持同一条水平线。
         // 胶囊比图标高，所以会从同一中心向上、向下各多延伸 9pt，而不是整体偏高。
-        .offset(y: dockCenterAlignmentOffsetY)
+        // 用布局 padding 定位而不是视觉 offset：offset 只移动绘制层时，命中区域仍留在旧位置，
+        // 会出现「看得到 dock 但点设置等 tab 没反应」。负 padding 会真实改变布局位置，命中区同步移动。
+        .padding(.bottom, -dockCenterAlignmentOffsetY)
     }
 
     private func tabButton(_ t: Tab) -> some View {

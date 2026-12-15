@@ -68,6 +68,10 @@
 	<string>保存截图和录像到相册需要访问照片库</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>用于播放局域网内的直播流。</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_myplayer._tcp</string>
+	</array>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

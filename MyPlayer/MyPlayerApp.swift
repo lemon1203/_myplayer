@@ -1,6 +1,7 @@
 import SwiftUI
 import UserNotifications
 import UIKit
+import Network
 
 /// 接管屏幕旋转方向。
 /// 自动旋转与手动全屏解耦：
@@ -11,6 +12,84 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     static var allowRotation = true
     /// 手动全屏按钮设定的方向；关闭自动旋转时锁定到它
     static var manualOrientation: UIInterfaceOrientationMask = .portrait
+
+    /// 首次启动的网络权限预热器：保持引用直到系统权限弹窗完成。
+    private var networkPrimerSession: URLSession?
+    private var localNetworkPrimer: NWBrowser?
+
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        // 通知授权改为首次启动就请求；系统已决定过（允许 / 拒绝）时不会再弹。
+        Notifier.requestIfNeeded()
+        primeNetworkPermissionsIfNeeded()
+        return true
+    }
+
+    /// iOS 没有「请求联网权限」的公开 API，权限弹窗由首次真实网络活动触发。
+    /// 首次启动时做两件无业务副作用的事，让联网权限不再拖到添加第一个链接才出现：
+    /// 1) 一次极小的公网 HTTPS 请求 → 触发系统的无线数据 / 蜂窝网络许可；
+    /// 2) 一次应用自有 Bonjour 类型的本地网络浏览 → 触发本地网络许可（局域网播放会用到）。
+    private func primeNetworkPermissionsIfNeeded() {
+        let d = UserDefaults.standard
+        guard !d.bool(forKey: "launchNetworkPrimerDone") else { return }
+        d.set(true, forKey: "launchNetworkPrimerDone")
+        startInternetPrimer()
+        startLocalNetworkPrimer()
+    }
+
+    private func startInternetPrimer() {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 12
+        cfg.timeoutIntervalForResource = 15
+        cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        let session = URLSession(configuration: cfg)
+        networkPrimerSession = session
+        guard let url = URL(string: "https://captive.apple.com/hotspot-detect.html") else {
+            session.invalidateAndCancel()
+            networkPrimerSession = nil
+            return
+        }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 12)
+        req.httpMethod = "GET"
+        req.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+        req.setValue("MyPlayer-Permission-Primer/1.0", forHTTPHeaderField: "User-Agent")
+        let task = session.dataTask(with: req) { [weak self] _, _, _ in
+            DispatchQueue.main.async {
+                self?.networkPrimerSession?.finishTasksAndInvalidate()
+                self?.networkPrimerSession = nil
+            }
+        }
+        task.resume()
+    }
+
+    private func startLocalNetworkPrimer() {
+        let browser = NWBrowser(for: .bonjour(type: "_myplayer._tcp", domain: nil),
+                                using: NWParameters.tcp)
+        localNetworkPrimer = browser
+        browser.stateUpdateHandler = { [weak self, weak browser] state in
+            switch state {
+            case .ready:
+                // 不立刻 cancel：给系统权限弹窗留足展示时间，之后释放浏览器引用。
+                DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
+                    browser?.cancel()
+                    if self?.localNetworkPrimer === browser {
+                        self?.localNetworkPrimer = nil
+                    }
+                }
+            case .failed, .cancelled:
+                DispatchQueue.main.async {
+                    browser?.cancel()
+                    if self?.localNetworkPrimer === browser {
+                        self?.localNetworkPrimer = nil
+                    }
+                }
+            default:
+                break
+            }
+        }
+        browser.browseResultsChangedHandler = { _, _ in }
+        browser.start(queue: .main)
+    }
 
     func application(_ application: UIApplication,
                      supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
