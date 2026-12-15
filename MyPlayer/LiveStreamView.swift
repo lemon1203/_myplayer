@@ -641,6 +641,10 @@ struct LiveStreamView: View {
         .playerChromeRoundedRect(Theme.innerRadius)
         .frame(maxWidth: 380, alignment: .topLeading)
         .fixedSize(horizontal: false, vertical: true)
+        // 面板自身可点；外层撑满并左上对齐，透明区不拦截点击。
+        .allowsHitTesting(true)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .allowsHitTesting(false)
         .padding(.top, 56)
         .padding(.leading, 14)
     }

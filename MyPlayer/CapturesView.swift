@@ -2018,19 +2018,6 @@ struct RecordPlayerView: View {
                                       systemImage: "rectangle.arrowtriangle.2.inward")
                             }
 
-                            Button {
-                                localToast = "录制设置请在直播页的 ⋯ 菜单里调整"
-                                scheduleLocalToast("录制设置请在直播页的 ⋯ 菜单里调整", seconds: 2)
-                            } label: {
-                                Label("最大录像时间", systemImage: "clock.arrow.circlepath")
-                            }
-
-                            Button {
-                                localToast = "\(Int(duration)) 秒 · \(rateText)"
-                                scheduleLocalToast("\(Int(duration)) 秒 · \(rateText)", seconds: 2)
-                            } label: {
-                                Label("调试信息", systemImage: "waveform.path.ecg")
-                            }
                         } label: {
                             Image(systemName: "ellipsis")
                                 .font(.body.weight(.semibold))
