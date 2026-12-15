@@ -18,6 +18,7 @@ struct MediaView: View {
     @State private var showAdd = false
     @State private var editingItem: StreamItem?
     @State private var showFilePicker = false
+    @State private var showJSONImporter = false
     @StateObject private var toastCtl = UndoToastController()
     @State private var gridColumns = 3
     @State private var showNativeMatrix = false
@@ -178,6 +179,32 @@ struct MediaView: View {
             if added > 0 { flash("已导入 \(added) 个本地文件") }
             else { flash("所选文件已在媒体库中，未重复添加") }
         }
+        .fileImporter(isPresented: $showJSONImporter,
+                      allowedContentTypes: [.json],
+                      allowsMultipleSelection: false) { result in
+            if case let .failure(err) = result {
+                flash("JSON 导入失败：\(err.localizedDescription)")
+                return
+            }
+            guard case let .success(urls) = result, let u = urls.first else { return }
+            let ok = u.startAccessingSecurityScopedResource()
+            defer { if ok { u.stopAccessingSecurityScopedResource() } }
+            guard let data = try? Data(contentsOf: u) else {
+                flash("JSON 导入失败：无法读取文件")
+                return
+            }
+            do {
+                let items = try StreamJSON.decode(data)
+                guard !items.isEmpty else {
+                    flash("JSON 导入失败：文件里没有地址")
+                    return
+                }
+                let r = store.addBatch(items)
+                flash("已导入 \(r.added) 条，更新 \(r.updated) 条")
+            } catch {
+                flash("JSON 导入失败：\(error.localizedDescription)")
+            }
+        }
         .fullScreenCover(isPresented: $showNativeMatrix) {
             NativeMatrixView(columns: {
                 let n = UserDefaults.standard.object(forKey: "matrixColumns") == nil
@@ -310,6 +337,10 @@ struct MediaView: View {
                         } label: {
                             Label(showHiddenMode ? "退出隐藏模式" : "查看隐藏项",
                                   systemImage: showHiddenMode ? "eye.slash" : "eye")
+                        }
+
+                        Button { showJSONImporter = true } label: {
+                            Label("导入 JSON", systemImage: "doc.badge.plus")
                         }
 
                         Button { enterEditMode() } label: {
@@ -493,8 +524,18 @@ struct MediaView: View {
     private func shareSelected() {
         let items = store.items.filter { selected.contains($0.id) }
         guard !items.isEmpty else { return }
-        // 一次状态更新同时带上内容与展示请求，首次点击就交给系统完整的 activityItems。
-        sharePayload = SharePayload(items: items.map { URLImport.makeLink(for: $0) ?? $0.url })
+        if items.count == 1 {
+            // 单选：仍走原来的 iplayer2:// 链接分享。
+            let link = URLImport.makeLink(for: items[0]) ?? items[0].url
+            sharePayload = SharePayload(items: [link])
+        } else {
+            // 多选：导出一个完整字段的 JSON 文件，一次分享搞定。
+            guard let file = StreamJSON.exportFile(items) else {
+                flash("导出失败：无法生成 JSON 文件")
+                return
+            }
+            sharePayload = SharePayload(items: [file])
+        }
     }
 
     /// 点删除：先弹确认，不直接删
