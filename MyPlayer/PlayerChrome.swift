@@ -127,11 +127,14 @@ struct PlayerCircleButton: View {
         }
     }
 
-    private func icon(media: Bool) -> some View {
+    private func icon(media _: Bool) -> some View {
         Image(systemName: symbol)
-            .font(media ? Font.body.weight(.semibold) : Font.headline.weight(.semibold))
+            // 普通页面按钮虽然改用系统 GlassButtonStyle 负责外壳与命中，符号本身仍用标准 body 档；
+            // 之前写成 headline 会让文件夹返回箭头明显变大。媒体叠层同样保持 body。
+            .font(.body.weight(.semibold))
             .foregroundStyle(tint)
             .frame(width: 44, height: 44)
+            .contentShape(Circle())
     }
 }
 

@@ -1178,6 +1178,11 @@ struct ShotPreview: View {
             .tabViewStyle(.page(indexDisplayMode: .never))
             .ignoresSafeArea()
             .allowsHitTesting(scale <= 1)
+            // 单击显隐只挂在图片分页层上（与下方返回圆钮是兄弟，不是祖先）；
+            // 点按钮时由上层控件消费，不会顺带触发隐藏。双击缩放仍由图片 / 放大层处理并取消延迟显隐。
+            .simultaneousGesture(
+                TapGesture(count: 1).onEnded { scheduleChromeToggle() }
+            )
             .onChange(of: index) { _ in
                 scale = 1
                 offset = .zero
@@ -1216,12 +1221,9 @@ struct ShotPreview: View {
             }
             .opacity(controlsVisible ? 1 : 0)
             .allowsHitTesting(controlsVisible)
+            .zIndex(10)
         }
         .statusBarHidden(true)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            scheduleChromeToggle()
-        }
         .onAppear {
             index = all.firstIndex(of: url) ?? 0
         }
@@ -1994,6 +1996,8 @@ struct RecordPlayerView: View {
                         centerOffsetFromBottom: 12 + DockLayout.controlHeight / 2))
                 }
                 .transition(.opacity)
+                // 控件层必须压在整屏单击显隐层之上，返回 / 菜单 / 底部控制优先吃到触摸。
+                .zIndex(1)
             }
 
             if let t = localToast {
