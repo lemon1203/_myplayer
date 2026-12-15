@@ -47,7 +47,9 @@ struct SettingsView: View {
                         }
                         .buttonStyle(.plain)
 
-                        Toggle("读取剪贴板", isOn: $readClipboard)
+                        Toggle(isOn: $readClipboard) {
+                            settingsToggleLabel("读取剪贴板", symbol: "doc.on.clipboard")
+                        }
                             .tint(Theme.accentAccessible)
 
                         Button { showCoverSettings = true } label: {
@@ -73,30 +75,30 @@ struct SettingsView: View {
 
                     Section {
                         Toggle(isOn: $forceHWDecode) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("强制硬件解码")
-                                Text(forceHWDecode ? "固定使用硬件解码" : "由系统自动选择")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
+                            settingsToggleLabel("强制硬件解码", symbol: "cpu",
+                                                subtitle: forceHWDecode ? "固定使用硬件解码" : "由系统自动选择")
                         }
                         .tint(Theme.accentAccessible)
                         .accessibilityLabel("强制硬件解码")
 
                         Toggle(isOn: $autoRotate) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("自动旋转")
-                                Text(autoRotate ? "随设备旋转" : "已锁定竖屏")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
+                            settingsToggleLabel("自动旋转", symbol: "rotate.right",
+                                                subtitle: autoRotate ? "随设备旋转" : "已锁定竖屏")
                         }
                         .tint(Theme.accentAccessible)
                         .accessibilityLabel("自动旋转")
 
-                        Toggle("后台录播", isOn: $bgRecord)
+                        Toggle(isOn: $bgRecord) {
+                            settingsToggleLabel("后台录播", symbol: "record.circle")
+                        }
                             .tint(Theme.accentAccessible)
-                        Toggle("退出自动画中画", isOn: $exitAutoPiP)
+                        Toggle(isOn: $exitAutoPiP) {
+                            settingsToggleLabel("退出自动画中画", symbol: "pip.exit")
+                        }
                             .tint(Theme.accentAccessible)
-                        Toggle("后台自动画中画", isOn: $backgroundAutoPiP)
+                        Toggle(isOn: $backgroundAutoPiP) {
+                            settingsToggleLabel("后台自动画中画", symbol: "pip.enter")
+                        }
                             .tint(Theme.accentAccessible)
 
                         Button { showMatrix = true } label: {
@@ -188,6 +190,21 @@ struct SettingsView: View {
             Image(systemName: symbol).foregroundStyle(Theme.accentAccessible)
         }
         .labelStyle(.titleAndIcon)
+    }
+
+    /// Toggle 的原生 label：图标 + 标题（+ 可选副标题）。Toggles 不能只传字符串，否则会只剩开关和文字、没有图标。
+    private func settingsToggleLabel(_ title: String, symbol: String, subtitle: String? = nil) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol)
+                .foregroundStyle(Theme.accentAccessible)
+                .frame(width: 24, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).foregroundStyle(Theme.textPrimary)
+                if let subtitle {
+                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
     }
 
     // MARK: - 外观

@@ -716,8 +716,12 @@ struct NativeMatrixView: View {
                     .padding(10)
                 }
             }
+            // 与单播播放列表一致：封面卡片整块圆角区域可点，改善矩阵选源时需要点几次的问题。
+            .frame(maxWidth: .infinity)
+            .contentShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("选择 \(item.displayName)")
     }
 
     private func toastView(_ t: String) -> some View {

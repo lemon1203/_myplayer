@@ -686,8 +686,12 @@ struct LiveStreamView: View {
                     .padding(10)
                 }
             }
+            // 整张封面卡片（含图片、渐变与空白区域）都是同一个命中面，不再只有文字 / 图标附近能点。
+            .frame(maxWidth: .infinity)
+            .contentShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("切换到 \(it.displayName)")
     }
 
     private var audioPlaceholder: some View {

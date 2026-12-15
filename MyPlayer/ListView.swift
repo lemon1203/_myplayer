@@ -73,12 +73,14 @@ struct MediaView: View {
     var body: some View {
         NavigationStack {
         ZStack(alignment: .top) {
-            if visibleItems.isEmpty {
-                // 系统原生空状态组件：自动在当前导航栏与 tab bar 之间的可用区域水平 + 垂直居中。
-                emptyState
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
+            GeometryReader { geo in
             ScrollView {
+                if visibleItems.isEmpty {
+                    // 空状态也放进同一个 ScrollView：下拉时原生大标题与其它两库一样跟随，仍保持区域正中。
+                    emptyState
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: geo.size.height)
+                } else {
                 VStack(alignment: .leading, spacing: 18) {
                     if groupByPlatform {
                         ForEach(groupedItems) { g in
@@ -106,8 +108,10 @@ struct MediaView: View {
                 }
                 .padding(.top, 4)
                 .padding(.bottom, 110)
+                }
             }
             .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.always, axes: .vertical)
             }
 
             if let t = toast {
