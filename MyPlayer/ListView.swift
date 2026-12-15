@@ -159,12 +159,6 @@ struct MediaView: View {
                 store.refreshCoverDisplay()
             }
         }
-        .onReceive(store.$importMessage) { msg in
-            // 前台从 URL Scheme 导入时，用界面内提示反馈（后台才发系统通知）
-            guard let msg, !msg.isEmpty else { return }
-            flash(msg)
-            store.importMessage = nil
-        }
         .fileImporter(isPresented: $showFilePicker,
                       allowedContentTypes: [.movie, .video, .audio, .mpeg4Movie, .quickTimeMovie],
                       allowsMultipleSelection: true) { result in

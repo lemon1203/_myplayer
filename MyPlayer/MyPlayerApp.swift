@@ -155,10 +155,11 @@ struct MyPlayerApp: App {
                 msg = "已在列表中：\(items.first?.displayName ?? "")"
             }
 
-            // 反馈放在界面里；只有 App 在后台时才发通知
-            if UIApplication.shared.applicationState == .active {
-                store.importMessage = msg
-            } else {
+            // 多彩跳转可能发生在冷启动 / inactive / 任意 tab / 全屏播放期间：
+            // 统一交给根视图的全局 HUD 显示，不再依赖媒体库页的本地 toast 是否在监听。
+            store.importMessage = msg
+            HUD.shared.show(msg, seconds: 3)
+            if UIApplication.shared.applicationState == .background {
                 notify(title: "MyPlayer", body: msg)
             }
         } catch {
@@ -167,9 +168,9 @@ struct MyPlayerApp: App {
             let message = "导入失败：\(error.localizedDescription)。\(guidance)"
             // 前台也要在界面内看到失败原因和下一步；后台仍发系统通知。
             store.importMessage = message
-            if UIApplication.shared.applicationState == .active {
-                AppLog.shared.log(message)
-            } else {
+            AppLog.shared.log(message)
+            HUD.shared.show(message, seconds: 4)
+            if UIApplication.shared.applicationState == .background {
                 notify(title: "导入失败", body: message)
             }
         }
