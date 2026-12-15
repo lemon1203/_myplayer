@@ -449,7 +449,7 @@ struct LiveStreamView: View {
                                               weight: .semibold).monospacedDigit())
                                 .foregroundStyle(Theme.playerChromeForeground)
                         }
-                        .frame(width: 64, height: 48)
+                        .frame(width: 64, height: DockLayout.controlHeight)
                         .background(
                             RoundedRectangle(cornerRadius: 18, style: .continuous)
                                 .fill(Theme.playerChromeForeground.opacity(0.09))
@@ -498,7 +498,9 @@ struct LiveStreamView: View {
         .padding(.horizontal, 4)
         .playerChromeCapsule()
         .padding(.horizontal, Theme.hPad)
-        .padding(.bottom, 6)
+        // 底栏按钮行（44pt）距胶囊底 8pt 内边距 + 半行高；用全 App 共享锚点定位，实际布局下移，不靠视觉 offset。
+        .padding(.bottom, DockLayout.bottomPaddingForControlCenter(
+            centerOffsetFromBottom: 8 + DockLayout.controlHeight / 2))
     }
 
     // MARK: 更多菜单

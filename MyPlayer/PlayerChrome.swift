@@ -2,6 +2,37 @@ import SwiftUI
 import UIKit
 import AVFoundation
 
+/// 全 App 底部 dock 的统一锚点。
+/// 主页完整胶囊、最小化图标，以及直播 / AV / 录像回放的底部控制按钮行，
+/// 都以 `anchorCenterFromBottom` 为同一条垂直中心线。
+enum DockLayout {
+    static let controlHeight: CGFloat = 44
+    static let minBottomInset: CGFloat = 24
+    static let itemHeight: CGFloat = 52
+    static let verticalPadding: CGFloat = 5
+
+    /// 主页展开 dock / 最小化图标共同的垂直中心，距物理屏幕底边的距离。
+    static func anchorCenterFromBottom(inset: CGFloat = UIApplication.shared.bottomSafeInset) -> CGFloat {
+        max(inset, minBottomInset) + controlHeight / 2
+    }
+
+    /// 主页完整胶囊相对底部安全区默认位置需要下移（正）/ 上移（负）多少，才能与收起图标同心。
+    static func homeExpandedAlignmentOffset(inset: CGFloat = UIApplication.shared.bottomSafeInset) -> CGFloat {
+        let iconBottomPadding = max(0, minBottomInset - inset)
+        let minimizedCenter = iconBottomPadding + controlHeight / 2
+        let expandedCenter = itemHeight / 2 + verticalPadding
+        return expandedCenter - minimizedCenter
+    }
+
+    /// 播放器底栏：已知底部控制行（44pt 高）中心距其胶囊 / 面板底边多少时，
+    /// 计算外层 `.padding(.bottom,)` 需要的值（安全区坐标系，可为负）。
+    /// 负数只让装饰性玻璃底板与内边距伸入底部安全区，按钮本身仍完整留在安全区内，命中区随真实布局移动。
+    static func bottomPaddingForControlCenter(centerOffsetFromBottom: CGFloat,
+                                              inset: CGFloat = UIApplication.shared.bottomSafeInset) -> CGFloat {
+        anchorCenterFromBottom(inset: inset) - centerOffsetFromBottom - inset
+    }
+}
+
 /// 播放页共用组件：直播页与录像回放页使用同一套底栏按钮和全屏逻辑，
 /// 避免两处各写一份导致视觉与行为不一致。
 enum PlayerChrome {
@@ -71,7 +102,7 @@ struct PlayerIconButton: View {
                 .font(.body.weight(.medium))
                 .foregroundStyle(tint)
                 .frame(maxWidth: .infinity)
-                .frame(height: 44)
+                .frame(height: DockLayout.controlHeight)
         }
         .accessibilityLabel(label)
     }

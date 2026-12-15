@@ -1992,7 +1992,10 @@ struct RecordPlayerView: View {
                     .padding(.vertical, 12)
                     .playerChromeRoundedRect(28)
                     .padding(.horizontal, 16)
-                    .padding(.bottom, 20)
+                    // 回放控制面板较高（进度条行在上面）：对齐的是最底部 44pt 按钮行的中心。
+                    // 按钮行距玻璃底 = 面板底内边距 12 + 半行高 22，与主页 dock 同一锚点。
+                    .padding(.bottom, DockLayout.bottomPaddingForControlCenter(
+                        centerOffsetFromBottom: 12 + DockLayout.controlHeight / 2))
                 }
                 .transition(.opacity)
             }

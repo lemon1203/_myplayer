@@ -349,7 +349,9 @@ struct AVStreamView: View {
                     .playerChromeCapsule()
                 }
                 .padding(.horizontal, 16)
-                .padding(.bottom, max(0, 38 - UIApplication.shared.bottomSafeInset))
+                // AV 底栏按钮行高 44pt，胶囊上下各 6pt；与主页 dock 共用垂直中心锚点。
+                .padding(.bottom, DockLayout.bottomPaddingForControlCenter(
+                    centerOffsetFromBottom: 6 + DockLayout.controlHeight / 2))
             }
 
             // 错误页放在全部控件之后，整屏独占点击，避免重试 / 返回被上层透明布局抢走。
