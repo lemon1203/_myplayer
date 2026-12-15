@@ -7,6 +7,24 @@ import AVKit
 import QuartzCore
 import AudioToolbox
 
+/// 播放质量快照：只用于 AppLog 与调试面板，不参与播放控制。
+struct PlaybackMetrics {
+    var route: String = "-"
+    var elapsed: Double = 0
+    var connectMs: Int = 0
+    var firstFrameMs: Int = 0
+    var framesReceived: Int = 0
+    var framesPresented: Int = 0
+    var fps: Double = 0
+    var kbps: Double = 0
+    var bytesKB: Int = 0
+    var droppedFrames: Int = 0
+    var decodeErrors: Int = 0
+    var audioDecodeFails: Int = 0
+    var retries: Int = 0
+    var directDisplay: Bool = false
+}
+
 /// 原生内核播放器（iPlayer 的 PXFPManager 那一路）：
 ///   RTMP 拉流 → H.264 解析 → VideoToolbox 解码 → AVSampleBufferDisplayLayer
 ///   每帧呈现时间戳取 CACurrentMediaTime（反编译 FUN_10000ac1c 的结论），
@@ -26,6 +44,7 @@ final class LivePlayer: NSObject {
     var totalBytesReceived: Int { bytesReceived }
     var onSpeed: ((Double) -> Void)?           // 实时网速 KB/s
     var onPlaying: ((Bool) -> Void)?
+    var onMetrics: ((PlaybackMetrics) -> Void)?
 
     /// 原生内核只做直播
     private(set) var isLive = true
@@ -50,6 +69,12 @@ final class LivePlayer: NSObject {
     private var bytesAtLastTick = 0
     private var framesDecoded = 0
     private var lastFpsAt = Date()
+    private var connectStartedAt: Date?
+    private var connectedAt: Date?
+    private var firstFrameAt: Date?
+    private var lastMetricsLogAt = Date()
+    private var videoFramesReceived = 0
+    private var currentRouteName = "-"
 
     // 视频
     private var formatDescription: CMVideoFormatDescription?
@@ -279,6 +304,7 @@ final class LivePlayer: NSObject {
         startedAt = Date()
         elapsed = 0
         currentURL = url.absoluteString
+        currentRouteName = StreamRouting.route(for: url.absoluteString).logName
         // 停止对该 URL 的后台抓封面，避免两条 RTMP 连接抢同一 token
         CoverFetcher.shared.cancel(url.absoluteString)
         coverPending = true
@@ -305,6 +331,11 @@ final class LivePlayer: NSObject {
     /// 同一播放器切源 / 重连启动前清掉上一路流的状态，避免旧画面、旧计时、旧音频格式串味。
     private func resetForNewStream() {
         paused = false
+        connectStartedAt = Date()
+        connectedAt = nil
+        firstFrameAt = nil
+        lastMetricsLogAt = Date()
+        videoFramesReceived = 0
         useDirectDisplay = false
         playStartedAt = nil
         presentedCount = 0
@@ -513,6 +544,11 @@ final class LivePlayer: NSObject {
         switch e {
         case .connected:
             // 连接 / 协商阶段只保留界面转圈，不再向用户显示「已连接，协商中」这类技术文案。
+            if connectedAt == nil {
+                connectedAt = Date()
+                let ms = connectStartedAt.map { Int(Date().timeIntervalSince($0) * 1000) } ?? 0
+                AppLog.shared.log("连接阶段耗时 \(ms) ms route=\(currentRouteName)")
+            }
             setState(.connecting, nil)
 
         case .status(let s):
@@ -527,8 +563,14 @@ final class LivePlayer: NSObject {
 
         case .video(let bytes, _):
             bytesReceived += bytes.count
+            videoFramesReceived += 1
             lastVideoAt = Date()
             resetRetry()
+            if firstFrameAt == nil {
+                firstFrameAt = Date()
+                let ms = connectStartedAt.map { Int(Date().timeIntervalSince($0) * 1000) } ?? 0
+                AppLog.shared.log("首帧耗时 \(ms) ms route=\(currentRouteName)")
+            }
             // onStatus 没来时靠第一帧推进到 playing，避免界面一直转圈
             if state != .playing {
                 if playStartedAt == nil { playStartedAt = Date() }
@@ -568,7 +610,48 @@ final class LivePlayer: NSObject {
             lastFpsAt = now
             onStats?(fps, bytesReceived)
             onSpeed?(kbps)
+
+            let metrics = metricsSnapshot(fps: fps, kbps: kbps)
+            DispatchQueue.main.async { [weak self] in
+                self?.onMetrics?(metrics)
+            }
+            if now.timeIntervalSince(lastMetricsLogAt) >= 5 {
+                lastMetricsLogAt = now
+                AppLog.shared.log("播放指标 " + Self.metricsLine(metrics))
+            }
         }
+    }
+
+    private func metricsSnapshot(fps: Double, kbps: Double) -> PlaybackMetrics {
+        PlaybackMetrics(
+            route: currentRouteName,
+            elapsed: startedAt.map { Date().timeIntervalSince($0) } ?? 0,
+            connectMs: {
+                guard let a = connectStartedAt, let b = connectedAt else { return 0 }
+                return Int(b.timeIntervalSince(a) * 1000)
+            }(),
+            firstFrameMs: {
+                guard let a = connectStartedAt, let b = firstFrameAt else { return 0 }
+                return Int(b.timeIntervalSince(a) * 1000)
+            }(),
+            framesReceived: videoFramesReceived,
+            framesPresented: presentedCount,
+            fps: fps,
+            kbps: kbps,
+            bytesKB: bytesReceived / 1024,
+            droppedFrames: droppedFrames,
+            decodeErrors: decodeErrors,
+            audioDecodeFails: audioDecodeFails,
+            retries: retryCount,
+            directDisplay: useDirectDisplay
+        )
+    }
+
+    private static func metricsLine(_ m: PlaybackMetrics) -> String {
+        String(format: "route=%@ connect=%dms first=%dms recv=%d present=%d fps=%.1f kbps=%.0f bytes=%dKB drop=%d decodeErr=%d audioErr=%d retry=%d direct=%d",
+               m.route, m.connectMs, m.firstFrameMs, m.framesReceived, m.framesPresented,
+               m.fps, m.kbps, m.bytesKB, m.droppedFrames, m.decodeErrors,
+               m.audioDecodeFails, m.retries, m.directDisplay ? 1 : 0)
     }
 
     private func setState(_ s: State, _ detail: String?) {

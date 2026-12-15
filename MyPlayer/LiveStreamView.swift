@@ -23,6 +23,7 @@ final class LivePlayerController: ObservableObject {
     @Published var bytes: Int = 0
     @Published var speed: Double = 0
     @Published var isPlaying: Bool = false
+    @Published var metrics = PlaybackMetrics()
 
     init(player: LivePlayer = LivePlayer()) {
         self.player = player
@@ -43,6 +44,9 @@ final class LivePlayerController: ObservableObject {
         }
         player.onPlaying = { [weak self] p in
             DispatchQueue.main.async { self?.isPlaying = p }
+        }
+        player.onMetrics = { [weak self] m in
+            DispatchQueue.main.async { self?.metrics = m }
         }
     }
 
@@ -594,6 +598,13 @@ struct LiveStreamView: View {
             Text("Network Activity    \(ctl.bytes / 1024) KB")
             Text("Connection Speed    \(String(format: "%.0f", ctl.speed)) KB/s")
             Text("Current / Source    \(ctl.stateName)")
+            let m = ctl.metrics
+            Text("Route / Elapsed     \(m.route) / \(Int(m.elapsed))s")
+            Text("Connect / First     \(m.connectMs)ms / \(m.firstFrameMs)ms")
+            Text("Recv / Present      \(m.framesReceived) / \(m.framesPresented)")
+            Text("FPS / Bitrate       \(String(format: "%.1f", m.fps)) / \(String(format: "%.0f", m.kbps)) KB/s")
+            Text("Drop / DecErr / AudErr  \(m.droppedFrames) / \(m.decodeErrors) / \(m.audioDecodeFails)")
+            Text("Retry / Direct      \(m.retries) / \(m.directDisplay ? "on" : "off")")
             if let d = ctl.detail { Text("说明：\(d)") }
             Button {
                 UIPasteboard.general.string = AppLog.shared.trace(120)
