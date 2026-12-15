@@ -202,7 +202,6 @@ struct SelectionToggleButton: View {
             }
             .contentShape(Circle())
         }
-        .buttonStyle(.glass)
         .disabled(!enabled)
         .accessibilityLabel(label)
         .accessibilityValue(isOn ? "已选中内容" : "未选中内容")

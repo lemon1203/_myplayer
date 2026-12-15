@@ -71,11 +71,10 @@ struct MediaView: View {
     }
 
     var body: some View {
+        NavigationStack {
         ZStack(alignment: .top) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    header
-
                     if visibleItems.isEmpty {
                         emptyState
                             .padding(.top, 90)
@@ -103,6 +102,7 @@ struct MediaView: View {
                         .padding(.horizontal, 20)
                     }
                 }
+                .padding(.top, 4)
                 .padding(.bottom, 110)
             }
             .scrollIndicators(.hidden)
@@ -254,6 +254,92 @@ struct MediaView: View {
             Text(pendingMediaKind == .records
                  ? "确认要删除该条目的全部录像吗？\n链接和截图不受影响。"
                  : "确认要删除该条目的全部截图吗？\n链接和录像不受影响。")
+        }
+        .navigationTitle("媒体库")
+        .navigationBarTitleDisplayMode(.large)
+        .tint(Theme.accentAccessible)
+        .toolbar {
+            if editMode {
+                ToolbarItem(placement: .topBarLeading) {
+                    SelectionToggleButton(label: allVisibleSelected ? "取消全选" : "全选",
+                                          isOn: !selected.isEmpty,
+                                          action: toggleSelectAllVisible,
+                                          enabled: !visibleItems.isEmpty)
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button { shareSelected() } label: {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                    .disabled(selected.isEmpty)
+                    .accessibilityLabel("分享")
+
+                    Button(role: .destructive) { deleteSelected() } label: {
+                        Image(systemName: "trash")
+                    }
+                    .disabled(selected.isEmpty)
+                    .accessibilityLabel("删除")
+
+                    Button { exitEditMode() } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .accessibilityLabel("退出编辑")
+                }
+            } else {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button { showAdd = true } label: {
+                        Image(systemName: "plus")
+                    }
+                    .accessibilityLabel("添加")
+
+                    Button { showNativeMatrix = true } label: {
+                        Image(systemName: "square.grid.2x2")
+                    }
+                    .accessibilityLabel("矩阵播放")
+
+                    Menu {
+                        Button {
+                            animateUI { showHiddenMode.toggle() }
+                        } label: {
+                            Label(showHiddenMode ? "退出隐藏模式" : "查看隐藏项",
+                                  systemImage: showHiddenMode ? "eye.slash" : "eye")
+                        }
+
+                        Button { enterEditMode() } label: {
+                            Label("编辑", systemImage: "pencil")
+                        }
+
+                        Menu {
+                            ForEach([1, 2, 3], id: \.self) { n in
+                                Button {
+                                    gridColumns = n
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Label(columnTitle(n), systemImage: columnSymbol(n))
+                                        Spacer(minLength: 8)
+                                        if gridColumns == n {
+                                            Image(systemName: "checkmark")
+                                                .accessibilityLabel("已选")
+                                        }
+                                    }
+                                }
+                            }
+                        } label: {
+                            Label("排列方式", systemImage: "123.rectangle")
+                        }
+
+                        Button {
+                            animateUI { groupByPlatform.toggle() }
+                        } label: {
+                            Label(groupByPlatform ? "取消分组" : "分组显示",
+                                  systemImage: groupByPlatform ? "square.grid.3x3" : "square.grid.2x2")
+                        }
+                    } label: {
+                        Image(systemName: showHiddenMode ? "eye.slash" : "ellipsis.circle")
+                    }
+                    .accessibilityLabel(showHiddenMode ? "退出隐藏模式" : "更多")
+                }
+            }
+        }
         }
     }
 

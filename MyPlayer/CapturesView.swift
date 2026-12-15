@@ -534,6 +534,7 @@ struct ShotsView: View {
     private let cols = Array(repeating: GridItem(.flexible(), spacing: 2), count: 3)
 
     var body: some View {
+        NavigationStack {
         ZStack(alignment: .top) {
             homeScroll
                 .allowsHitTesting(selectedGroup == nil)
@@ -591,13 +592,25 @@ struct ShotsView: View {
                  ? "确认要删除这张截图吗？"
                  : "确认要删除选中的 \(pendingDeleteURLs.count) 张截图吗？")
         }
+        .navigationTitle(selectedGroup == nil ? "截图册" : "详情")
+        .navigationBarTitleDisplayMode(selectedGroup == nil ? .large : .inline)
+        .tint(Theme.accentAccessible)
+        .toolbar { shotsToolbar }
+        }
     }
 
     /// 文件夹首页：始终保留在底层，详情页自定义右滑返回时可以实时露出真实首页内容。
     private var homeScroll: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                header
+                HStack {
+                    Text(store.totalText(.shots))
+                        .font(.caption)
+                        .foregroundStyle(Theme.textTertiary)
+                    Spacer()
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 4)
                 if store.shots.isEmpty {
                     emptyBlock
                 } else {
@@ -620,42 +633,18 @@ struct ShotsView: View {
 
     /// 房间内：固定页眉 + 截图网格。独立一层，便于做跟手右滑转场。
     private func folderDetail(_ group: CaptureStore.Group) -> some View {
-        ZStack(alignment: .top) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    Color.clear.frame(height: 60)
-                    LazyVGrid(columns: cols, spacing: 2) {
-                        ForEach(group.urls, id: \.self) { url in
-                            cell(url)
-                        }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                LazyVGrid(columns: cols, spacing: 2) {
+                    ForEach(group.urls, id: \.self) { url in
+                        cell(url)
                     }
                 }
-                .padding(.bottom, 110)
             }
-            .scrollIndicators(.hidden)
-
-            CaptureFolderHeader(
-                selecting: selecting,
-                selectedCount: picked.count,
-                total: group.urls.count,
-                onBack: { closeFolder() },
-                onEnterSelection: {
-                    picked.removeAll()
-                    selecting = true
-                },
-                onToggleSelectAll: {
-                    picked = picked.count == group.urls.count ? [] : Set(group.urls)
-                },
-                onExitSelection: {
-                    picked.removeAll()
-                    selecting = false
-                },
-                onShare: { shareSelectedShots() },
-                onExport: { exportSelectedShots() },
-                onDelete: { requestDeleteShots(Array(picked)) },
-                onExportDelete: { exportAndDeleteSelectedShots() }
-            )
+            .padding(.top, 6)
+            .padding(.bottom, 110)
         }
+        .scrollIndicators(.hidden)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .contentShape(Rectangle())
     }
@@ -724,6 +713,77 @@ struct ShotsView: View {
         } else {
             withAnimation(.interactiveSpring(response: 0.32, dampingFraction: 0.86)) {
                 folderDragOffset = 0
+            }
+        }
+    }
+
+    /// 截图册顶栏完全交给系统 Toolbar：同组按钮由系统合并成 Liquid Glass 胶囊并决定字号 / 间距 / 命中。
+    @ToolbarContentBuilder
+    private var shotsToolbar: some ToolbarContent {
+        if let group = selectedGroup {
+            ToolbarItem(placement: .topBarLeading) {
+                Button { closeFolder() } label: {
+                    Image(systemName: "chevron.left")
+                }
+                .accessibilityLabel("返回")
+            }
+            if selecting {
+                ToolbarItem(placement: .topBarLeading) {
+                    SelectionToggleButton(label: picked.count == group.urls.count ? "取消全选" : "全选",
+                                          isOn: !picked.isEmpty,
+                                          action: { picked = picked.count == group.urls.count ? [] : Set(group.urls) },
+                                          enabled: !group.urls.isEmpty)
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Menu {
+                        Button { shareSelectedShots() } label: {
+                            Label("分享", systemImage: "square.and.arrow.up")
+                        }
+                        Button { exportSelectedShots() } label: {
+                            Label("导出到相册", systemImage: "square.and.arrow.down")
+                        }
+                        Button(role: .destructive) { requestDeleteShots(Array(picked)) } label: {
+                            Label("永久删除", systemImage: "trash")
+                        }
+                        Button(role: .destructive) { exportAndDeleteSelectedShots() } label: {
+                            Label("导出到相册并删除", systemImage: "photo")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .disabled(picked.isEmpty)
+                    .accessibilityLabel("更多操作")
+
+                    Button {
+                        picked.removeAll()
+                        selecting = false
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .accessibilityLabel("退出选择")
+                }
+            } else {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        picked.removeAll()
+                        selecting = true
+                    } label: {
+                        Image(systemName: "arrow.up.folder")
+                    }
+                    .accessibilityLabel("选择内容")
+                }
+            }
+        } else {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button(role: .destructive) { confirmClear = true } label: {
+                        Label("清空全部截图", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .disabled(store.shots.isEmpty)
+                .accessibilityLabel("截图库更多操作")
             }
         }
     }
@@ -1086,20 +1146,78 @@ struct FolderRow: View {
     }
 }
 
+/// 截图预览顶部 chrome 的独立状态源。
+/// 只有观察它的 `ShotPreviewChrome` 会在显隐切换时重绘；`ShotPreview` 本身不观察，
+/// 因此分页 TabView、UIImage 与缩放层不会随单击显隐重算或闪一下。
+final class PreviewChromeState: ObservableObject {
+    @Published var visible = true
+    private var toggleTask: DispatchWorkItem?
+
+    func scheduleToggle() {
+        cancelPending()
+        let task = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.visible.toggle()
+        }
+        toggleTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22, execute: task)
+    }
+
+    func cancelPending() {
+        toggleTask?.cancel()
+        toggleTask = nil
+    }
+}
+
+/// 只负责返回圆钮 + 页数胶囊的叠加层；自己的 opacity 动画不会波及下层图片。
+private struct ShotPreviewChrome: View {
+    @ObservedObject var chrome: PreviewChromeState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let index: Int
+    let total: Int
+    let onBack: () -> Void
+
+    var body: some View {
+        VStack {
+            HStack {
+                PlayerCircleButton(symbol: "chevron.left", label: "返回", overMedia: true, action: onBack)
+
+                Spacer()
+
+                Text("\(index + 1) / \(total)")
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(Theme.playerChromeForeground)
+                    .padding(.horizontal, 14).padding(.vertical, 7)
+                    .playerChromeCapsule()
+
+                Spacer()
+
+                // 占位，让页数保持视觉居中
+                Color.clear.frame(width: 44, height: 44)
+            }
+            .padding(.horizontal, 16).padding(.top, 8)
+
+            Spacer()
+        }
+        .opacity(chrome.visible ? 1 : 0)
+        .allowsHitTesting(chrome.visible)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: chrome.visible)
+    }
+}
+
 struct ShotPreview: View {
     let url: URL
     let all: [URL]
     var onToast: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var index: Int = 0
-    @State private var controlsVisible = true
+    // 故意用 @State 持有引用而不观察：只把它交给子层，父 body 不因显隐变化重算。
+    @State private var chrome = PreviewChromeState()
     @State private var scale: CGFloat = 1
     @State private var gestureScale: CGFloat = 1
     @State private var offset: CGSize = .zero
     @State private var gestureOffset: CGSize = .zero
-    @State private var chromeToggleTask: DispatchWorkItem?
 
     var body: some View {
         ZStack {
@@ -1169,32 +1287,9 @@ struct ShotPreview: View {
                 zoomInteractionLayer
             }
 
-            // 控件：进入时显示，点击屏幕切换（不自动隐藏，和系统相册一致）
-            VStack {
-                HStack {
-                    // 截图查看与播放器叠层共用同一套自适应 chrome：
-                    // 浅色 = 乳白磨砂 + 深色图标；深色 = 烟灰玻璃 + 白色图标。
-                    PlayerCircleButton(symbol: "chevron.left", label: "返回", overMedia: true) { dismiss() }
-
-                    Spacer()
-
-                    Text("\(index + 1) / \(all.count)")
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(Theme.playerChromeForeground)
-                        .padding(.horizontal, 14).padding(.vertical, 7)
-                        .playerChromeCapsule()
-
-                    Spacer()
-
-                    // 占位，让页数保持视觉居中
-                    Color.clear.frame(width: 44, height: 44)
-                }
-                .padding(.horizontal, 16).padding(.top, 8)
-
-                Spacer()
-            }
-            .opacity(controlsVisible ? 1 : 0)
-            .allowsHitTesting(controlsVisible)
+            // 控件层自己观察 PreviewChromeState；显隐只重绘这一层，图片分页不参与更新。
+            ShotPreviewChrome(chrome: chrome, index: index, total: all.count,
+                              onBack: { dismiss() })
             .zIndex(10)
         }
         .statusBarHidden(true)
@@ -1273,19 +1368,11 @@ struct ShotPreview: View {
     }
 
     private func scheduleChromeToggle() {
-        cancelChromeToggle()
-        let task = DispatchWorkItem {
-            higAnimate(reduceMotion, .easeInOut(duration: 0.2)) {
-                controlsVisible.toggle()
-            }
-        }
-        chromeToggleTask = task
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22, execute: task)
+        chrome.scheduleToggle()
     }
 
     private func cancelChromeToggle() {
-        chromeToggleTask?.cancel()
-        chromeToggleTask = nil
+        chrome.cancelPending()
     }
 }
 
@@ -1309,6 +1396,7 @@ struct RecordsView: View {
     @State private var sharePayload: SharePayload?
 
     var body: some View {
+        NavigationStack {
         ZStack(alignment: .top) {
             homeScroll
                 .allowsHitTesting(selectedGroup == nil)
@@ -1366,13 +1454,25 @@ struct RecordsView: View {
                  ? "确认要删除这个录像吗？"
                  : "确认要删除选中的 \(pendingDeleteURLs.count) 个录像吗？")
         }
+        .navigationTitle(selectedGroup == nil ? "录像库" : "详情")
+        .navigationBarTitleDisplayMode(selectedGroup == nil ? .large : .inline)
+        .tint(Theme.accentAccessible)
+        .toolbar { recordsToolbar }
+        }
     }
 
     /// 录像首页：保留在底层，详情右滑返回时实时露出真实首页。
     private var homeScroll: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                header
+                HStack {
+                    Text(store.totalText(.records))
+                        .font(.caption)
+                        .foregroundStyle(Theme.textTertiary)
+                    Spacer()
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 4)
                 if store.records.isEmpty {
                     emptyBlock
                 } else {
@@ -1394,45 +1494,21 @@ struct RecordsView: View {
 
     /// 录像文件夹详情：固定页眉 + 录像网格，支持跟手右滑返回。
     private func folderDetail(_ group: CaptureStore.Group) -> some View {
-        ZStack(alignment: .top) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    Color.clear.frame(height: 60)
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: 3),
-                              spacing: 3) {
-                        ForEach(group.urls, id: \.self) { url in
-                            recordCell(url)
-                        }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: 3),
+                          spacing: 3) {
+                    ForEach(group.urls, id: \.self) { url in
+                        recordCell(url)
                     }
-                    .padding(.horizontal, 3)
-                    .padding(.horizontal, 16)
                 }
-                .padding(.bottom, 110)
+                .padding(.horizontal, 3)
+                .padding(.horizontal, 16)
             }
-            .scrollIndicators(.hidden)
-
-            CaptureFolderHeader(
-                selecting: selecting,
-                selectedCount: picked.count,
-                total: group.urls.count,
-                onBack: { closeFolder() },
-                onEnterSelection: {
-                    picked.removeAll()
-                    selecting = true
-                },
-                onToggleSelectAll: {
-                    picked = picked.count == group.urls.count ? [] : Set(group.urls)
-                },
-                onExitSelection: {
-                    picked.removeAll()
-                    selecting = false
-                },
-                onShare: { shareSelectedRecords() },
-                onExport: { exportSelectedRecords() },
-                onDelete: { requestDeleteRecords(Array(picked)) },
-                onExportDelete: { exportAndDeleteSelectedRecords() }
-            )
+            .padding(.top, 6)
+            .padding(.bottom, 110)
         }
+        .scrollIndicators(.hidden)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .contentShape(Rectangle())
     }
@@ -1500,6 +1576,77 @@ struct RecordsView: View {
         } else {
             withAnimation(.interactiveSpring(response: 0.32, dampingFraction: 0.86)) {
                 folderDragOffset = 0
+            }
+        }
+    }
+
+    /// 录像库顶栏：原生 Toolbar 自动决定连体玻璃胶囊、大号图标、主操作着色与命中。
+    @ToolbarContentBuilder
+    private var recordsToolbar: some ToolbarContent {
+        if let group = selectedGroup {
+            ToolbarItem(placement: .topBarLeading) {
+                Button { closeFolder() } label: {
+                    Image(systemName: "chevron.left")
+                }
+                .accessibilityLabel("返回")
+            }
+            if selecting {
+                ToolbarItem(placement: .topBarLeading) {
+                    SelectionToggleButton(label: picked.count == group.urls.count ? "取消全选" : "全选",
+                                          isOn: !picked.isEmpty,
+                                          action: { picked = picked.count == group.urls.count ? [] : Set(group.urls) },
+                                          enabled: !group.urls.isEmpty)
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Menu {
+                        Button { shareSelectedRecords() } label: {
+                            Label("分享", systemImage: "square.and.arrow.up")
+                        }
+                        Button { exportSelectedRecords() } label: {
+                            Label("导出到相册", systemImage: "square.and.arrow.down")
+                        }
+                        Button(role: .destructive) { requestDeleteRecords(Array(picked)) } label: {
+                            Label("永久删除", systemImage: "trash")
+                        }
+                        Button(role: .destructive) { exportAndDeleteSelectedRecords() } label: {
+                            Label("导出到相册并删除", systemImage: "photo")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .disabled(picked.isEmpty)
+                    .accessibilityLabel("更多操作")
+
+                    Button {
+                        picked.removeAll()
+                        selecting = false
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .accessibilityLabel("退出选择")
+                }
+            } else {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        picked.removeAll()
+                        selecting = true
+                    } label: {
+                        Image(systemName: "arrow.up.folder")
+                    }
+                    .accessibilityLabel("选择内容")
+                }
+            }
+        } else {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button(role: .destructive) { confirmClear = true } label: {
+                        Label("清空全部录像", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .disabled(store.records.isEmpty)
+                .accessibilityLabel("录像库更多操作")
             }
         }
     }
