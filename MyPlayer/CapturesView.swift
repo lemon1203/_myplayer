@@ -2535,7 +2535,7 @@ struct RecordPlayerView: View {
             lockOnlyVisible = false
             controlsVisible = true
         }
-        scheduleLocalToast("控制手势已启用")
+        scheduleLocalToast("控制手势已启用", seconds: 1.6)
         scheduleHide()
     }
 
