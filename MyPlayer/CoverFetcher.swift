@@ -17,6 +17,7 @@ final class CoverFetcher {
     private let queue = DispatchQueue(label: "cover.fetcher")
     private var busy = false
     private var lastTry: [String: Date] = [:]
+    private var sessionGeneration: UInt64 = 0
     /// 定时批量刷新时排队，逐个抓；避免 busy 时把后续链接直接丢掉。
     private var pending: [String] = []
     private var pendingForce: [String: Bool] = [:]
@@ -36,8 +37,9 @@ final class CoverFetcher {
             guard let self = self else { return }
             self.pending.removeAll { $0 == urlString }
             self.pendingForce.removeValue(forKey: urlString)
-            if self.currentURL == urlString, !self.saved {
-                self.client?.stop()
+        if self.currentURL == urlString, !self.saved {
+            self.sessionGeneration &+= 1
+            self.client?.stop()
                 self.client = nil
                 if let s = self.session { VTDecompressionSessionInvalidate(s) }
                 self.session = nil
@@ -59,7 +61,8 @@ final class CoverFetcher {
     private func enqueue(_ urlString: String, force: Bool) {
         // 正在播放的流跳过抓封面：同一 token 只推一路，抓封面会和播放抢流。
         guard !LivePlayer.isPlaying(url: urlString) else { return }
-        guard urlString != currentURL else { return }
+        // 只有"正在抓这一路"时才去重；抓完后的当前 URL 允许 force 再次入队。
+        if busy && urlString == currentURL { return }
 
         if pending.contains(urlString) {
             if force { pendingForce[urlString] = true }
@@ -93,47 +96,50 @@ final class CoverFetcher {
     // MARK: 主体
 
     private func run(_ urlString: String) {
+        sessionGeneration &+= 1
+        let generation = sessionGeneration
         currentURL = urlString
         saved = false
-        guard let u = URL(string: urlString) else { finish(nil); return }
+        guard let u = URL(string: urlString) else { finish(nil, generation: generation); return }
 
         let c = RTMPClient(url: u)
-        c.onEvent = { [weak self] e in self?.handle(e) }
+        c.onEvent = { [weak self] e in self?.handle(e, generation: generation) }
         client = c
         c.start()
 
         queue.asyncAfter(deadline: .now() + 12) { [weak self] in
-            guard let self = self, !self.saved else { return }
-            self.finish(nil)
+            guard let self = self, self.sessionGeneration == generation, !self.saved else { return }
+            self.finish(nil, generation: generation)
         }
     }
 
-    private func handle(_ e: RTMPClient.Event) {
+    private func handle(_ e: RTMPClient.Event, generation: UInt64) {
+        guard sessionGeneration == generation else { return }
         switch e {
         case .video(let data, _):
-            onVideo(data)
+            onVideo(data, generation: generation)
         case .failed, .closed:
-            if !saved { finish(nil) }
+            if !saved { finish(nil, generation: generation) }
         default:
             break
         }
     }
 
-    private func onVideo(_ data: Data) {
+    private func onVideo(_ data: Data, generation: UInt64) {
         guard data.count >= 5 else { return }
         guard data[0] & 0x0F == 7 else { return }          // 只认 H.264
         let packetType = data[1]
 
         if packetType == 0 {
-            configure(data.subdata(in: 5..<data.count))
+            configure(data.subdata(in: 5..<data.count), generation: generation)
             return
         }
         guard packetType == 1, let s = session, let fd = formatDesc else { return }
         let payload = data.subdata(in: 5..<data.count)
-        decode(payload, session: s, format: fd)
+        decode(payload, session: s, format: fd, generation: generation)
     }
 
-    private func configure(_ avcC: Data) {
+    private func configure(_ avcC: Data, generation: UInt64) {
         guard avcC.count >= 7 else { return }
         nalLength = Int32(avcC[4] & 0x03) + 1
 
@@ -197,7 +203,7 @@ final class CoverFetcher {
     }
 
     private func decode(_ avcc: Data, session: VTDecompressionSession,
-                        format: CMVideoFormatDescription) {
+                        format: CMVideoFormatDescription, generation: UInt64) {
         var bb: CMBlockBuffer?
         let n = avcc.count
         let st = CMBlockBufferCreateWithMemoryBlock(
@@ -240,19 +246,19 @@ final class CoverFetcher {
             session, sampleBuffer: sample, flags: [], infoFlagsOut: nil
         ) { [weak self] status, _, imageBuffer, _, _ in
             guard status == noErr, let pb = imageBuffer else { return }
-            self?.finish(pb)
+            self?.finish(pb, generation: generation)
         }
-        if st4 != noErr { finish(nil) }
+        if st4 != noErr { finish(nil, generation: generation) }
     }
 
     // MARK: 收尾
 
-    private func finish(_ pixel: CVImageBuffer?) {
-        guard !saved else { return }
-        saved = true
-
+    private func finish(_ pixel: CVImageBuffer?, generation: UInt64) {
         queue.async { [weak self] in
             guard let self = self else { return }
+            guard self.sessionGeneration == generation, !self.saved else { return }
+            self.saved = true
+            let urlString = self.currentURL
             var image: UIImage?
             if let pb = pixel {
                 let ci = CIImage(cvPixelBuffer: pb)
@@ -260,10 +266,10 @@ final class CoverFetcher {
                     image = UIImage(cgImage: cg)
                 }
             }
-            if let img = image, CoverStore.save(img, for: self.currentURL) {
+            if let img = image, CoverStore.save(img, for: urlString) {
                 AppLog.shared.log("已抓取封面（探测首帧）")
                 DispatchQueue.main.async {
-                    NotificationCenter.default.post(name: .coverUpdated, object: self.currentURL)
+                    NotificationCenter.default.post(name: .coverUpdated, object: urlString)
                 }
             }
 
@@ -272,6 +278,7 @@ final class CoverFetcher {
             if let s = self.session { VTDecompressionSessionInvalidate(s) }
             self.session = nil
             self.formatDesc = nil
+            self.currentURL = ""
             self.busy = false
             self.startNextIfNeeded()
         }

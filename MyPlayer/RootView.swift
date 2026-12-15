@@ -45,6 +45,9 @@ struct RootView: View {
         .onChange(of: systemReduceMotion) { _ in syncSystemSettings() }
         .onChange(of: colorContrast) { _ in syncSystemSettings() }
         .onChange(of: systemReduceTransparency) { _ in syncSystemSettings() }
+        .fullScreenCover(item: $store.pendingAVPlayback) { item in
+            AVStreamView(item: item).environmentObject(store)
+        }
         .globalHUD()
     }
 

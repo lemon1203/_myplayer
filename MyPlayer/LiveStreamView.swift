@@ -75,6 +75,7 @@ struct LiveStreamView: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var ctl: LivePlayerController
     private let adopted: Bool
+    private let onSwitchToAV: ((StreamItem) -> Void)?
 
     @State private var gesturesOn = true      // 锁图标控制的是"手势是否生效"
     @State private var gestureActive = false
@@ -105,9 +106,12 @@ struct LiveStreamView: View {
     @State private var lockOnlyVisible = false
     @State private var lockHideTask: DispatchWorkItem?
 
-    init(item: StreamItem, adopting player: LivePlayer? = nil, displayOverride: UIView? = nil) {
+    init(item: StreamItem, adopting player: LivePlayer? = nil,
+         displayOverride: UIView? = nil,
+         onSwitchToAV: ((StreamItem) -> Void)? = nil) {
         self.item = item
         self.adopted = (player != nil)
+        self.onSwitchToAV = onSwitchToAV
         _current = State(initialValue: item)
         let controller = LivePlayerController(player: player ?? LivePlayer())
         controller.displayOverride = displayOverride
@@ -355,7 +359,10 @@ struct LiveStreamView: View {
             }
             let exitPiP = UserDefaults.standard.object(forKey: "exitAutoPiP") == nil
                 ? false : UserDefaults.standard.bool(forKey: "exitAutoPiP")
-            if exitPiP { ctl.player.startPictureInPicture() }
+            if exitPiP && ctl.player.pipSupported {
+                ctl.player.startPictureInPictureOnExit()
+                return
+            }
 
             ctl.stop()
         }
@@ -715,16 +722,23 @@ struct LiveStreamView: View {
     private func performSwitch(to it: StreamItem) {
         current = it
         store.markPlayed(it)
-        let low = it.url.lowercased()
-        let isFLV = (low.hasPrefix("http://") || low.hasPrefix("https://")) && low.hasSuffix(".flv")
-        if low.hasPrefix("rtmp") || isFLV {
+        let route = StreamRouting.route(for: it.url)
+        AppLog.shared.log("播放列表切换 \(it.url.stableHash) → \(route.logName)")
+        if route.isNativeLive {
             ctl.player.switchTo(it.url)     // switchTo 内部 start() 会按 rtmp/flv 自动选内核
-        } else {
-            ctl.stop()
-            ctl.start(it.url)
+            recording = false
+            showToast("已切换到 \(it.displayName)")
+            return
         }
-        recording = false
-        showToast("已切换到 \(it.displayName)")
+
+        // 系统 AV 路线交回上层切换播放页：普通单播由 ListView 接手，
+        // 矩阵领养的播放器走 RootView 的全局入口。
+        if let onSwitchToAV {
+            onSwitchToAV(it)
+        } else {
+            store.pendingAVPlayback = it
+            dismiss()
+        }
     }
 
     // MARK: 组件

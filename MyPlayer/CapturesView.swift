@@ -516,8 +516,7 @@ struct PreviewItem: Identifiable {
 struct ShotsView: View {
     @ObservedObject private var store = CaptureStore.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var toast: String?
-    @State private var undoAction: (() -> Void)?
+    @StateObject private var toastCtl = UndoToastController()
     @State private var preview: PreviewItem?
     @State private var selecting = false
     @State private var picked: Set<URL> = []
@@ -551,9 +550,9 @@ struct ShotsView: View {
                     .zIndex(1)
             }
 
-            if let t = toast {
+            if let t = toastCtl.text {
                 Group {
-                    if undoAction != nil { undoToastView(t) } else { toastView(t) }
+                    if toastCtl.canUndo { undoToastView(t) } else { toastView(t) }
                 }
                 .zIndex(2)
             }
@@ -1004,9 +1003,7 @@ struct ShotsView: View {
             HStack(spacing: 8) {
                 FeedbackCapsule(text: t)
                 Button {
-                    undoAction?()
-                    toast = nil
-                    undoAction = nil
+                    toastCtl.performUndo()
                 } label: {
                     Text("撤销")
                         .font(.footnote.weight(.semibold))
@@ -1059,11 +1056,7 @@ struct ShotsView: View {
     }
 
     private func flash(_ s: String, undo: (() -> Void)? = nil) {
-        toast = s
-        undoAction = undo
-        DispatchQueue.main.asyncAfter(deadline: .now() + (undo == nil ? 1.6 : 4.0)) {
-            if toast == s { toast = nil; undoAction = nil }
-        }
+        toastCtl.show(s, undo: undo)
     }
 }
 
@@ -1380,8 +1373,7 @@ struct ShotPreview: View {
 struct RecordsView: View {
     @ObservedObject private var store = CaptureStore.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var toast: String?
-    @State private var undoAction: (() -> Void)?
+    @StateObject private var toastCtl = UndoToastController()
     @State private var playing: PreviewItem?
     @State private var selecting = false
     @State private var picked: Set<URL> = []
@@ -1412,9 +1404,9 @@ struct RecordsView: View {
                     .zIndex(1)
             }
 
-            if let t = toast {
+            if let t = toastCtl.text {
                 Group {
-                    if undoAction != nil { undoToastView(t) } else { toastView(t) }
+                    if toastCtl.canUndo { undoToastView(t) } else { toastView(t) }
                 }
                 .zIndex(2)
             }
@@ -1863,9 +1855,7 @@ struct RecordsView: View {
             HStack(spacing: 8) {
                 FeedbackCapsule(text: t)
                 Button {
-                    undoAction?()
-                    toast = nil
-                    undoAction = nil
+                    toastCtl.performUndo()
                 } label: {
                     Text("撤销")
                         .font(.footnote.weight(.semibold))
@@ -1917,11 +1907,7 @@ struct RecordsView: View {
     }
 
     private func flash(_ s: String, undo: (() -> Void)? = nil) {
-        toast = s
-        undoAction = undo
-        DispatchQueue.main.asyncAfter(deadline: .now() + (undo == nil ? 1.8 : 4.0)) {
-            if toast == s { toast = nil; undoAction = nil }
-        }
+        toastCtl.show(s, undo: undo)
     }
 }
 
@@ -1938,6 +1924,7 @@ struct RecordPlayerView: View {
     @State private var current: Double = 0
     @State private var duration: Double = 0
     @State private var localToast: String?
+    @State private var localToastToken = 0
     @State private var timeObserver: Any?
     @State private var controlsVisible = true
     @State private var hideTask: DispatchWorkItem?
@@ -2006,7 +1993,7 @@ struct RecordPlayerView: View {
                                         rate = r
                                         if isPlaying { player.rate = r }
                                         localToast = "倍速 \(rateLabel(r))"
-                                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { localToast = nil }
+                                        scheduleLocalToast("倍速 \(rateLabel(r))", seconds: 1.2)
                                     } label: {
                                         if rate == r {
                                             Label(rateLabel(r), systemImage: "checkmark")
@@ -2031,14 +2018,14 @@ struct RecordPlayerView: View {
 
                             Button {
                                 localToast = "录制设置请在直播页的 ⋯ 菜单里调整"
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { localToast = nil }
+                                scheduleLocalToast("录制设置请在直播页的 ⋯ 菜单里调整", seconds: 2)
                             } label: {
                                 Label("最大录像时间", systemImage: "clock.arrow.circlepath")
                             }
 
                             Button {
                                 localToast = "\(Int(duration)) 秒 · \(rateText)"
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { localToast = nil }
+                                scheduleLocalToast("\(Int(duration)) 秒 · \(rateText)", seconds: 2)
                             } label: {
                                 Label("调试信息", systemImage: "waveform.path.ecg")
                             }
@@ -2095,7 +2082,7 @@ struct RecordPlayerView: View {
                             }
                             PlayerIconButton(symbol: "record.circle", label: "录屏") {
                                 localToast = "回放页不支持录制，请在直播页录制"
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { localToast = nil }
+                                scheduleLocalToast("回放页不支持录制，请在直播页录制", seconds: 2)
                             }
                             PlayerIconButton(symbol: "gobackward.10", label: "后退 10 秒") {
                                 seek(by: -10)
@@ -2115,8 +2102,7 @@ struct RecordPlayerView: View {
                                         pip.startPictureInPicture()
                                     }
                                 } else {
-                                    localToast = "设备不支持画中画：请换用支持画中画的系统版本或设备"
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { localToast = nil }
+                                    scheduleLocalToast("设备不支持画中画：请换用支持画中画的系统版本或设备", seconds: 1.8)
                                 }
                             }
                             PlayerIconButton(symbol: "iphone.landscape", label: "全屏") {
@@ -2190,6 +2176,8 @@ struct RecordPlayerView: View {
             hintClearTask = nil
             lockHideTask?.cancel()
             lockHideTask = nil
+            localToastToken &+= 1
+            localToast = nil
             scrubSession &+= 1
             scrubInFlight = false
             pendingScrubTime = nil
@@ -2455,11 +2443,10 @@ struct RecordPlayerView: View {
                 let tag = CaptureStore.shared.tag(of: url)
                 let room = CaptureStore.shared.room(of: url)
                 if CaptureStore.shared.addShot(img, tag: tag, room: room) != nil {
-                    localToast = "已存入截图册"
+                    scheduleLocalToast("已存入截图册", seconds: 1.8)
                 } else {
-                    localToast = "截图失败：当前帧无法导出为图片，请换个时间点重试"
+                    scheduleLocalToast("截图失败：当前帧无法导出为图片，请换个时间点重试", seconds: 1.8)
                 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { localToast = nil }
             }
         }
     }
@@ -2517,8 +2504,17 @@ struct RecordPlayerView: View {
         let idx = (rates.firstIndex(of: rate) ?? 0)
         rate = rates[(idx + 1) % rates.count]
         if isPlaying { player.rate = rate }
-        localToast = "倍速 \(rateText)"
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { localToast = nil }
+        scheduleLocalToast("倍速 \(rateText)", seconds: 1.2)
+    }
+
+    private func scheduleLocalToast(_ text: String, seconds: Double) {
+        localToastToken &+= 1
+        let token = localToastToken
+        localToast = text
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+            guard token == self.localToastToken else { return }
+            self.localToast = nil
+        }
     }
 
     private func lockPlaybackGestures() {

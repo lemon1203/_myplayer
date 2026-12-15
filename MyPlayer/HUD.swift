@@ -178,6 +178,69 @@ extension View {
     func globalHUD() -> some View { modifier(HUDOverlay()) }
 }
 
+/// 普通页面本地 toast + 删除撤销的事务控制器。
+///
+/// 同一 4 秒窗口里的多笔删除都保留各自事务；较新的提示会替换显示，
+/// 但点“撤销”会撤销当前仍有效的全部删除事务，避免旧事务没有撤销入口却继续落盘。
+@MainActor
+final class UndoToastController: ObservableObject {
+    @Published private(set) var text: String?
+    @Published private(set) var canUndo = false
+
+    private struct Transaction {
+        let work: DispatchWorkItem
+        let undo: () -> Void
+    }
+
+    private var transactions: [Int: Transaction] = [:]
+    private var currentToken: Int?
+    private var nextToken = 0
+
+    func show(_ message: String, undo: (() -> Void)? = nil,
+              seconds: Double? = nil) {
+        let token = nextToken
+        nextToken &+= 1
+        currentToken = token
+        text = message
+        canUndo = undo != nil
+
+        let delay = seconds ?? (undo == nil ? 1.6 : 4.0)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.transactions.removeValue(forKey: token)
+            if self.currentToken == token {
+                self.currentToken = nil
+                self.text = nil
+                self.canUndo = false
+            }
+        }
+        if let undo {
+            transactions[token] = Transaction(work: work, undo: undo)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    func performUndo() {
+        let pending = transactions
+        transactions.removeAll()
+        for item in pending.values {
+            item.work.cancel()
+            item.undo()
+        }
+        currentToken = nil
+        text = nil
+        canUndo = false
+    }
+
+    func clear() {
+        for item in transactions.values { item.work.cancel() }
+        transactions.removeAll()
+        currentToken = nil
+        text = nil
+        canUndo = false
+    }
+}
+
 /// 系统通知（对应 PXNotificationDaemon）。
 /// 首次启动由 AppDelegate 请求一次授权（系统只在 .notDetermined 时弹窗）；
 /// 被拒绝时静默跳过，不影响功能，后续真正发通知前仍会兜底调用。

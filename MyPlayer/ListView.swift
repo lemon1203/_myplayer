@@ -18,8 +18,7 @@ struct MediaView: View {
     @State private var showAdd = false
     @State private var editingItem: StreamItem?
     @State private var showFilePicker = false
-    @State private var toast: String?
-    @State private var undoAction: (() -> Void)?
+    @StateObject private var toastCtl = UndoToastController()
     @State private var gridColumns = 3
     @State private var showNativeMatrix = false
     @State private var playingNative: StreamItem?
@@ -120,8 +119,8 @@ struct MediaView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            if let t = toast {
-                if undoAction != nil { undoToastView(t) } else { toastView(t) }
+            if let t = toastCtl.text {
+                if toastCtl.canUndo { undoToastView(t) } else { toastView(t) }
             }
         }
         .onAppear {
@@ -187,7 +186,10 @@ struct MediaView: View {
             }()).environmentObject(store)
         }
         .fullScreenCover(item: $playingNative) { item in
-            LiveStreamView(item: item).environmentObject(store)
+            LiveStreamView(item: item, onSwitchToAV: { avItem in
+                playingNative = nil
+                playingAV = avItem
+            }).environmentObject(store)
         }
         .fullScreenCover(item: $playingAV) { item in
             AVStreamView(item: item).environmentObject(store)
@@ -603,14 +605,11 @@ struct MediaView: View {
                     playingNative = nil
                     playingAV = nil
                     store.markPlayed(item)
-                    let low = item.url.lowercased()
-                    // 直播流走原生内核：rtmp 全程 + http(s) 的 .flv
-                    let isFLV = (low.hasPrefix("http://") || low.hasPrefix("https://"))
-                        && item.url.lowercased().hasSuffix(".flv")
-                    let isRTMP = low.hasPrefix("rtmp") || isFLV
+                    let route = StreamRouting.route(for: item.url)
+                    AppLog.shared.log("点击播放 \(item.url.stableHash) → \(route.logName)")
                     StreamProbe.probe(item.url) { ok in
                         if !ok { flash("地址暂时连不上，仍尝试播放") }
-                        if isRTMP {
+                        if route.isNativeLive {
                             playingNative = item
                         } else {
                             playingAV = item
@@ -763,8 +762,7 @@ struct MediaView: View {
             HStack(spacing: 8) {
                 FeedbackCapsule(text: t)
                 Button {
-                    undoAction?()
-                    withAnimation { toast = nil; undoAction = nil }
+                    toastCtl.performUndo()
                 } label: {
                     Text("撤销")
                         .font(.footnote.weight(.semibold))
@@ -782,13 +780,7 @@ struct MediaView: View {
     }
 
     private func flash(_ s: String, undo: (() -> Void)? = nil) {
-        withAnimation { toast = s; undoAction = undo }
-        let delay: TimeInterval = undo == nil ? 1.6 : 4.0
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-            withAnimation {
-                if toast == s { toast = nil; undoAction = nil }
-            }
-        }
+        toastCtl.show(s, undo: undo)
     }
 }
 

@@ -30,6 +30,9 @@ final class StreamStore: ObservableObject {
     /// 剪贴板里发现的流地址（等用户在界面上确认是否添加）
     @Published var pendingURL: String?
 
+    /// 播放列表从原生内核切到 AV 路线时，由 RootView 统一弹出 AV 播放页。
+    @Published var pendingAVPlayback: StreamItem?
+
     /// 每个地址自己的封面刷新序号：只有真正换了封面的那张卡片会重绘。
     /// 不再用一个全局 tick 去重置整张 LazyVGrid 的 identity。
     @Published private(set) var coverVersions: [String: Int] = [:]
@@ -154,21 +157,53 @@ final class StreamStore: ObservableObject {
     /// 单条即时探测：标记检测中 → 探测在线 → 在线则抓一次首帧封面，完成后清标记。
     /// 卡片据此显示 shimmer 光条与"检测中"角标。
     private func probeItemImmediately(_ item: StreamItem) {
+        if Thread.isMainThread {
+            enqueueImmediateProbe(item)
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.enqueueImmediateProbe(item)
+            }
+        }
+    }
+
+    private var immediateProbeQueue: [StreamItem] = []
+    private var immediateProbeInFlight: Set<String> = []
+    private let immediateProbeMaxConcurrent = 3
+
+    private func enqueueImmediateProbe(_ item: StreamItem) {
         let low = item.url.lowercased()
         if low.hasPrefix("file://") || low.contains("artc://") { return }
         guard StreamProbe.kind(of: item.url) != .unsupported else { return }
-        probing.insert(item.url)
-        firstAddProbing.insert(item.url)
-        StreamProbe.onlineStatus(item.url) { [weak self] result in
-            guard let self = self else { return }
-            if case .online = result {
-                self.setOnline(item.url, true)
-                self.requestFirstAddCoverIfNeeded(item)
-            } else if case .offline = result {
-                self.setOnline(item.url, false)
+        guard !immediateProbeQueue.contains(where: { $0.url == item.url }),
+              !immediateProbeInFlight.contains(item.url),
+              !probing.contains(item.url) else { return }
+        immediateProbeQueue.append(item)
+        pumpImmediateProbeQueue()
+    }
+
+    /// 批量导入也走统一 3 路限流，避免几十条 RTMP 同时握手抢 token。
+    private func pumpImmediateProbeQueue() {
+        while immediateProbeInFlight.count < immediateProbeMaxConcurrent,
+              !immediateProbeQueue.isEmpty {
+            let item = immediateProbeQueue.removeFirst()
+            guard isProbeEligible(item) else { continue }
+
+            immediateProbeInFlight.insert(item.url)
+            probing.insert(item.url)
+            firstAddProbing.insert(item.url)
+            StreamProbe.onlineStatus(item.url) { [weak self] result in
+                guard let self = self else { return }
+                if case .online = result {
+                    self.setOnline(item.url, true)
+                    self.requestFirstAddCoverIfNeeded(item)
+                } else if case .offline = result {
+                    self.setOnline(item.url, false)
+                }
+                self.probing.remove(item.url)
+                self.firstAddProbing.remove(item.url)
+                self.immediateProbeInFlight.remove(item.url)
+                self.pumpImmediateProbeQueue()
             }
-            self.probing.remove(item.url)
-            self.firstAddProbing.remove(item.url)
         }
     }
 

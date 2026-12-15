@@ -32,43 +32,54 @@ enum StreamProbe {
     /// 起播前探测：只回答"能不能连"，不阻塞界面
     static func probe(_ urlString: String, timeout: TimeInterval = 2.5,
                       completion: @escaping (Bool) -> Void) {
+        let deliver: (Bool) -> Void = { ok in
+            onMain { completion(ok) }
+        }
         switch kind(of: urlString) {
         case .http:
             httpProbe(urlString, timeout: timeout) { ok in
-                if ok { completion(true) }
-                else { tcpProbe(urlString, timeout: timeout, completion: completion) }
+                if ok { deliver(true) }
+                else { tcpProbe(urlString, timeout: timeout, completion: deliver) }
             }
         case .tcp:
-            tcpProbe(urlString, timeout: timeout, completion: completion)
+            tcpProbe(urlString, timeout: timeout, completion: deliver)
         case .unsupported:
-            completion(false)
+            deliver(false)
         }
     }
 
     /// 在线状态检测（列表页用）：三态
     static func onlineStatus(_ urlString: String, timeout: TimeInterval = 3,
                              completion: @escaping (Result) -> Void) {
+        let deliver: (Result) -> Void = { result in
+            onMain { completion(result) }
+        }
         switch kind(of: urlString) {
         case .unsupported:
-            completion(.unsupported)
+            deliver(.unsupported)
         case .http:
             httpProbe(urlString, timeout: timeout) { ok in
                 // 在线状态必须拿到真实字节；端口可达但流已过期一律判离线。
-                completion(ok ? .online : .offline)
+                deliver(ok ? .online : .offline)
             }
         case .tcp:
             let low = urlString.lowercased()
             if low.hasPrefix("rtmp") {
                 // RTMP 用真实连接探测：只有收到音视频数据才算在线。
                 // token 过期/流关闭可能先回 Play.Start，不能据此点绿灯。
-                rtmpProbe(urlString, timeout: timeout, completion: completion)
+                rtmpProbe(urlString, timeout: timeout, completion: deliver)
             } else {
                 // rtsp 等仍用 TCP 连通性（无轻量 RTSP 探测栈）
                 tcpProbe(urlString, timeout: timeout) { ok in
-                    completion(ok ? .online : .offline)
+                    deliver(ok ? .online : .offline)
                 }
             }
         }
+    }
+
+    private static func onMain(_ work: @escaping () -> Void) {
+        if Thread.isMainThread { work() }
+        else { DispatchQueue.main.async(execute: work) }
     }
 
     /// 真实 RTMP 探测：只有收到音视频数据才算在线。

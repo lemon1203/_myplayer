@@ -154,6 +154,20 @@ extension LivePlayer {
         }
     }
 
+    /// 退页自动画中画：强持有播放器，页面释放后由 PiP 结束回调负责停流。
+    func startPictureInPictureOnExit() {
+        guard pipSupported else { return }
+        LivePlayer.pipRetainedPlayer = self
+        startPictureInPicture()
+    }
+
+    /// PiP 真正结束后释放强引用并停止播放器；普通页内 PiP 不走这里。
+    func finishPictureInPictureIfNeeded() {
+        guard LivePlayer.pipRetainedPlayer === self else { return }
+        LivePlayer.pipRetainedPlayer = nil
+        stop()
+    }
+
     func stopPictureInPicture() {
         pipController?.stopPictureInPicture()
     }
@@ -270,6 +284,7 @@ final class PiPDelegate: NSObject,
 
     func pictureInPictureControllerDidStopPictureInPicture(
         _ controller: AVPictureInPictureController) {
+        player?.finishPictureInPictureIfNeeded()
     }
 
     func pictureInPictureController(_ controller: AVPictureInPictureController,
@@ -277,6 +292,7 @@ final class PiPDelegate: NSObject,
         let visible = "画中画启动失败：\(error.localizedDescription)。请确认系统画中画权限开启后重试"
         AppLog.shared.log(visible)
         DispatchQueue.main.async {
+            player?.finishPictureInPictureIfNeeded()
             StreamStore.shared.presentFeedback(visible)
             HUD.shared.show(visible, seconds: 3)
         }

@@ -180,6 +180,8 @@ final class LivePlayer: NSObject {
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+        unregisterActivePlayback()
+        releaseAudioSessionForInstance()
         watchdog?.cancel()
         watchdog = nil
         client?.onEvent = nil
@@ -230,8 +232,15 @@ final class LivePlayer: NSObject {
     private static let registryLock = NSLock()
     private static var registry: [String: WeakPlayer] = [:]
 
+    private static let audioSessionLock = NSLock()
+    private static var audioSessionUsers = 0
+    /// 退页自动画中画期间强持有播放器，避免 SwiftUI 页面释放后 PiP 一起消失。
+    static var pipRetainedPlayer: LivePlayer?
+
     /// 当前正在播放的 URL（含计数）；CoverFetcher 抓封面时跳过，避免与播放抢同一 token
     private static var activePlayCount: [String: Int] = [:]
+    private var registeredPlaybackURL: String?
+    private var audioSessionHeld = false
 
     static func isPlaying(url: String) -> Bool {
         registryLock.lock()
@@ -265,6 +274,7 @@ final class LivePlayer: NSObject {
         LivePlayer.startSeq += 1
         AppLog.shared.log("start 第\(LivePlayer.startSeq)次")
         stop()
+        resetForNewStream()
         running = true
         startedAt = Date()
         elapsed = 0
@@ -278,7 +288,7 @@ final class LivePlayer: NSObject {
         lastFpsAt = Date()
         displayView.reset()
         installRecorderLogging()
-        configureAudioSession()
+        acquireAudioSessionForInstance()
         setState(.connecting, nil)
 
         startWatchdog()
@@ -287,20 +297,86 @@ final class LivePlayer: NSObject {
         // 否则两条连接抢同一 token，服务端会关掉其中一条
         LivePlayer.preemptOtherPlayer(urlString: url.absoluteString, keep: self)
 
-        // 标记该 URL 正在播放（供 CoverFetcher 避让）
-        LivePlayer.registryLock.lock()
-        LivePlayer.activePlayCount[url.absoluteString, default: 0] += 1
-        LivePlayer.registryLock.unlock()
+        registerActivePlayback(url.absoluteString)
 
         connectOnly(url)
     }
 
+    /// 同一播放器切源 / 重连启动前清掉上一路流的状态，避免旧画面、旧计时、旧音频格式串味。
+    private func resetForNewStream() {
+        paused = false
+        useDirectDisplay = false
+        playStartedAt = nil
+        presentedCount = 0
+        directCount = 0
+        directErrors = 0
+        droppedFrames = 0
+        audioDecodeFails = 0
+        lastVideoAt = nil
+        lastSnapshot = nil
+        lastPixel = nil
+        pictureSize = .zero
+        triedQueryApp = false
+    }
+
+    private func registerActivePlayback(_ urlString: String) {
+        LivePlayer.registryLock.lock()
+        registeredPlaybackURL = urlString
+        LivePlayer.activePlayCount[urlString, default: 0] += 1
+        if LivePlayer.registry[urlString]?.value == nil {
+            LivePlayer.registry[urlString] = WeakPlayer(self)
+        }
+        LivePlayer.registryLock.unlock()
+    }
+
+    private func unregisterActivePlayback() {
+        LivePlayer.registryLock.lock()
+        if let urlString = registeredPlaybackURL {
+            if let n = LivePlayer.activePlayCount[urlString], n > 1 {
+                LivePlayer.activePlayCount[urlString] = n - 1
+            } else {
+                LivePlayer.activePlayCount.removeValue(forKey: urlString)
+                if LivePlayer.registry[urlString]?.value === self {
+                    LivePlayer.registry.removeValue(forKey: urlString)
+                }
+            }
+        }
+        registeredPlaybackURL = nil
+        LivePlayer.registryLock.unlock()
+    }
+
+    private func acquireAudioSessionForInstance() {
+        LivePlayer.audioSessionLock.lock()
+        if !audioSessionHeld {
+            if LivePlayer.audioSessionUsers == 0 {
+                let s = AVAudioSession.sharedInstance()
+                try? s.setCategory(.playback, mode: .moviePlayback,
+                                   options: [.allowAirPlay, .allowBluetoothHFP])
+                try? s.setActive(true)
+            }
+            LivePlayer.audioSessionUsers += 1
+            audioSessionHeld = true
+        }
+        LivePlayer.audioSessionLock.unlock()
+    }
+
+    private func releaseAudioSessionForInstance() {
+        LivePlayer.audioSessionLock.lock()
+        if audioSessionHeld {
+            audioSessionHeld = false
+            LivePlayer.audioSessionUsers -= 1
+            if LivePlayer.audioSessionUsers <= 0 {
+                LivePlayer.audioSessionUsers = 0
+                try? AVAudioSession.sharedInstance().setActive(
+                    false, options: [.notifyOthersOnDeactivation])
+            }
+        }
+        LivePlayer.audioSessionLock.unlock()
+    }
+
     /// 只建立连接（不重置播放状态），首次开播和自动重连共用
     private func connectOnly(_ url: URL) {
-        let low = url.absoluteString.lowercased()
-        let isFLV = (low.hasPrefix("http://") || low.hasPrefix("https://"))
-            && URLComponents(url: url, resolvingAgainstBaseURL: false)?.path.lowercased().hasSuffix(".flv") == true
-        if isFLV {
+        if StreamRouting.isHTTPFLV(url.absoluteString) {
             // HTTP-FLV：流式拉流 + FLV tag 解封装，复用同一套 ingest/解码链
             let f = FLVClient(url: url)
             f.onEvent = { [weak self] e in self?.handle(e) }
@@ -324,6 +400,8 @@ final class LivePlayer: NSObject {
         guard retryCount <= LivePlayer.maxRetries else {
             running = false
             stopRecordingAndSave("重连失败")
+            unregisterActivePlayback()
+            releaseAudioSessionForInstance()
             setState(.closed, "重连 \(LivePlayer.maxRetries) 次均失败：请检查网络或地址是否有效，然后点“重连”重试")
             return
         }
@@ -385,14 +463,8 @@ final class LivePlayer: NSObject {
         LivePlayer.stopSeq += 1
         AppLog.shared.log("stop 第\(LivePlayer.stopSeq)次")
         running = false
-        // 取消该 URL 的播放标记（供 CoverFetcher 避让）
-        if let u = currentURL {
-            LivePlayer.registryLock.lock()
-            if let n = LivePlayer.activePlayCount[u], n > 0 {
-                LivePlayer.activePlayCount[u] = n - 1
-            }
-            LivePlayer.registryLock.unlock()
-        }
+        unregisterActivePlayback()
+        releaseAudioSessionForInstance()
         watchdog?.cancel()
         watchdog = nil
         retryTask?.cancel()
@@ -406,13 +478,13 @@ final class LivePlayer: NSObject {
         client = nil
         if recorder.isRecording { recorder.stop() }
         recordStartedAt = nil
-        pipController?.stopPictureInPicture()
-        pipController = nil
+        if LivePlayer.pipRetainedPlayer !== self {
+            pipController?.stopPictureInPicture()
+            pipController = nil
+        }
         teardownVideo()
         teardownAudio()
         displayView.reset()
-        try? AVAudioSession.sharedInstance().setActive(false,
-                                                      options: [.notifyOthersOnDeactivation])
         setState(.idle, nil)
     }
 
@@ -471,6 +543,8 @@ final class LivePlayer: NSObject {
         case .failed(let msg):
             running = false
             stopRecordingAndSave("播放失败")
+            unregisterActivePlayback()
+            releaseAudioSessionForInstance()
             setState(.failed, msg)
             AppLog.shared.post("播放失败：\(msg)")
 
@@ -1197,12 +1271,6 @@ final class LivePlayer: NSObject {
         attachRecorderCallbacks()
     }
 
-    private func configureAudioSession() {
-        let s = AVAudioSession.sharedInstance()
-        try? s.setCategory(.playback, mode: .moviePlayback,
-                           options: [.allowAirPlay, .allowBluetoothHFP])
-        try? s.setActive(true)
-    }
 }
 
 /// 承载 AVSampleBufferDisplayLayer 的显示视图

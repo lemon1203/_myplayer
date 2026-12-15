@@ -43,7 +43,13 @@ final class AppLog {
 
     /// 广播一条给"消息中心"的记录
     func post(_ text: String) {
-        NotificationCenter.default.post(name: .playerMessage, object: text)
+        if Thread.isMainThread {
+            NotificationCenter.default.post(name: .playerMessage, object: text)
+        } else {
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .playerMessage, object: text)
+            }
+        }
     }
 
     func clear() {

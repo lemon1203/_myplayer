@@ -109,9 +109,7 @@ struct MyPlayerApp: App {
             UserDefaults.standard.set(false, forKey: "readClipboard")
         }
         // 把设置里的开关同步给 AppDelegate
-        AppDelegate.allowRotation = UserDefaults.standard.object(forKey: "autoRotate") == nil
-            ? true
-            : UserDefaults.standard.bool(forKey: "autoRotate")
+        syncAutoRotateFromDefaults()
     }
 
     var body: some Scene {
@@ -124,7 +122,7 @@ struct MyPlayerApp: App {
                 .onChange(of: scenePhase) { phase in
                     if phase == .active {
                         // 每次回到前台，按设置决定是否看剪贴板
-                        AppDelegate.allowRotation = UserDefaults.standard.bool(forKey: "autoRotate")
+                        syncAutoRotateFromDefaults()
                         ThemeManager.shared.refreshSystemScheme()
                         checkClipboardIfAllowed()
                     }
@@ -133,6 +131,13 @@ struct MyPlayerApp: App {
     }
 
     // MARK: - URL Scheme 导入
+
+    private func syncAutoRotateFromDefaults() {
+        let d = UserDefaults.standard
+        AppDelegate.allowRotation = d.object(forKey: "autoRotate") == nil
+            ? true
+            : d.bool(forKey: "autoRotate")
+    }
 
     private func handleIncoming(_ url: URL) {
         // 诊断：记录跳转原始 URL + 解析出的元数据，确认多彩 payload 里有没有房间名/主播名
@@ -185,6 +190,12 @@ struct MyPlayerApp: App {
 
         let pb = UIPasteboard.general
         guard pb.hasStrings, let s = pb.string else { return }
+
+        // 同一段剪贴板内容只处理一次：反复回前台不再重复导入或重复提示。
+        let d = UserDefaults.standard
+        let fingerprint = s.stableHash
+        if d.string(forKey: "lastHandledClipboard") == fingerprint { return }
+        d.set(fingerprint, forKey: "lastHandledClipboard")
 
         if s.hasPrefix("iplayer2://") {
             if let u = URL(string: s) {
