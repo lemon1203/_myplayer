@@ -601,6 +601,7 @@ struct ShotsView: View {
 
     /// 文件夹首页：始终保留在底层，详情页自定义右滑返回时可以实时露出真实首页内容。
     private var homeScroll: some View {
+        ZStack {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
@@ -611,9 +612,7 @@ struct ShotsView: View {
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 4)
-                if store.shots.isEmpty {
-                    emptyBlock
-                } else {
+                if !store.shots.isEmpty {
                     // 首页：按房间分组的列表行（照 iPlayer）
                     LazyVStack(spacing: 10) {
                         ForEach(store.groups(.shots)) { g in
@@ -628,6 +627,12 @@ struct ShotsView: View {
             .padding(.bottom, 110)
         }
         .scrollIndicators(.hidden)
+            if store.shots.isEmpty {
+                // 原生系统空状态：在导航栏与 tab bar 之间自动居中。
+                emptyBlock
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
         .onAppear { store.reload() }
     }
 
@@ -959,16 +964,9 @@ struct ShotsView: View {
     }
 
     private var emptyBlock: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "photo.on.rectangle.angled")
-                .font(.largeTitle)
-                .foregroundStyle(Theme.textTertiary)
-            Text("播放时点截图按钮，画面会存到这里")
-                .font(.footnote)
-                .foregroundStyle(Theme.textTertiary)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 120)
+        ContentUnavailableView("暂无截图",
+                               systemImage: "photo.on.rectangle.angled",
+                               description: Text("播放时点截图按钮，画面会存到这里"))
     }
 
     private func toastView(_ t: String) -> some View {
@@ -1463,6 +1461,7 @@ struct RecordsView: View {
 
     /// 录像首页：保留在底层，详情右滑返回时实时露出真实首页。
     private var homeScroll: some View {
+        ZStack {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
@@ -1473,9 +1472,7 @@ struct RecordsView: View {
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 4)
-                if store.records.isEmpty {
-                    emptyBlock
-                } else {
+                if !store.records.isEmpty {
                     LazyVStack(spacing: 10) {
                         ForEach(store.groups(.records)) { g in
                             FolderRow(group: g, kind: "录像", isShot: false) {
@@ -1489,6 +1486,11 @@ struct RecordsView: View {
             .padding(.bottom, 110)
         }
         .scrollIndicators(.hidden)
+            if store.records.isEmpty {
+                emptyBlock
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
         .onAppear { store.reload() }
     }
 
@@ -1814,16 +1816,9 @@ struct RecordsView: View {
     }
 
     private var emptyBlock: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "film.stack")
-                .font(.largeTitle)
-                .foregroundStyle(Theme.textTertiary)
-            Text("播放时点录制按钮，文件会存到这里")
-                .font(.footnote)
-                .foregroundStyle(Theme.textTertiary)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 120)
+        ContentUnavailableView("暂无录像",
+                               systemImage: "film.stack",
+                               description: Text("播放时点录制按钮，文件会存到这里"))
     }
 
     private func durationText(_ s: Double) -> String {

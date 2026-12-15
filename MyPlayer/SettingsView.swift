@@ -32,180 +32,162 @@ struct SettingsView: View {
     @State private var toast: String?
 
     var body: some View {
-        ZStack(alignment: .top) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-
-                    Text("设置")
-                        .font(.largeTitle.weight(.bold))
-                        .foregroundStyle(Theme.textPrimary)
-                        .padding(.horizontal, 20)
-                        .padding(.top, 14)
-
-                    Text("欢迎使用 MyPlayer")
-                        .font(.footnote)
-                        .foregroundStyle(Theme.textSecondary)
-                        .padding(.horizontal, 24)
-
-                    // 通用
-                    group("通用") {
+        NavigationStack {
+            ZStack(alignment: .top) {
+                List {
+                    Section("通用") {
                         Button { showAppearance = true } label: {
-                            SettingRow(symbol: "paintbrush.fill", title: "主题外观") {
-                                HStack(spacing: 8) {
-                                    Text(tm.appearanceLabel)
-                                        .font(.subheadline)
-                                        .foregroundStyle(Theme.textSecondary)
-                                    Circle().fill(tm.accent).frame(width: 15, height: 15)
-                                    chevron
-                                }
+                            HStack(spacing: 12) {
+                                settingsLabel("主题外观", symbol: "paintbrush.fill")
+                                Spacer(minLength: 8)
+                                Text(tm.appearanceLabel).foregroundStyle(.secondary)
+                                Circle().fill(tm.accent).frame(width: 15, height: 15)
+                                chevron
                             }
                         }
                         .buttonStyle(.plain)
-                        RowDivider()
 
-                        SettingRow(symbol: "doc.on.clipboard",
-                                   title: "读取剪贴板",
-                                   highlighted: readClipboard) {
-                            Toggle("", isOn: $readClipboard)
-                                .labelsHidden()
-                                .tint(Theme.accentAccessible)
-                                .accessibilityLabel("读取剪贴板")
-                        }
-                        RowDivider()
+                        Toggle("读取剪贴板", isOn: $readClipboard)
+                            .tint(Theme.accentAccessible)
 
                         Button { showCoverSettings = true } label: {
-                            SettingRow(symbol: "photo", title: "封面设置") {
-                                HStack(spacing: 5) {
-                                    Text(intervalLabel(coverRefresh))
-                                        .font(.subheadline)
-                                        .foregroundStyle(Theme.textSecondary)
-                                    chevron
-                                }
+                            HStack(spacing: 12) {
+                                settingsLabel("封面设置", symbol: "photo")
+                                Spacer(minLength: 8)
+                                Text(intervalLabel(coverRefresh)).foregroundStyle(.secondary)
+                                chevron
                             }
                         }
                         .buttonStyle(.plain)
-                        RowDivider()
 
                         Button { showOnlineStatus = true } label: {
-                            SettingRow(symbol: "antenna.radiowaves.left.and.right", title: "在线状态检测") {
-                                HStack(spacing: 5) {
-                                    Text("\(onlineInterval)秒")
-                                        .font(.subheadline)
-                                        .foregroundStyle(Theme.textSecondary)
-                                    chevron
-                                }
+                            HStack(spacing: 12) {
+                                settingsLabel("在线状态检测", symbol: "antenna.radiowaves.left.and.right")
+                                Spacer(minLength: 8)
+                                Text("\(onlineInterval)秒").foregroundStyle(.secondary)
+                                chevron
                             }
                         }
                         .buttonStyle(.plain)
-                        RowDivider()
-
                     }
 
-                    // 播放设置（顺序与 iPlayer 截图一致）
-                    group("播放设置") {
-
-                        SettingRow(symbol: "cpu", title: "强制硬件解码",
-                                   subtitle: forceHWDecode ? "固定使用硬件解码" : "由系统自动选择") {
-                            Toggle("", isOn: $forceHWDecode)
-                                .labelsHidden()
-                                .tint(Theme.accentAccessible)
-                                .accessibilityLabel("强制硬件解码")
+                    Section {
+                        Toggle(isOn: $forceHWDecode) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("强制硬件解码")
+                                Text(forceHWDecode ? "固定使用硬件解码" : "由系统自动选择")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                         }
-                        RowDivider()
+                        .tint(Theme.accentAccessible)
+                        .accessibilityLabel("强制硬件解码")
 
-                        SettingRow(symbol: "rotate.right", title: "自动旋转",
-                                   subtitle: autoRotate ? "随设备旋转" : "已锁定竖屏") {
-                            Toggle("", isOn: $autoRotate)
-                                .labelsHidden()
-                                .tint(Theme.accentAccessible)
-                                .accessibilityLabel("自动旋转")
+                        Toggle(isOn: $autoRotate) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("自动旋转")
+                                Text(autoRotate ? "随设备旋转" : "已锁定竖屏")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                         }
-                        RowDivider()
+                        .tint(Theme.accentAccessible)
+                        .accessibilityLabel("自动旋转")
 
-                        SettingRow(symbol: "record.circle", title: "后台录播") {
-                            Toggle("", isOn: $bgRecord)
-                                .labelsHidden()
-                                .tint(Theme.accentAccessible)
-                                .accessibilityLabel("后台录播")
-                        }
-                        RowDivider()
-
-                        SettingRow(symbol: "pip.exit", title: "退出自动画中画") {
-                            Toggle("", isOn: $exitAutoPiP)
-                                .labelsHidden()
-                                .tint(Theme.accentAccessible)
-                                .accessibilityLabel("退出自动画中画")
-                        }
-                        RowDivider()
-
-                        SettingRow(symbol: "pip.enter", title: "后台自动画中画") {
-                            Toggle("", isOn: $backgroundAutoPiP)
-                                .labelsHidden()
-                                .tint(Theme.accentAccessible)
-                                .accessibilityLabel("后台自动画中画")
-                        }
-                        RowDivider()
+                        Toggle("后台录播", isOn: $bgRecord)
+                            .tint(Theme.accentAccessible)
+                        Toggle("退出自动画中画", isOn: $exitAutoPiP)
+                            .tint(Theme.accentAccessible)
+                        Toggle("后台自动画中画", isOn: $backgroundAutoPiP)
+                            .tint(Theme.accentAccessible)
 
                         Button { showMatrix = true } label: {
-                            SettingRow(symbol: "square.grid.3x3", title: "矩阵设置") { chevron }
+                            HStack(spacing: 12) {
+                                settingsLabel("矩阵设置", symbol: "square.grid.3x3")
+                                Spacer(minLength: 8)
+                                chevron
+                            }
                         }
                         .buttonStyle(.plain)
+                    } header: {
+                        Text("播放设置")
+                    } footer: {
+                        Text("自动旋转受限于系统旋转锁定")
                     }
 
-                    Text("自动旋转受限于系统旋转锁定")
-                        .font(.caption2)
-                        .foregroundStyle(Theme.textTertiary)
-                        .padding(.horizontal, 24)
-
-                    // URL-SCHEME
-                    group("URL-SCHEME") {
+                    Section("URL-SCHEME") {
                         Button { showURLScheme = true } label: {
-                            SettingRow(symbol: "link", title: "URL-SCHEME") { chevron }
+                            HStack(spacing: 12) {
+                                settingsLabel("URL-SCHEME", symbol: "link")
+                                Spacer(minLength: 8)
+                                chevron
+                            }
                         }
                         .buttonStyle(.plain)
                     }
 
-                    // 消息与通知
-                    group("消息与通知") {
+                    Section("消息与通知") {
                         Button { showMessages = true } label: {
-                            SettingRow(symbol: "bell.fill", title: "消息中心") { chevron }
+                            HStack(spacing: 12) {
+                                settingsLabel("消息中心", symbol: "bell.fill")
+                                Spacer(minLength: 8)
+                                chevron
+                            }
                         }
                         .buttonStyle(.plain)
                     }
 
-                    // 系统
-                    group("系统") {
+                    Section {
                         Button { showStorage = true } label: {
-                            SettingRow(symbol: "internaldrive.fill", title: "存储空间") { chevron }
+                            HStack(spacing: 12) {
+                                settingsLabel("存储空间", symbol: "internaldrive.fill")
+                                Spacer(minLength: 8)
+                                chevron
+                            }
                         }
                         .buttonStyle(.plain)
-                        RowDivider()
 
+                        Button { showAbout = true } label: {
+                            HStack(spacing: 12) {
+                                settingsLabel("关于 MyPlayer", symbol: "info.circle.fill")
+                                Spacer(minLength: 8)
+                                chevron
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    } header: {
+                        Text("系统")
+                    } footer: {
+                        Text("当前版本：\(appVersion)")
                     }
-
-                    Text("当前版本：\(appVersion)")
-                        .font(.caption2)
-                        .foregroundStyle(Theme.textTertiary)
-                        .padding(.horizontal, 24)
-                        .padding(.bottom, 110)
                 }
-                .padding(.top, 4)
-            }
-            .scrollIndicators(.hidden)
+                .listStyle(.insetGrouped)
 
-            if let t = toast { toastView(t) }
+                if let t = toast { toastView(t) }
+            }
+            .navigationTitle("设置")
+            .navigationBarTitleDisplayMode(.large)
+            .tint(Theme.accentAccessible)
+            .onChange(of: autoRotate) { v in
+                AppDelegate.allowRotation = v
+            }
+            .sheet(isPresented: $showAppearance) { AppearanceSettingsView() }
+            .sheet(isPresented: $showMatrix) { matrixSheet }
+            .sheet(isPresented: $showCoverSettings) { CoverSettingsView().environmentObject(store) }
+            .sheet(isPresented: $showOnlineStatus) { OnlineStatusSettingsView().environmentObject(store) }
+            .sheet(isPresented: $showURLScheme) { urlSchemeSheet }
+            .sheet(isPresented: $showMessages) { messagesSheet }
+            .sheet(isPresented: $showStorage) { StorageView() }
+            .sheet(isPresented: $showAbout) { infoSheet("关于", "MyPlayer\n\(appVersion)") }
         }
-        .onChange(of: autoRotate) { v in
-            AppDelegate.allowRotation = v
+    }
+
+    /// 原生 List 行内 Label：标题走系统 primary，图标用主题强调色，行本身由系统 List 绘制。
+    private func settingsLabel(_ title: String, symbol: String) -> some View {
+        Label {
+            Text(title).foregroundStyle(Theme.textPrimary)
+        } icon: {
+            Image(systemName: symbol).foregroundStyle(Theme.accentAccessible)
         }
-        .sheet(isPresented: $showAppearance) { AppearanceSettingsView() }
-        .sheet(isPresented: $showMatrix) { matrixSheet }
-        .sheet(isPresented: $showCoverSettings) { CoverSettingsView().environmentObject(store) }
-        .sheet(isPresented: $showOnlineStatus) { OnlineStatusSettingsView().environmentObject(store) }
-        .sheet(isPresented: $showURLScheme) { urlSchemeSheet }
-        .sheet(isPresented: $showMessages) { messagesSheet }
-        .sheet(isPresented: $showStorage) { StorageView() }
-        .sheet(isPresented: $showAbout) { infoSheet("关于", "MyPlayer\n\(appVersion)") }
+        .labelStyle(.titleAndIcon)
     }
 
     // MARK: - 外观
@@ -272,11 +254,7 @@ struct SettingsView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { showMessages = false } label: {
                         Image(systemName: "chevron.left")
-                            .font(.headline.weight(.semibold))
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
                     }
-                    .foregroundStyle(Theme.accentAccessible)
                     .accessibilityLabel("返回")
                 }
                 // 右侧清空
@@ -306,26 +284,9 @@ struct SettingsView: View {
 
     // MARK: - 通用组件
 
-    @ViewBuilder
     private func sheetScaffold<C: View>(_ title: String, @ViewBuilder content: () -> C) -> some View {
-        ZStack {
-            Theme.bgGradient.ignoresSafeArea()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    Text(title)
-                        .font(.headline)
-                        .foregroundStyle(Theme.textPrimary)
-                        .padding(.horizontal, 24)
-                        .padding(.top, 12)
-                    content()
-                        .padding(.horizontal, 20)
-                    Spacer(minLength: 30)
-                }
-            }
-        }
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
-        .preferredColorScheme(tm.preferredColorScheme)
+        NativeInfoSheet(title: title, content: content())
+            .preferredColorScheme(tm.preferredColorScheme)
     }
 
     private func infoSheet(_ title: String, _ body: String) -> some View {
@@ -335,22 +296,6 @@ struct SettingsView: View {
                 .foregroundStyle(Theme.textSecondary)
                 .lineSpacing(4)
                 .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    @ViewBuilder
-    private func group<C: View>(_ title: String, @ViewBuilder content: () -> C) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(.footnote)
-                .foregroundStyle(Theme.textTertiary)
-                .textCase(.uppercase)
-                .kerning(0.4)
-                .padding(.horizontal, 24)
-            GlassCard(radius: Theme.cardRadius) {
-                VStack(spacing: 0) { content() }
-            }
-            .padding(.horizontal, 20)
         }
     }
 
@@ -426,11 +371,7 @@ struct SettingsView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { showMatrix = false } label: {
                         Image(systemName: "chevron.left")
-                            .font(.headline.weight(.semibold))
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
                     }
-                    .foregroundStyle(Theme.accentAccessible)
                     .accessibilityLabel("返回")
                 }
             }
@@ -520,4 +461,40 @@ struct SettingsView: View {
         return "v\(v) (\(b))"
     }
 
+}
+
+/// URL-SCHEME / 关于等说明性 sheet：原生 NavigationStack + toolbar，不再自绘标题和关闭入口。
+private struct NativeInfoSheet<Content: View>: View {
+    @Environment(\.dismiss) private var dismiss
+    let title: String
+    let content: Content
+
+    init(title: String, content: Content) {
+        self.title = title
+        self.content = content
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    content
+                        .padding(.horizontal, 20)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.top, 12)
+                .padding(.bottom, 30)
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                        .accessibilityLabel("完成")
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
 }

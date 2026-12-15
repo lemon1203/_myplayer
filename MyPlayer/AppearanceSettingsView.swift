@@ -38,9 +38,6 @@ struct AppearanceSettingsView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: {
                         Image(systemName: "xmark")
-                            .font(.body.weight(.medium))
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
                     }
                     .accessibilityLabel("关闭")
                 }

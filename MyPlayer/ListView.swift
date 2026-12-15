@@ -73,12 +73,14 @@ struct MediaView: View {
     var body: some View {
         NavigationStack {
         ZStack(alignment: .top) {
+            if visibleItems.isEmpty {
+                // 系统原生空状态组件：自动在当前导航栏与 tab bar 之间的可用区域水平 + 垂直居中。
+                emptyState
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    if visibleItems.isEmpty {
-                        emptyState
-                            .padding(.top, 90)
-                    } else if groupByPlatform {
+                    if groupByPlatform {
                         ForEach(groupedItems) { g in
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(g.name)
@@ -106,6 +108,7 @@ struct MediaView: View {
                 .padding(.bottom, 110)
             }
             .scrollIndicators(.hidden)
+            }
 
             if let t = toast {
                 if undoAction != nil { undoToastView(t) } else { toastView(t) }
@@ -710,37 +713,24 @@ struct MediaView: View {
 
     // MARK: - 空状态
 
+    @ViewBuilder
     private var emptyState: some View {
-        // 正常模式的空状态不暴露"有隐藏项"；隐藏模式用专门的文案
-        VStack(spacing: 16) {
-            Image(systemName: showHiddenMode ? "eye.slash" : "play.slash")
-                .font(.largeTitle)
-                .foregroundStyle(Theme.textTertiary)
-
-            VStack(spacing: 7) {
-                Text(showHiddenMode ? "暂无隐藏数据" : "媒体库空空如也")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(Theme.textPrimary)
-                Text(showHiddenMode
-                     ? "你隐藏的播放地址将会安全地存放在这里"
-                     : "点击下方按钮或右上角 + 添加新的播放流")
-                    .font(.footnote)
-                    .foregroundStyle(Theme.textSecondary)
-                    .multilineTextAlignment(.center)
-            }
-
-            if !showHiddenMode {
-            Button { showAdd = true } label: {
-                Label("添加数据", systemImage: "plus")
-                .font(.headline)
-                .foregroundStyle(Theme.textPrimary)
-            }
-            .buttonStyle(.glass)
-            .padding(.top, 6)
+        if showHiddenMode {
+            ContentUnavailableView("暂无隐藏数据",
+                                   systemImage: "eye.slash",
+                                   description: Text("你隐藏的播放地址将会安全地存放在这里"))
+        } else {
+            ContentUnavailableView {
+                Label("媒体库空空如也", systemImage: "play.slash")
+            } description: {
+                Text("点击下方按钮或右上角 + 添加新的播放流")
+            } actions: {
+                Button { showAdd = true } label: {
+                    Label("添加数据", systemImage: "plus")
+                }
+                .buttonStyle(.glass)
             }
         }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 40)
     }
 
     // MARK: - 提示
@@ -824,32 +814,9 @@ struct AddStreamView: View {
     }
 
     var body: some View {
+        NavigationStack {
         ZStack {
             Theme.bgGradient.ignoresSafeArea()
-
-            VStack(spacing: 0) {
-                // 顶部
-                HStack {
-                    PlayerCircleButton(symbol: "xmark", label: "关闭",
-                                       tint: Theme.accentAccessible) { dismiss() }
-
-                    Spacer()
-                    Text(editing ? "修改配置" : "添加地址")
-                        .font(.headline)
-                        .foregroundStyle(Theme.textPrimary)
-                    Spacer()
-
-                    Button("保存") { save() }
-                        .font(.subheadline.weight(.semibold))
-                        .frame(minHeight: 44)
-                        .padding(.horizontal, 12)
-                        .buttonStyle(.borderedProminent)
-                        .tint(canSave ? Theme.accent : Theme.textTertiary)
-                        .disabled(!canSave)
-                        .accessibilityLabel("保存")
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
 
                 ScrollView {
                     VStack(spacing: 16) {
@@ -916,7 +883,25 @@ struct AddStreamView: View {
                     .padding(.top, 18)
                     .padding(.bottom, 40)
                 }
+        }
+        .navigationTitle(editing ? "修改配置" : "添加地址")
+        .navigationBarTitleDisplayMode(.inline)
+        .tint(Theme.accentAccessible)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark")
+                }
+                .accessibilityLabel("关闭")
             }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("保存") { save() }
+                    .buttonStyle(.glassProminent)
+                    .tint(canSave ? Theme.accent : Theme.textTertiary)
+                    .disabled(!canSave)
+                    .accessibilityLabel("保存")
+            }
+        }
         }
         // 跟随用户外观；之前强制 dark 会让浅色模式下系统 placeholder 变白看不见。
         .preferredColorScheme(tm.preferredColorScheme)
