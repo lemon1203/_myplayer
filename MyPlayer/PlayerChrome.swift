@@ -112,7 +112,10 @@ struct PlayerCircleButton: View {
         if overMedia {
             // 覆盖视频的自定义媒体 chrome：固定深色玻璃，沿用自绘层。
             Button(action: action) {
-                icon(media: true).playerChromeCircle()
+                symbolImage
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
+                    .playerChromeCircle()
             }
             .buttonStyle(.plain)
             .accessibilityLabel(label)
@@ -120,20 +123,17 @@ struct PlayerCircleButton: View {
             // 普通主页 / 文件夹圆形按钮：交给 iOS 26 原生 GlassButtonStyle，
             // 符号大小、玻璃、按压态与命中由系统负责，不再用 liquidCircle 仿制。
             Button(action: action) {
-                icon(media: false)
+                symbolImage
             }
             .buttonStyle(.glass)
             .accessibilityLabel(label)
         }
     }
 
-    private func icon(media _: Bool) -> some View {
+    private var symbolImage: some View {
         Image(systemName: symbol)
-            // 普通页面按钮虽然改用系统 GlassButtonStyle 负责外壳与命中，符号本身仍用标准 body 档；
-            // 之前写成 headline 会让文件夹返回箭头明显变大。媒体叠层同样保持 body。
             .font(.body.weight(.semibold))
             .foregroundStyle(tint)
-            .frame(width: 44, height: 44)
             .contentShape(Circle())
     }
 }
@@ -200,12 +200,10 @@ struct SelectionToggleButton: View {
                         .foregroundStyle(Theme.accentAccessible)
                 }
             }
-            .frame(width: 44, height: 44)
             .contentShape(Circle())
         }
         .buttonStyle(.glass)
         .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.45)
         .accessibilityLabel(label)
         .accessibilityValue(isOn ? "已选中内容" : "未选中内容")
         .accessibilityAddTraits(isOn ? AccessibilityTraits.isSelected : AccessibilityTraits())

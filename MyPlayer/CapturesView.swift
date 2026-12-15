@@ -398,7 +398,8 @@ struct CaptureFolderHeader: View {
             Spacer(minLength: 0)
 
             if selecting {
-                HStack(spacing: 0) {
+                GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 8) {
                     Menu {
                         Button { onShare() } label: {
                             Label("分享", systemImage: "square.and.arrow.up")
@@ -418,44 +419,28 @@ struct CaptureFolderHeader: View {
                         }
                     } label: {
                         Image(systemName: "ellipsis.circle")
-                            .font(.headline.weight(.semibold))
+                            .font(.body.weight(.semibold))
                             .foregroundStyle(selectedCount > 0
                                              ? Theme.accentAccessible
                                              : Theme.textTertiary)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.glass)
                     .disabled(selectedCount == 0)
                     .tint(selectedCount > 0 ? Theme.accentAccessible : Theme.textTertiary)
                     .accessibilityLabel("更多操作")
 
-                    Rectangle()
-                        .fill(Theme.divider)
-                        .frame(width: 0.5, height: 20)
-                        .padding(.horizontal, 2)
-
                     Button(action: onExitSelection) {
                         Image(systemName: "xmark")
-                            .font(.headline.weight(.semibold))
+                            .font(.body.weight(.semibold))
                             .foregroundStyle(Theme.accentAccessible)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.glass)
                     .accessibilityLabel("退出选择")
                 }
-                .frame(height: 44)
-                .liquidCapsule()
-            } else {
-                Button(action: onEnterSelection) {
-                    FolderUpArrowIcon()
-                        .foregroundStyle(Theme.accentAccessible)
-                        .frame(width: 44, height: 44)
-                        .liquidCircle()
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("选择内容")
+            } else {
+                PlayerCircleButton(symbol: "arrow.up.folder", label: "选择内容",
+                                   tint: Theme.accentAccessible, action: onEnterSelection)
             }
         }
         .padding(.horizontal, 16).padding(.top, 10)
@@ -463,15 +448,6 @@ struct CaptureFolderHeader: View {
     }
 
     private var allSelected: Bool { total > 0 && selectedCount == total }
-}
-
-/// 初始详情页右上按钮：SF Symbols 7 系统图标 `arrow.up.folder`（iOS 26+）。
-struct FolderUpArrowIcon: View {
-    var body: some View {
-        Image(systemName: "arrow.up.folder")
-            .font(.title3.weight(.medium))
-            .accessibilityHidden(true)
-    }
 }
 
 /// 录像缩略图缓存（内存）
@@ -766,12 +742,10 @@ struct ShotsView: View {
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")
-                    .font(.headline.weight(.semibold))
+                    .font(.body.weight(.semibold))
                     .foregroundStyle(Theme.textPrimary)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.glass)
             .disabled(store.shots.isEmpty)
             .accessibilityLabel("截图库更多操作")
         }
@@ -1544,12 +1518,10 @@ struct RecordsView: View {
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")
-                    .font(.headline.weight(.semibold))
+                    .font(.body.weight(.semibold))
                     .foregroundStyle(Theme.textPrimary)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.glass)
             .disabled(store.records.isEmpty)
             .accessibilityLabel("录像库更多操作")
         }
@@ -1656,6 +1628,8 @@ struct RecordsView: View {
                 FolderRecordThumb(url: url)
             }
             .clipped()
+            // 与截图方格 / 媒体库卡片统一：缩略图本体裁出圆角，选择圆环与底部文字仍作为上层叠层。
+            .clipShape(RoundedRectangle(cornerRadius: Theme.innerRadius, style: .continuous))
             .overlay(alignment: .topTrailing) {
                 if selecting {
                     SelectRing(isSelected: picked.contains(url), size: 20)
@@ -1673,7 +1647,7 @@ struct RecordsView: View {
                 .shadow(color: .black.opacity(0.6), radius: 1)
                 .padding(6)
             }
-            .contentShape(Rectangle())
+            .contentShape(RoundedRectangle(cornerRadius: Theme.innerRadius, style: .continuous))
             .onTapGesture {
                 if selecting {
                     if picked.contains(url) { picked.remove(url) } else { picked.insert(url) }

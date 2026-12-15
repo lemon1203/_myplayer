@@ -274,20 +274,19 @@ struct MediaView: View {
                                           action: toggleSelectAllVisible,
                                           enabled: !visibleItems.isEmpty)
                     Spacer()
-                    HStack(spacing: 0) {
-                        editAction("square.and.arrow.up", label: "分享", enabled: !selected.isEmpty) {
-                            shareSelected()
-                        }
-                        editAction("trash", label: "删除", role: .destructive, enabled: !selected.isEmpty) {
-                            deleteSelected()
-                        }
-                        editAction("xmark", label: "退出编辑", enabled: true) {
-                            exitEditMode()
+                    GlassEffectContainer(spacing: 8) {
+                        HStack(spacing: 8) {
+                            editAction("square.and.arrow.up", label: "分享", enabled: !selected.isEmpty) {
+                                shareSelected()
+                            }
+                            editAction("trash", label: "删除", role: .destructive, enabled: !selected.isEmpty) {
+                                deleteSelected()
+                            }
+                            editAction("xmark", label: "退出编辑", enabled: true) {
+                                exitEditMode()
+                            }
                         }
                     }
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 3)
-                    .liquidCapsule()
                 }
             }
 
@@ -299,7 +298,8 @@ struct MediaView: View {
                 Spacer()
 
                 if !editMode {
-                    HStack(spacing: 0) {
+                    GlassEffectContainer(spacing: 8) {
+                    HStack(spacing: 8) {
                         headerButton("plus", label: "添加") { showAdd = true }
                         headerButton("square.grid.2x2", label: "矩阵播放") { showNativeMatrix = true }
 
@@ -349,16 +349,13 @@ struct MediaView: View {
 
                         } label: {
                             Image(systemName: showHiddenMode ? "eye.slash" : "ellipsis.circle")
-                                .font(.headline.weight(.semibold))
+                                .font(.body.weight(.semibold))
                                 .foregroundStyle(Theme.accentAccessible)
-                                .frame(width: 44, height: 44)
-                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.glass)
                         .accessibilityLabel(showHiddenMode ? "退出隐藏模式" : "更多")
                     }
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 3)
-                    .liquidCapsule()
+                    }
                 }
             }
         }
@@ -435,11 +432,10 @@ struct MediaView: View {
                             action: @escaping () -> Void) -> some View {
         Button(role: role, action: action) {
             Image(systemName: symbol)
-                .font(.headline.weight(.semibold))
+                .font(.body.weight(.semibold))
                 .foregroundStyle(enabled ? Theme.accent : Theme.textTertiary)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
         }
+        .buttonStyle(.glass)
         .disabled(!enabled)
         .accessibilityLabel(label)
     }
@@ -447,11 +443,10 @@ struct MediaView: View {
     private func headerButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.headline.weight(.semibold))
+                .font(.body.weight(.semibold))
                 .foregroundStyle(Theme.accentAccessible)
-                .frame(width: 44, height: 44)      // 与全站按钮统一的 44pt 触控区
-                .contentShape(Rectangle())
         }
+        .buttonStyle(.glass)
         .accessibilityLabel(label)
     }
 
@@ -650,16 +645,11 @@ struct MediaView: View {
 
             if !showHiddenMode {
             Button { showAdd = true } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "plus")
-                        .font(.caption.weight(.semibold))
-                    Text("添加数据")
-                        .font(.subheadline.weight(.semibold))
-                }
-                .padding(.horizontal, 24).padding(.vertical, 13)
+                Label("添加数据", systemImage: "plus")
+                .font(.headline)
                 .foregroundStyle(Theme.textPrimary)
-                .liquidCapsule()
             }
+            .buttonStyle(.glass)
             .padding(.top, 6)
             }
         }
@@ -754,15 +744,8 @@ struct AddStreamView: View {
             VStack(spacing: 0) {
                 // 顶部
                 HStack {
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark")
-                            .font(.headline.weight(.semibold))
-                        .foregroundStyle(Theme.accentAccessible)
-                        .frame(width: 44, height: 44)
-                        .liquidCircle()
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("关闭")
+                    PlayerCircleButton(symbol: "xmark", label: "关闭",
+                                       tint: Theme.accentAccessible) { dismiss() }
 
                     Spacer()
                     Text(editing ? "修改配置" : "添加地址")
