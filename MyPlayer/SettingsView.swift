@@ -231,7 +231,7 @@ struct SettingsView: View {
                     .foregroundStyle(Theme.textSecondary)
 
                 VStack(alignment: .leading, spacing: 8) {
-                    fieldLine("核心", "url[必填]、platform、remark、aesKey")
+                    fieldLine("核心", "url[必填]、platform、remark")
                     fieldLine("房间", "roomName、roomId、anchorName、anchorId")
                     fieldLine("界面", "coverImage、hot、type、typeInfo、typeImage、typeColor、autoUpdateJS")
                 }

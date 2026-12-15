@@ -16,7 +16,6 @@ extension StreamItem {
 
         platform  = (try? c.decodeIfPresent(String.self, forKey: .platform)) ?? nil
         remark    = (try? c.decodeIfPresent(String.self, forKey: .remark)) ?? nil
-        aesKey    = (try? c.decodeIfPresent(String.self, forKey: .aesKey)) ?? nil
 
         roomName   = (try? c.decodeIfPresent(String.self, forKey: .roomName)) ?? nil
         roomId     = (try? c.decodeIfPresent(String.self, forKey: .roomId)) ?? nil
@@ -62,7 +61,6 @@ struct StreamItem: Identifiable, Codable, Equatable {
     var url: String
     var platform: String?
     var remark: String?
-    var aesKey: String?
 
     // 房间
     var roomName: String?
@@ -96,8 +94,9 @@ struct StreamItem: Identifiable, Codable, Equatable {
         return url
     }
 
-    /// 卡片第一行（小字）：主播名，没有就用平台名
+    /// 卡片第一行（小字）：备注优先，其次主播名，最后平台名
     var cardTopLine: String {
+        if let r = remark, !r.isEmpty { return r }
         if let a = anchorName, !a.isEmpty { return a }
         if let p = platform, !p.isEmpty { return p }
         return "iPlayer"
@@ -147,7 +146,7 @@ struct StreamItem: Identifiable, Codable, Equatable {
     var displayCoverURL: URL? { localCoverURL ?? coverURL }
 
     enum CodingKeys: String, CodingKey {
-        case id, url, platform, remark, aesKey
+        case id, url, platform, remark
         case roomName, roomId, anchorName, anchorId
         case coverImage, hot, type, typeInfo, typeImage, typeColor, autoUpdateJS
         case addedAt, lastPlayedAt, isOnline, isHidden

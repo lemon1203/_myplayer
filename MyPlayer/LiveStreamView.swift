@@ -592,59 +592,63 @@ struct LiveStreamView: View {
     }
 
     private var debugPanel: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Button {
-                    UIPasteboard.general.string = AppLog.shared.trace(120)
-                    showToast("日志已复制")
-                } label: {
-                    Text("复制日志")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .foregroundStyle(Theme.playerChromeForeground)
-                        .background(Theme.playerChromeForeground.opacity(0.12), in: Capsule())
-                }
-                .buttonStyle(.plain)
+        // 外层用 Spacer 把卡片顶到左上：VStack/HStack/Spacer 是纯布局容器，不拦截点击；
+        // 只有带背景的卡片自身响应，卡片里的复制 / 关闭按钮可点，卡片外放行底层手势。
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Button {
+                            UIPasteboard.general.string = AppLog.shared.trace(120)
+                            showToast("日志已复制")
+                        } label: {
+                            Text("复制日志")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 10).padding(.vertical, 6)
+                                .foregroundStyle(Theme.playerChromeForeground)
+                                .background(Theme.playerChromeForeground.opacity(0.12), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
 
-                Spacer()
+                        Spacer()
 
-                Button {
-                    withAnimation { showDebug = false }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Theme.playerChromeForeground)
-                        .frame(width: 32, height: 32)
-                        .contentShape(Rectangle())
+                        Button {
+                            withAnimation { showDebug = false }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Theme.playerChromeForeground)
+                                .frame(width: 32, height: 32)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("关闭调试面板")
+                    }
+                    .padding(.bottom, 2)
+
+                    Text("Viewport / Frames   \(Int(ctl.player.pictureSize.width))×\(Int(ctl.player.pictureSize.height)) / \(String(format: "%.1f", ctl.fps))")
+                    Text("Network Activity    \(ctl.bytes / 1024) KB")
+                    Text("Connection Speed    \(String(format: "%.0f", ctl.speed)) KB/s")
+                    Text("Current / Source    \(ctl.stateName)")
+                    let m = ctl.metrics
+                    Text("Route / Elapsed     \(m.route) / \(Int(m.elapsed))s")
+                    Text("Connect / First     \(m.connectMs)ms / \(m.firstFrameMs)ms")
+                    Text("Recv / Present      \(m.framesReceived) / \(m.framesPresented)")
+                    Text("FPS / Bitrate       \(String(format: "%.1f", m.fps)) / \(String(format: "%.0f", m.kbps)) KB/s")
+                    Text("Drop / DecErr / AudErr  \(m.droppedFrames) / \(m.decodeErrors) / \(m.audioDecodeFails)")
+                    Text("Retry / Direct      \(m.retries) / \(m.directDisplay ? "on" : "off")")
+                    if let d = ctl.detail { Text("说明：\(d)") }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("关闭调试面板")
+                .font(.caption2.monospaced())
+                .foregroundStyle(Theme.playerChromeSecondary)
+                .padding(12)
+                .playerChromeRoundedRect(Theme.innerRadius)
+
+                Spacer(minLength: 0)
             }
-            .padding(.bottom, 2)
-
-            Text("Viewport / Frames   \(Int(ctl.player.pictureSize.width))×\(Int(ctl.player.pictureSize.height)) / \(String(format: "%.1f", ctl.fps))")
-            Text("Network Activity    \(ctl.bytes / 1024) KB")
-            Text("Connection Speed    \(String(format: "%.0f", ctl.speed)) KB/s")
-            Text("Current / Source    \(ctl.stateName)")
-            let m = ctl.metrics
-            Text("Route / Elapsed     \(m.route) / \(Int(m.elapsed))s")
-            Text("Connect / First     \(m.connectMs)ms / \(m.firstFrameMs)ms")
-            Text("Recv / Present      \(m.framesReceived) / \(m.framesPresented)")
-            Text("FPS / Bitrate       \(String(format: "%.1f", m.fps)) / \(String(format: "%.0f", m.kbps)) KB/s")
-            Text("Drop / DecErr / AudErr  \(m.droppedFrames) / \(m.decodeErrors) / \(m.audioDecodeFails)")
-            Text("Retry / Direct      \(m.retries) / \(m.directDisplay ? "on" : "off")")
-            if let d = ctl.detail { Text("说明：\(d)") }
+            Spacer(minLength: 0)
         }
-        .font(.caption2.monospaced())
-        .foregroundStyle(Theme.playerChromeSecondary)
-        .padding(12)
-        .playerChromeRoundedRect(Theme.innerRadius)
-        .frame(maxWidth: 380, alignment: .topLeading)
-        .fixedSize(horizontal: false, vertical: true)
-        // 面板自身可点；外层撑满并左上对齐，透明区不拦截点击。
-        .allowsHitTesting(true)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .allowsHitTesting(false)
         .padding(.top, 56)
         .padding(.leading, 14)
     }

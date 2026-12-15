@@ -195,7 +195,7 @@ struct MediaView: View {
             AVStreamView(item: item).environmentObject(store)
         }
         .sheet(item: $editingItem) { it in
-            AddStreamView(initial: it) { url, name, anchor, cover, platform, remark, key in
+            AddStreamView(initial: it) { url, name, anchor, cover, platform, remark in
                 var v = it
                 v.url = url
                 v.roomName = name.isEmpty ? nil : name
@@ -203,20 +203,18 @@ struct MediaView: View {
                 v.coverImage = cover.isEmpty ? nil : cover
                 v.platform = platform.isEmpty ? nil : platform
                 v.remark = remark.isEmpty ? nil : remark
-                v.aesKey = key.isEmpty ? nil : key
                 store.update(v)
                 flash("已保存")
             }
         }
         .sheet(isPresented: $showAdd) {
-            AddStreamView { url, name, anchor, cover, platform, remark, key in
+            AddStreamView { url, name, anchor, cover, platform, remark in
                 var it = StreamItem(url: url)
                 if !name.isEmpty { it.roomName = name }
                 if !anchor.isEmpty { it.anchorName = anchor }
                 if !cover.isEmpty { it.coverImage = cover }
                 if !platform.isEmpty { it.platform = platform }
                 if !remark.isEmpty { it.remark = remark }
-                if !key.isEmpty { it.aesKey = key }
                 let added = store.add(it)
                 flash(added ? "已添加" : "已存在，已更新")
             }
@@ -796,13 +794,12 @@ struct AddStreamView: View {
     @State private var platform = "iPlayer"
     @State private var url = ""
     @State private var remark = ""
-    @State private var key = ""
 
     private let editing: Bool
-    let onSave: (String, String, String, String, String, String, String) -> Void
+    let onSave: (String, String, String, String, String, String) -> Void
 
     init(initial: StreamItem? = nil,
-         onSave: @escaping (String, String, String, String, String, String, String) -> Void) {
+         onSave: @escaping (String, String, String, String, String, String) -> Void) {
         self.editing = (initial != nil)
         self.onSave = onSave
         _name = State(initialValue: initial?.roomName ?? "")
@@ -811,7 +808,6 @@ struct AddStreamView: View {
         _platform = State(initialValue: initial?.platform ?? "iPlayer")
         _url = State(initialValue: initial?.url ?? "")
         _remark = State(initialValue: initial?.remark ?? "")
-        _key = State(initialValue: initial?.aesKey ?? "")
     }
 
     var body: some View {
@@ -877,8 +873,6 @@ struct AddStreamView: View {
                         // 备注
                         fieldGroup {
                             formRow("备注", text: $remark, placeholder: "添加自定义备注信息")
-                            rowDivider
-                            formRow("Key", text: $key, placeholder: "解密密钥（若有）", secure: true)
                         }
                     }
                     .padding(.top, 18)
@@ -920,8 +914,7 @@ struct AddStreamView: View {
                anchor.trimmingCharacters(in: .whitespaces),
                cover.trimmingCharacters(in: .whitespaces),
                platform.trimmingCharacters(in: .whitespaces),
-               remark.trimmingCharacters(in: .whitespaces),
-               key.trimmingCharacters(in: .whitespaces))
+               remark.trimmingCharacters(in: .whitespaces))
         dismiss()
     }
 

@@ -141,7 +141,6 @@ final class StreamStore: ObservableObject {
             if let v = item.typeInfo, !v.isEmpty { merged.typeInfo = v }
             if let v = item.typeImage, !v.isEmpty { merged.typeImage = v }
             if let v = item.typeColor, !v.isEmpty { merged.typeColor = v }
-            if let v = item.aesKey, !v.isEmpty { merged.aesKey = v }
             items[idx] = merged
             save()
             return false    // 已存在
