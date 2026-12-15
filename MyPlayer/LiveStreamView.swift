@@ -76,6 +76,7 @@ struct LiveStreamView: View {
     @StateObject private var ctl: LivePlayerController
     private let adopted: Bool
     private let onSwitchToAV: ((StreamItem) -> Void)?
+    private let onItemChanged: ((StreamItem) -> Void)?
 
     @State private var gesturesOn = true      // 锁图标控制的是"手势是否生效"
     @State private var gestureActive = false
@@ -108,10 +109,12 @@ struct LiveStreamView: View {
 
     init(item: StreamItem, adopting player: LivePlayer? = nil,
          displayOverride: UIView? = nil,
-         onSwitchToAV: ((StreamItem) -> Void)? = nil) {
+         onSwitchToAV: ((StreamItem) -> Void)? = nil,
+         onItemChanged: ((StreamItem) -> Void)? = nil) {
         self.item = item
         self.adopted = (player != nil)
         self.onSwitchToAV = onSwitchToAV
+        self.onItemChanged = onItemChanged
         _current = State(initialValue: item)
         let controller = LivePlayerController(player: player ?? LivePlayer())
         controller.displayOverride = displayOverride
@@ -727,6 +730,7 @@ struct LiveStreamView: View {
         if route.isNativeLive {
             ctl.player.switchTo(it.url)     // switchTo 内部 start() 会按 rtmp/flv 自动选内核
             recording = false
+            onItemChanged?(it)
             showToast("已切换到 \(it.displayName)")
             return
         }

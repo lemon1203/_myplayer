@@ -32,6 +32,7 @@ final class NativeMatrixBoard: ObservableObject {
 
     func attach(_ item: StreamItem, to index: Int) {
         detach(index)
+        mutedCells.remove(index)
         let p = LivePlayer()
         let view = SBDisplayView()
         cellViews[index] = view
@@ -51,7 +52,15 @@ final class NativeMatrixBoard: ObservableObject {
         players[index] = nil
         items[index] = nil
         cellViews[index] = nil
+        mutedCells.remove(index)
         applyMutePolicy()
+    }
+
+    /// 单格全屏切源后把矩阵里的条目元数据同步到实际播放 URL。
+    func updateItem(_ item: StreamItem, for index: Int) {
+        guard players[index] != nil else { return }
+        items[index] = item
+        AppLog.shared.log("矩阵格 \(index) 切换播放源 \(item.url.stableHash)")
     }
 
     /// 后台保活：返回/后台继续后把 Board 挂在这里，下次进入矩阵复用
@@ -86,6 +95,8 @@ final class NativeMatrixBoard: ObservableObject {
             players.removeValue(forKey: idx)
             recordingCells.remove(idx)
             cellViews.removeValue(forKey: idx)
+            items.removeValue(forKey: idx)
+            mutedCells.remove(idx)
         }
         columns = n
         AppLog.shared.log("矩阵切换为 \(n)x\(n)")
@@ -100,6 +111,7 @@ final class NativeMatrixBoard: ObservableObject {
         players.removeAll()
         items.removeAll()
         cellViews.removeAll()
+        mutedCells.removeAll()
         stopComposite()
     }
 
@@ -116,7 +128,8 @@ final class NativeMatrixBoard: ObservableObject {
     private func applyMutePolicy() {
         let keys = players.keys.sorted()
         for (n, k) in keys.enumerated() {
-            players[k]?.setVolume(n == 0 ? 1 : 0)
+            let shouldMute = mutedCells.contains(k) || n != 0
+            players[k]?.setVolume(shouldMute ? 0 : 1)
         }
     }
 
@@ -146,6 +159,7 @@ final class NativeMatrixBoard: ObservableObject {
         guard composite.start(path: path, size: canvas, audioFormat: nil, bitrate: 6_000_000) else {
             return
         }
+        bindCompositeCallbacks()
         compositePath = path.path
         compositeRecording = true
 
@@ -165,17 +179,50 @@ final class NativeMatrixBoard: ObservableObject {
         compositeRecording = false
     }
 
+    private func bindCompositeCallbacks() {
+        composite.onFinish = { [weak self] url, seconds, failure in
+            guard let self else { return }
+            DispatchQueue.main.async {
+                if let u = url, failure == nil {
+                    let visible = "矩阵录像已保存：\(Int(seconds)) 秒"
+                    AppLog.shared.log(String(format: "矩阵合成录制完成：%.1f 秒，已保存 %@", seconds, u.lastPathComponent))
+                    StreamStore.shared.presentFeedback(visible)
+                    HUD.shared.show(visible, seconds: 3)
+                } else {
+                    let visible = "矩阵录像保存失败：\(failure ?? "写入状态异常")"
+                    AppLog.shared.log(visible)
+                    StreamStore.shared.presentFeedback(visible)
+                    HUD.shared.show(visible, seconds: 4)
+                }
+            }
+        }
+        composite.onError = { msg in
+            DispatchQueue.main.async {
+                AppLog.shared.log("矩阵录像错误：\(msg)")
+                StreamStore.shared.presentFeedback("矩阵录像失败：\(msg)")
+                HUD.shared.show("矩阵录像失败：\(msg)", seconds: 4)
+            }
+        }
+    }
+
     /// 把各格画面拼成一张，喂给编码器（在后台队列画，避免拖慢界面）
     private func feedComposite() {
         guard compositeRecording else { return }
+        let cells = players.map { (index: $0.key, snapshot: $0.value.snapshotImage()) }
+        let cols = columns
+        let size = canvas
         compositeQueue.async { [weak self] in
             guard let self = self, self.compositeRecording else { return }
-            guard let pb = self.makeCompositeBuffer() else { return }
+            guard let pb = self.makeCompositeBuffer(cells: cells, columns: cols, canvas: size) else { return }
             self.composite.append(pixelBuffer: pb)
         }
     }
 
-    private func makeCompositeBuffer() -> CVPixelBuffer? {
+    private func makeCompositeBuffer(
+        cells: [(index: Int, snapshot: UIImage?)],
+        columns cols: Int,
+        canvas: CGSize
+    ) -> CVPixelBuffer? {
         let w = Int(canvas.width)
         let h = Int(canvas.height)
         var buffer: CVPixelBuffer?
@@ -203,13 +250,13 @@ final class NativeMatrixBoard: ObservableObject {
         ctx.setFillColor(UIColor.black.cgColor)
         ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
 
-        let cols = columns
         let rows = cols
         let cw = CGFloat(w) / CGFloat(cols)
         let ch = CGFloat(h) / CGFloat(rows)
 
-        for (i, p) in players {
-            guard let img = p.snapshotImage(), let cg = img.cgImage else { continue }
+        for cell in cells {
+            guard let cg = cell.snapshot?.cgImage else { continue }
+            let i = cell.index
             let col = i % cols
             let row = i / cols
             let rect = CGRect(x: CGFloat(col) * cw,
@@ -339,7 +386,9 @@ struct NativeMatrixView: View {
         .fullScreenCover(item: $expanded) { idx in
             if let p = board.players[idx.id], let item = board.items[idx.id] {
                 // 进单播：把渲染目标切到单播专用 view，矩阵格保留自己的 cellView 不受影响
-                MatrixDetailView(item: item, player: p, board: board, slot: idx.id)
+                MatrixDetailView(item: item, player: p, board: board, slot: idx.id, onItemChanged: { newItem in
+                    board.updateItem(newItem, for: idx.id)
+                })
             }
         }
         .alert("关闭矩阵？", isPresented: $confirmClose) {
@@ -739,11 +788,13 @@ struct MatrixDetailView: View {
     let player: LivePlayer
     let board: NativeMatrixBoard
     let slot: Int
+    let onItemChanged: (StreamItem) -> Void
 
     @State private var detailView = SBDisplayView()
 
     var body: some View {
-        LiveStreamView(item: item, adopting: player, displayOverride: detailView)
+        LiveStreamView(item: item, adopting: player, displayOverride: detailView,
+                       onItemChanged: onItemChanged)
             .onAppear { player.bindDisplayView(detailView) }
             .onDisappear {
                 if let cellView = board.cellViews[slot] {

@@ -38,7 +38,11 @@ extension LivePlayer {
         guard !recorder.isRecording else { return false }
         var size = pictureSize
         if size.width < 16 || size.height < 16 {
-            size = CGSize(width: 720, height: 1280)
+            let visible = "请等画面出现后再开始录制"
+            AppLog.shared.log(visible)
+            StreamStore.shared.presentFeedback(visible)
+            HUD.shared.show(visible, seconds: 3)
+            return false
         }
         recordURL = path
         let ok = recorder.start(path: path, size: size,

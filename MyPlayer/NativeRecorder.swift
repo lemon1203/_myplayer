@@ -184,11 +184,17 @@ final class NativeRecorder {
         queue.async { [weak self] in
             guard let self = self, self.isRecording, let input = self.audioInput,
                   input.isReadyForMoreMediaData else { return }
-            guard let sb = Self.makeSampleBuffer(from: buffer, at: self.lastAudioTime) else { return }
+            let now = CMTime(value: Int64(CACurrentMediaTime() * 1000), timescale: 1000)
+            var t = CMTimeSubtract(now, self.baseTime)
+            if t < .zero { t = .zero }
+            if t <= self.lastAudioTime {
+                t = CMTimeAdd(self.lastAudioTime, CMTime(value: 1, timescale: 1000))
+            }
+            guard let sb = Self.makeSampleBuffer(from: buffer, at: t) else { return }
             if input.append(sb) {
                 let dur = CMTime(value: CMTimeValue(buffer.frameLength),
-                                 timescale: CMTimeScale(buffer.format.sampleRate))
-                self.lastAudioTime = CMTimeAdd(self.lastAudioTime, dur)
+                                  timescale: CMTimeScale(buffer.format.sampleRate))
+                self.lastAudioTime = CMTimeAdd(t, dur)
             }
         }
     }
@@ -210,21 +216,29 @@ final class NativeRecorder {
             w.endSession(atSourceTime: end)
             w.finishWriting { [weak self] in
                 guard let self = self else { return }
-                let ok = w.status == .completed
-                let failure = ok ? nil
-                    : (w.error?.localizedDescription ?? "写入状态异常（\(w.status.rawValue)），请检查存储空间后重试")
-                DispatchQueue.main.async {
-                    self.onFinish?(ok ? url : nil, seconds, failure)
-                }
-                // 只有当前会话才清理状态；旧会话的延迟回调不碰新录制
                 self.queue.async {
                     guard self.sessionID == sid else { return }
+                    let wroteFrames = self.frameCount > 0
+                    let ok = w.status == .completed && wroteFrames
+                    let failure: String?
+                    if wroteFrames {
+                        failure = ok ? nil
+                            : (w.error?.localizedDescription ?? "写入状态异常（\(w.status.rawValue)），请检查存储空间后重试")
+                    } else {
+                        failure = "没有可录制的视频帧，文件已丢弃"
+                        if let u = url { try? FileManager.default.removeItem(at: u) }
+                    }
+                    let resultURL = ok ? url : nil
+                    let resultSeconds = wroteFrames ? seconds : 0
                     self.writer = nil
                     self.videoInput = nil
                     self.audioInput = nil
                     self.adaptor = nil
                     self.transferSession = nil
                     self.isFinishing = false
+                    DispatchQueue.main.async {
+                        self.onFinish?(resultURL, resultSeconds, failure)
+                    }
                 }
             }
         }

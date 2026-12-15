@@ -577,6 +577,7 @@ struct ShotsView: View {
             Button("删除", role: .destructive) {
                 if let g = pendingFolderDelete {
                     stageDelete(g.urls, message: "已删除 \(g.urls.count) 张")
+                    selectedGroup = nil
                 }
                 pendingFolderDelete = nil
             }
@@ -1431,6 +1432,7 @@ struct RecordsView: View {
             Button("删除", role: .destructive) {
                 if let g = pendingFolderDelete {
                     stageDelete(g.urls, message: "已删除 \(g.urls.count) 个")
+                    selectedGroup = nil
                 }
                 pendingFolderDelete = nil
             }

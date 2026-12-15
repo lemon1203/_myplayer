@@ -24,6 +24,7 @@ final class AVPlaybackController: ObservableObject {
     private var timeObserver: Any?
     private var generator: AVAssetImageGenerator?
     private var lastPreviewTime: Double = -1
+    private var previewToken = 0
     private(set) var pipController: AVPictureInPictureController?
     private var pipDelegateHolder: NSObject?
 
@@ -52,6 +53,9 @@ final class AVPlaybackController: ObservableObject {
         }
         NotificationCenter.default.removeObserver(
             self, name: .AVPlayerItemFailedToPlayToEndTime, object: nil)
+        generator = nil
+        lastPreviewTime = -1
+        previewToken &+= 1
         let item = AVPlayerItem(url: u)
         item.preferredForwardBufferDuration = 2
         // 直播低延迟：不等待"最小化卡顿"缓冲（Apple 官方推荐的直播配置）
@@ -77,6 +81,9 @@ final class AVPlaybackController: ObservableObject {
     func stop() {
         NotificationCenter.default.removeObserver(
             self, name: .AVPlayerItemFailedToPlayToEndTime, object: nil)
+        generator = nil
+        lastPreviewTime = -1
+        previewToken &+= 1
         stopPiP()
         pipController = nil
         pipDelegateHolder = nil
@@ -104,13 +111,23 @@ final class AVPlaybackController: ObservableObject {
     func preview(at seconds: Double, completion: @escaping (UIImage?) -> Void) {
         prepareScrubbing()
         guard let g = generator, seconds >= 0 else { completion(nil); return }
-        if abs(seconds - lastPreviewTime) < 0.4 { return }
+        previewToken &+= 1
+        let token = previewToken
+        if abs(seconds - lastPreviewTime) < 0.4 { completion(nil); return }
         lastPreviewTime = seconds
         let time = CMTime(seconds: seconds, preferredTimescale: 600)
         DispatchQueue.global(qos: .userInitiated).async {
             if let cg = try? g.copyCGImage(at: time, actualTime: nil) {
                 let img = UIImage(cgImage: cg)
-                DispatchQueue.main.async { completion(img) }
+                DispatchQueue.main.async {
+                    guard token == self.previewToken else { return }
+                    completion(img)
+                }
+            } else {
+                DispatchQueue.main.async {
+                    guard token == self.previewToken else { return }
+                    completion(nil)
+                }
             }
         }
     }
@@ -387,9 +404,7 @@ struct AVStreamView: View {
     }
 
     private func toggleFullscreen() {
-        guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }
-        let landscape = scene.interfaceOrientation.isLandscape
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: landscape ? .portrait : .landscapeRight))
+        PlayerChrome.toggleFullscreen()
     }
 
     private var playlistSheet: some View {
