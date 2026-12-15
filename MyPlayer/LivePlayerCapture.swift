@@ -36,12 +36,14 @@ extension LivePlayer {
             ? 4_000_000 : UserDefaults.standard.integer(forKey: "recordBitrate")
         let bitrate = bitrate ?? stored
         guard !recorder.isRecording else { return false }
-        var size = pictureSize
+        let size = pictureSize
         if size.width < 16 || size.height < 16 {
             let visible = "请等画面出现后再开始录制"
             AppLog.shared.log(visible)
             StreamStore.shared.presentFeedback(visible)
-            HUD.shared.show(visible, seconds: 3)
+            DispatchQueue.main.async {
+                HUD.shared.show(visible, seconds: 3)
+            }
             return false
         }
         recordURL = path

@@ -181,7 +181,6 @@ final class NativeMatrixBoard: ObservableObject {
 
     private func bindCompositeCallbacks() {
         composite.onFinish = { [weak self] url, seconds, failure in
-            guard let self else { return }
             DispatchQueue.main.async {
                 if let u = url, failure == nil {
                     let visible = "矩阵录像已保存：\(Int(seconds)) 秒"
