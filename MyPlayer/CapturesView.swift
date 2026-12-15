@@ -2058,14 +2058,6 @@ struct RecordPlayerView: View {
 
                     Spacer()
 
-                    // 左侧锁定按钮：与直播页一致，只锁全屏手势（亮度 / 音量 / 横向进度），不锁返回、菜单和底部控件。
-                    HStack {
-                        gestureLockButton
-                        Spacer()
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 8)
-
                     // 底部：进度条（回放特有）+ 控制按钮（与直播页同一套视觉）
                     VStack(spacing: 10) {
                         // 进度条行
@@ -2145,17 +2137,9 @@ struct RecordPlayerView: View {
                 .zIndex(1)
             }
 
-            // 锁定后只临时露出左下角解锁圆钮；停留片刻自动隐藏，隐藏后点屏幕再露出。
-            if !gesturesOn && lockOnlyVisible {
-                VStack {
-                    Spacer()
-                    HStack {
-                        gestureLockButton
-                        Spacer()
-                    }
-                    .padding(.leading, 16)
-                    Spacer(minLength: 110)
-                }
+            // 完整控件显示时与锁定后临时解锁时共用同一颗、同一位置的左侧垂直居中锁钮。
+            if (gesturesOn && controlsVisible) || (!gesturesOn && lockOnlyVisible) {
+                gestureLockOverlay
                 .transition(.opacity)
                 .zIndex(1)
             }
@@ -2297,6 +2281,19 @@ struct RecordPlayerView: View {
     }
 
     // MARK: 全屏手势：左侧上下亮度 / 右侧上下音量 / 横向进度
+
+    /// 解锁 / 锁定圆钮固定在左侧垂直中心；完整控件显示或锁定后临时唤出都复用这一层，避免位置跳动。
+    private var gestureLockOverlay: some View {
+        VStack {
+            Spacer()
+            HStack {
+                gestureLockButton
+                Spacer()
+            }
+            .padding(.leading, 16)
+            Spacer()
+        }
+    }
 
     private var gestureLockButton: some View {
         Button {
