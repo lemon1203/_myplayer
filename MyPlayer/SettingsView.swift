@@ -192,7 +192,6 @@ struct SettingsView: View {
                 .padding(.top, 4)
             }
             .scrollIndicators(.hidden)
-            .trackRootScroll()
 
             if let t = toast { toastView(t) }
         }

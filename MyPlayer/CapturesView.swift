@@ -639,7 +639,6 @@ struct ShotsView: View {
             .padding(.bottom, 110)
         }
         .scrollIndicators(.hidden)
-        .trackRootScroll()
         .onAppear { store.reload() }
     }
 
@@ -658,7 +657,6 @@ struct ShotsView: View {
                 .padding(.bottom, 110)
             }
             .scrollIndicators(.hidden)
-            .trackRootScroll()
 
             CaptureFolderHeader(
                 selecting: selecting,
@@ -1415,7 +1413,6 @@ struct RecordsView: View {
             .padding(.bottom, 110)
         }
         .scrollIndicators(.hidden)
-        .trackRootScroll()
         .onAppear { store.reload() }
     }
 
@@ -1437,7 +1434,6 @@ struct RecordsView: View {
                 .padding(.bottom, 110)
             }
             .scrollIndicators(.hidden)
-            .trackRootScroll()
 
             CaptureFolderHeader(
                 selecting: selecting,

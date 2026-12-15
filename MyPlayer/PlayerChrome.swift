@@ -2,26 +2,15 @@ import SwiftUI
 import UIKit
 import AVFoundation
 
-/// 全 App 底部 dock 的统一锚点。
-/// 主页完整胶囊、最小化图标，以及直播 / AV / 录像回放的底部控制按钮行，
-/// 都以 `anchorCenterFromBottom` 为同一条垂直中心线。
+/// 自绘播放器底栏的统一锚点（主页 dock 已改由系统原生 TabView 管理）。
+/// 直播 / AV / 录像回放的底部控制按钮行都以 `anchorCenterFromBottom` 为同一条垂直中心线。
 enum DockLayout {
     static let controlHeight: CGFloat = 44
     static let minBottomInset: CGFloat = 24
-    static let itemHeight: CGFloat = 52
-    static let verticalPadding: CGFloat = 5
 
-    /// 主页展开 dock / 最小化图标共同的垂直中心，距物理屏幕底边的距离。
+    /// 播放器底栏统一的垂直中心，距物理屏幕底边的距离。
     static func anchorCenterFromBottom(inset: CGFloat = UIApplication.shared.bottomSafeInset) -> CGFloat {
         max(inset, minBottomInset) + controlHeight / 2
-    }
-
-    /// 主页完整胶囊相对底部安全区默认位置需要下移（正）/ 上移（负）多少，才能与收起图标同心。
-    static func homeExpandedAlignmentOffset(inset: CGFloat = UIApplication.shared.bottomSafeInset) -> CGFloat {
-        let iconBottomPadding = max(0, minBottomInset - inset)
-        let minimizedCenter = iconBottomPadding + controlHeight / 2
-        let expandedCenter = itemHeight / 2 + verticalPadding
-        return expandedCenter - minimizedCenter
     }
 
     /// 播放器底栏：已知底部控制行（44pt 高）中心距其胶囊 / 面板底边多少时，
@@ -120,19 +109,27 @@ struct PlayerCircleButton: View {
 
     @ViewBuilder
     var body: some View {
-        Button(action: action) {
-            if overMedia {
-                icon.playerChromeCircle()
-            } else {
-                icon.liquidCircle()
+        if overMedia {
+            // 覆盖视频的自定义媒体 chrome：固定深色玻璃，沿用自绘层。
+            Button(action: action) {
+                icon(media: true).playerChromeCircle()
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel(label)
+        } else {
+            // 普通主页 / 文件夹圆形按钮：交给 iOS 26 原生 GlassButtonStyle，
+            // 符号大小、玻璃、按压态与命中由系统负责，不再用 liquidCircle 仿制。
+            Button(action: action) {
+                icon(media: false)
+            }
+            .buttonStyle(.glass)
+            .accessibilityLabel(label)
         }
-        .accessibilityLabel(label)
     }
 
-    private var icon: some View {
+    private func icon(media: Bool) -> some View {
         Image(systemName: symbol)
-            .font(.body.weight(.semibold))
+            .font(media ? Font.body.weight(.semibold) : Font.headline.weight(.semibold))
             .foregroundStyle(tint)
             .frame(width: 44, height: 44)
     }
@@ -202,9 +199,8 @@ struct SelectionToggleButton: View {
             }
             .frame(width: 44, height: 44)
             .contentShape(Circle())
-            .liquidCircle()
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.glass)
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.45)
         .accessibilityLabel(label)

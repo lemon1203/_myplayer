@@ -106,7 +106,6 @@ struct MediaView: View {
                 .padding(.bottom, 110)
             }
             .scrollIndicators(.hidden)
-            .trackRootScroll()
 
             if let t = toast {
                 if undoAction != nil { undoToastView(t) } else { toastView(t) }
@@ -755,9 +754,9 @@ struct AddStreamView: View {
             VStack(spacing: 0) {
                 // 顶部
                 HStack {
-                Button { dismiss() } label: {
-                    Image(systemName: "xmark")
-                        .font(.headline.weight(.semibold))
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .font(.headline.weight(.semibold))
                         .foregroundStyle(Theme.accentAccessible)
                         .frame(width: 44, height: 44)
                         .liquidCircle()
