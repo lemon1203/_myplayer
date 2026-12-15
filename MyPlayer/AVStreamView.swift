@@ -362,7 +362,7 @@ struct AVStreamView: View {
             if let t = toast {
                 VStack {
                     Spacer()
-                    FeedbackCapsule(text: t)
+                    FeedbackCapsule(text: t, surface: .media)
                         .padding(.bottom, 120)
                 }
                 .allowsHitTesting(false)

@@ -296,30 +296,59 @@ final class StreamStore: ObservableObject {
         let enabled = d.object(forKey: "enableOnlineStatusDetection") == nil
             ? true : d.bool(forKey: "enableOnlineStatusDetection")
         guard enabled else { return }
+        // 上一轮还没跑完就让定时器空转一次，不重复入队已完成的前排卡片。
+        guard !probeRoundActive else { return }
 
-        let snapshot = Array(items.filter { !$0.isHidden }.prefix(12))
-        for item in snapshot {
-            // 跳过：本地文件、声网 artc://、脚本项（无 http/rtmp 协议头的一律不探测）
-            let low = item.url.lowercased()
-            if low.hasPrefix("file://") || low.contains("artc://") { continue }
-            guard StreamProbe.kind(of: item.url) != .unsupported else { continue }
-            // 正在播放的流不探测：真实RTMP探测会新建连接抢同一token
-            guard !LivePlayer.isPlaying(url: item.url) else { continue }
+        let snapshot = items.filter { item in
+            !item.isHidden && isProbeEligible(item) && !probing.contains(item.url)
+        }
+        guard !snapshot.isEmpty else { return }
+        probeQueue = snapshot.map(\.url)
+        probeRoundActive = true
+        pumpProbeQueue()
+    }
 
-            probing.insert(item.url)
-            StreamProbe.onlineStatus(item.url) { [weak self] result in
-                guard let self = self else { return }
-                switch result {
-                case .online:
-                    self.setOnline(item.url, true)
-                    self.requestCoverIfNeeded(item)
-                case .offline:
-                    self.setOnline(item.url, false)
-                case .unsupported:
-                    break        // 未知协议不猜测，保持原状态
+    private func isProbeEligible(_ item: StreamItem) -> Bool {
+        // 跳过：本地文件、声网 artc://、脚本项（无 http/rtmp 协议头的一律不探测）
+        let low = item.url.lowercased()
+        if low.hasPrefix("file://") || low.contains("artc://") { return false }
+        guard StreamProbe.kind(of: item.url) != .unsupported else { return false }
+        // 正在播放的流不探测：真实 RTMP 探测会新建连接抢同一 token。
+        return !LivePlayer.isPlaying(url: item.url)
+    }
+
+    /// 串行补位：最多 `probeMaxConcurrent` 个在飞；完成一个立刻从队列取下一个，直到整库可见项都覆盖。
+    private func pumpProbeQueue() {
+        while probeInFlight.count < probeMaxConcurrent, !probeQueue.isEmpty {
+            let url = probeQueue.removeFirst()
+            guard let item = items.first(where: { $0.url == url }) else { continue }
+            guard isProbeEligible(item), !probeInFlight.contains(url), !probing.contains(url) else { continue }
+
+            probeInFlight.insert(url)
+            probing.insert(url)
+            StreamProbe.onlineStatus(url) { [weak self] result in
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    self.probeInFlight.remove(url)
+                    self.probing.remove(url)
+                    if let current = self.items.first(where: { $0.url == url }) {
+                        switch result {
+                        case .online:
+                            self.setOnline(url, true)
+                            // 只有真实在线的项才进入封面刷新；全库探测后第 13 张起也会正常参与轮转。
+                            self.requestCoverIfNeeded(current)
+                        case .offline:
+                            self.setOnline(url, false)
+                        case .unsupported:
+                            break        // 未知协议不猜测，保持原状态
+                        }
+                    }
+                    self.pumpProbeQueue()
                 }
-                self.probing.remove(item.url)
             }
+        }
+        if probeQueue.isEmpty && probeInFlight.isEmpty {
+            probeRoundActive = false
         }
     }
 
@@ -329,6 +358,11 @@ final class StreamStore: ObservableObject {
     private var onlineTimer: Timer?
     private var timersStarted = false
     private var coverCursor = 0
+    /// 在线探测的受控队列：覆盖全部可见卡片，但同一时刻最多 3 路并发，避免几十条 RTMP 同时握手。
+    private var probeQueue: [String] = []
+    private var probeInFlight: Set<String> = []
+    private var probeRoundActive = false
+    private let probeMaxConcurrent = 3
 
     /// 冷启动只启动一次；从其它 tab 回到首页只刷新列表，不重新探测。
     func startTimersIfNeeded() {

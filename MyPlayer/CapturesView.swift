@@ -1010,10 +1010,10 @@ struct ShotsView: View {
                 } label: {
                     Text("撤销")
                         .font(.footnote.weight(.semibold))
-                        .foregroundStyle(Theme.inverseText)
+                        .foregroundStyle(Theme.accentAccessible)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
-                        .inverseCapsule()
+                        .liquidCapsule()
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("撤销删除")
@@ -1869,10 +1869,10 @@ struct RecordsView: View {
                 } label: {
                     Text("撤销")
                         .font(.footnote.weight(.semibold))
-                        .foregroundStyle(Theme.inverseText)
+                        .foregroundStyle(Theme.accentAccessible)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
-                        .inverseCapsule()
+                        .liquidCapsule()
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("撤销删除")
@@ -1954,6 +1954,20 @@ struct RecordPlayerView: View {
     @State private var scrubSession = 0
     @State private var playerLayer: AVPlayerLayer?
     @State private var gravity: AVLayerVideoGravity = .resizeAspect
+    @State private var gestureAxis: PlaybackGestureAxis?
+    @State private var gestureStartVolume: Float = 1
+    @State private var gestureStartBrightness: CGFloat = 0.5
+    @State private var gestureStartTime: Double = 0
+    @State private var gestureHint: String?
+    @State private var hintClearTask: DispatchWorkItem?
+    @State private var gesturesOn = true
+    @State private var gestureLockedHintShown = false
+    @State private var lockOnlyVisible = false
+    @State private var lockHideTask: DispatchWorkItem?
+
+    private enum PlaybackGestureAxis {
+        case brightness, volume, seek
+    }
 
     private let rates: [Float] = [1.0, 1.25, 1.5, 2.0]
 
@@ -1972,6 +1986,11 @@ struct RecordPlayerView: View {
             Color.clear
                 .contentShape(Rectangle())
                 .onTapGesture { toggleControls() }
+                .gesture(
+                    DragGesture(minimumDistance: 24)
+                        .onChanged { value in handlePlaybackDragChanged(value) }
+                        .onEnded { value in handlePlaybackDragEnded(value) }
+                )
 
             if controlsVisible {
                 VStack {
@@ -2038,6 +2057,14 @@ struct RecordPlayerView: View {
                     .padding(.horizontal, 16).padding(.top, 8)
 
                     Spacer()
+
+                    // 左侧锁定按钮：与直播页一致，只锁全屏手势（亮度 / 音量 / 横向进度），不锁返回、菜单和底部控件。
+                    HStack {
+                        gestureLockButton
+                        Spacer()
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 8)
 
                     // 底部：进度条（回放特有）+ 控制按钮（与直播页同一套视觉）
                     VStack(spacing: 10) {
@@ -2118,13 +2145,32 @@ struct RecordPlayerView: View {
                 .zIndex(1)
             }
 
+            // 锁定后只临时露出左下角解锁圆钮；停留片刻自动隐藏，隐藏后点屏幕再露出。
+            if !gesturesOn && lockOnlyVisible {
+                VStack {
+                    Spacer()
+                    HStack {
+                        gestureLockButton
+                        Spacer()
+                    }
+                    .padding(.leading, 16)
+                    Spacer(minLength: 110)
+                }
+                .transition(.opacity)
+                .zIndex(1)
+            }
+
             if let t = localToast {
                 VStack {
                     Spacer()
-                    FeedbackCapsule(text: t)
+                    FeedbackCapsule(text: t, surface: .media)
                         .padding(.bottom, 130)
                 }
                 .allowsHitTesting(false)
+            }
+
+            if let h = gestureHint {
+                gestureHintView(h)
             }
         }
         .onAppear {
@@ -2156,6 +2202,10 @@ struct RecordPlayerView: View {
         .onDisappear {
             hideTask?.cancel()
             hideTask = nil
+            hintClearTask?.cancel()
+            hintClearTask = nil
+            lockHideTask?.cancel()
+            lockHideTask = nil
             scrubSession &+= 1
             scrubInFlight = false
             pendingScrubTime = nil
@@ -2246,6 +2296,153 @@ struct RecordPlayerView: View {
         }
     }
 
+    // MARK: 全屏手势：左侧上下亮度 / 右侧上下音量 / 横向进度
+
+    private var gestureLockButton: some View {
+        Button {
+            if gesturesOn { lockPlaybackGestures() } else { unlockPlaybackGestures() }
+        } label: {
+            Image(systemName: gesturesOn ? "lock.open" : "lock.fill")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(Theme.playerChromeForeground)
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+                .playerChromeCircle()
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(gesturesOn ? "锁定手势" : "解锁手势")
+        .accessibilityValue(gesturesOn ? "控制手势已启用" : "控制手势已锁定")
+    }
+
+    /// 横向拖动全屏宽度对应的时间跨度：短片覆盖全片，长片按 25% 时长平滑增减，限制在 30–180 秒。
+    private var seekGestureSpan: Double {
+        let d = max(0, duration)
+        guard d > 0 else { return 30 }
+        return min(d, min(180, max(30, d * 0.25)))
+    }
+
+    private func handlePlaybackDragChanged(_ value: DragGesture.Value) {
+        guard gesturesOn else {
+            if !gestureLockedHintShown {
+                gestureLockedHintShown = true
+                showGestureHint("控制手势已锁定，点锁按钮解锁", duration: 1.6)
+                revealLockOnlyTemporarily()
+            }
+            return
+        }
+        let layerWidth = playerLayer?.bounds.width ?? 0
+        let width = max(layerWidth > 1 ? layerWidth : UIScreen.main.bounds.width, 1)
+
+        if gestureAxis == nil {
+            if abs(value.translation.width) > abs(value.translation.height) {
+                gestureAxis = .seek
+                gestureStartTime = current
+                // 复用底部 Slider 的串行 seek：暂停 → 跟手预览帧 → 松手零容差精确落点 → 按原状态恢复。
+                beginScrub()
+            } else {
+                gestureStartBrightness = UIScreen.main.brightness
+                gestureStartVolume = player.volume
+                gestureAxis = value.startLocation.x > width / 2 ? .volume : .brightness
+            }
+        }
+
+        switch gestureAxis {
+        case .brightness:
+            let delta = CGFloat(-value.translation.height / 200)
+            let next = min(1, max(0.02, gestureStartBrightness + delta))
+            UIScreen.main.brightness = next
+            showGestureHint("亮度 \(Int(next * 100))%")
+        case .volume:
+            let delta = Float(-value.translation.height / 200)
+            let next = min(1, max(0, gestureStartVolume + delta))
+            player.volume = next
+            showGestureHint("音量 \(Int(next * 100))%")
+        case .seek:
+            let delta = Double(value.translation.width) * seekGestureSpan / Double(width)
+            let target = min(max(0, gestureStartTime + delta), max(0, duration))
+            current = target
+            enqueueScrubSeek(to: target, isFinal: false)
+            showGestureHint("进度 \(timeText(target)) / \(timeText(duration))")
+        case .none:
+            break
+        }
+    }
+
+    private func handlePlaybackDragEnded(_ value: DragGesture.Value) {
+        gestureLockedHintShown = false
+        guard gesturesOn else { return }
+        let axis = gestureAxis
+        gestureAxis = nil
+        if axis == .seek {
+            endScrub()
+        }
+    }
+
+    private func showGestureHint(_ text: String, duration: TimeInterval = 0.9) {
+        gestureHint = text
+        hintClearTask?.cancel()
+        let task = DispatchWorkItem { [self] in
+            gestureHint = nil
+            hintClearTask = nil
+        }
+        hintClearTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: task)
+    }
+
+    @ViewBuilder
+    private func gestureHintView(_ text: String) -> some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: gestureHintSymbol(text))
+                    .font(.subheadline.weight(.semibold))
+                Text(text)
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+            }
+            .foregroundStyle(Theme.playerChromeForeground)
+
+            if let progress = gestureHintProgress(text) {
+                Capsule()
+                    .fill(Color.white.opacity(0.22))
+                    .frame(width: 132, height: 4)
+                    .overlay(alignment: .leading) {
+                        Capsule()
+                            .fill(Theme.accentAccessible)
+                            .frame(width: 132 * min(max(progress, 0), 1))
+                    }
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .playerChromeCapsule()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .allowsHitTesting(false)
+        .transition(.opacity)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("播放调节")
+        .accessibilityValue(text)
+    }
+
+    private func gestureHintSymbol(_ text: String) -> String {
+        if text.hasPrefix("亮度") { return "sun.max.fill" }
+        if text.hasPrefix("音量") { return "speaker.wave.2.fill" }
+        if text.hasPrefix("进度") { return "arrow.left.and.right" }
+        if text.contains("控制手势已锁定") { return "lock.fill" }
+        if text.contains("控制手势已启用") { return "lock.open.fill" }
+        return "info.circle"
+    }
+
+    private func gestureHintProgress(_ text: String) -> CGFloat? {
+        if text.hasPrefix("亮度") || text.hasPrefix("音量") {
+            let digits = text.components(separatedBy: CharacterSet.decimalDigits.inverted)
+                .compactMap { Int($0) }.first ?? 0
+            return CGFloat(digits) / 100
+        }
+        if text.hasPrefix("进度") {
+            return duration > 0 ? CGFloat(min(max(current / duration, 0), 1)) : nil
+        }
+        return nil
+    }
+
     /// 截取当前帧存进截图册（按原录像的 tag/room 归档）
     private func captureFrame() {
         let asset = AVURLAsset(url: url)
@@ -2327,23 +2524,70 @@ struct RecordPlayerView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { localToast = nil }
     }
 
-    /// 点画面：切换控件显隐；显示时重新计时
+    private func lockPlaybackGestures() {
+        hideTask?.cancel()
+        hideTask = nil
+        higAnimate(reduceMotion, .easeInOut(duration: 0.2)) {
+            gesturesOn = false
+            controlsVisible = false
+            lockOnlyVisible = true
+        }
+        showGestureHint("控制手势已锁定", duration: 1.6)
+        scheduleLockOnlyHide()
+    }
+
+    private func unlockPlaybackGestures() {
+        lockHideTask?.cancel()
+        lockHideTask = nil
+        higAnimate(reduceMotion, .easeInOut(duration: 0.2)) {
+            gesturesOn = true
+            lockOnlyVisible = false
+            controlsVisible = true
+        }
+        showGestureHint("控制手势已启用")
+        scheduleHide()
+    }
+
+    private func revealLockOnlyTemporarily() {
+        guard !gesturesOn else { return }
+        higAnimate(reduceMotion, .easeInOut(duration: 0.2)) { lockOnlyVisible = true }
+        scheduleLockOnlyHide()
+    }
+
+    /// 点画面：未锁定切换整套控件；锁定后只显示 / 隐藏解锁圆钮，不弹出其它控件。
     private func toggleControls() {
+        if !gesturesOn {
+            higAnimate(reduceMotion, .easeInOut(duration: 0.2)) { lockOnlyVisible.toggle() }
+            if lockOnlyVisible { scheduleLockOnlyHide() }
+            else { lockHideTask?.cancel(); lockHideTask = nil }
+            return
+        }
         higAnimate(reduceMotion, .easeInOut(duration: 0.2)) { controlsVisible.toggle() }
         if controlsVisible { scheduleHide() } else {
             hideTask?.cancel(); hideTask = nil
         }
     }
 
-    /// 播放中 4 秒无操作自动淡出控件
+    /// 播放中统一 5 秒无操作自动淡出完整控件；暂停或手势锁定期间不处理完整控件自动隐藏。
     private func scheduleHide() {
         hideTask?.cancel()
         let task = DispatchWorkItem { [self] in
-            guard controlsVisible, isPlaying else { return }
+            guard controlsVisible, isPlaying, gesturesOn else { return }
             higAnimate(reduceMotion, .easeInOut(duration: 0.25)) { controlsVisible = false }
         }
         hideTask = task
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: task)
+        DispatchQueue.main.asyncAfter(deadline: .now() + PlayerChrome.controlsAutoHideDelay, execute: task)
+    }
+
+    /// 锁定后的解锁圆钮同样 5 秒自动隐藏，之后点屏幕只重新露出它。
+    private func scheduleLockOnlyHide() {
+        lockHideTask?.cancel()
+        let task = DispatchWorkItem { [self] in
+            guard !gesturesOn, lockOnlyVisible else { return }
+            higAnimate(reduceMotion, .easeInOut(duration: 0.25)) { lockOnlyVisible = false }
+        }
+        lockHideTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + PlayerChrome.controlsAutoHideDelay, execute: task)
     }
 
     private func togglePlay() {

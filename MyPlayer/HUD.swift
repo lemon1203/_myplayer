@@ -48,29 +48,50 @@ enum FeedbackTone {
     }
 }
 
-/// 全 App 统一的短提示胶囊：图标 + 文字，反色底，VoiceOver 可读。
+/// 短提示胶囊的场景：普通页面跟随原生自适应玻璃；媒体叠层固定深色媒体 chrome。
+enum FeedbackSurface {
+    case adaptive
+    case media
+}
+
+/// 全 App 统一的短提示胶囊：图标 + 文字，VoiceOver 可读。
+/// 普通页面用原生自适应玻璃（浅色乳白深字 / 深色烟灰白字）；
+/// 播放器、矩阵、回放等覆盖视频的提示显式传 `.media`，固定深色烟灰玻璃 + 白字白图标。
 struct FeedbackCapsule: View {
     let text: String
     var tone: FeedbackTone?
+    var surface: FeedbackSurface = .adaptive
 
     @ObservedObject private var tm = ThemeManager.shared
 
     private var resolvedTone: FeedbackTone { tone ?? FeedbackTone(text) }
 
-    var body: some View {
+    private var capsuleContent: some View {
         HStack(spacing: 8) {
             Image(systemName: resolvedTone.symbol)
                 .font(.footnote.weight(.semibold))
             Text(text)
                 .font(.footnote.weight(.medium))
         }
-        .foregroundStyle(Theme.inverseText)
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .inverseCapsule()
         .accessibilityElement(children: .combine)
         .accessibilityLabel(resolvedTone.label)
         .accessibilityValue(text)
+    }
+
+    var body: some View {
+        Group {
+            if surface == .media {
+                capsuleContent
+                    .foregroundStyle(Theme.playerChromeForeground)
+                    .playerChromeCapsule()
+            } else {
+                capsuleContent
+                    .foregroundStyle(Theme.textPrimary)
+                    .liquidCapsule()
+            }
+        }
         .preferredColorScheme(tm.preferredColorScheme)
     }
 }
@@ -127,13 +148,13 @@ struct HUDOverlay: ViewModifier {
                         if let p = hud.progress {
                             ProgressView(value: p).progressViewStyle(.linear).frame(width: 160)
                         } else {
-                            ProgressView().tint(Theme.inverseText)
+                            ProgressView().tint(Theme.accentAccessible)
                         }
-                        Text(text).font(.footnote).foregroundStyle(Theme.inverseText)
+                        Text(text).font(.footnote).foregroundStyle(Theme.textPrimary)
                     }
                     .padding(.horizontal, 22).padding(.vertical, 16)
-                    .background(Theme.inverseSurface,
-                                in: RoundedRectangle(cornerRadius: Theme.cardRadius))
+                    // 全局 HUD 只覆盖普通主页面：使用与 toast 一致的原生自适应玻璃。
+                    .liquidRoundedRect(Theme.cardRadius)
                 }
 
                 if let t = hud.toast {

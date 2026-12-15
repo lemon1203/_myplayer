@@ -264,11 +264,12 @@ struct NativeMatrixView: View {
     private var count: Int { board.columns * board.columns }
 
     var body: some View {
+        NavigationStack {
         ZStack {
             Theme.matrixBackground.ignoresSafeArea()
 
             VStack(spacing: 10) {
-                header
+                speedIndicator
                 grid
             }
             .padding(.horizontal, 12)
@@ -286,6 +287,51 @@ struct NativeMatrixView: View {
             if let t = toast { toastView(t) }
         }
         .statusBarHidden(false)
+        .navigationTitle("矩阵")
+        .navigationBarTitleDisplayMode(.inline)
+        .tint(Theme.accentAccessible)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button { requestClose() } label: {
+                    Image(systemName: "chevron.left")
+                }
+                .accessibilityLabel("关闭矩阵")
+            }
+            ToolbarItem(placement: .principal) {
+                Picker("矩阵布局", selection: Binding(
+                    get: { board.columns },
+                    set: { n in board.setColumns(n) }
+                )) {
+                    Text("2×2").tag(2)
+                    Text("3×3").tag(3)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 170)
+                .accessibilityLabel("矩阵布局")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Section("矩阵控制") {
+                        Button {
+                            NativeMatrixBoard.keptAlive = board
+                            dismiss()
+                        } label: {
+                            Label("后台继续（隐藏画面）", systemImage: "eye.slash")
+                        }
+                        Button(role: .destructive) {
+                            NativeMatrixBoard.keptAlive = nil
+                            board.stopAll()
+                            dismiss()
+                        } label: {
+                            Label("销毁矩阵（释放资源）", systemImage: "trash")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "power")
+                }
+                .accessibilityLabel("矩阵控制")
+            }
+        }
         .preferredColorScheme(tm.preferredColorScheme)
         .sheet(item: $picking) { idx in
             picker(index: idx.id)
@@ -333,6 +379,7 @@ struct NativeMatrixView: View {
                 board.stopRecordingForBackground()
             }
         }
+        }
     }
 
     private func requestClose() {
@@ -354,67 +401,12 @@ struct NativeMatrixView: View {
         dismiss()
     }
 
-    private var header: some View {
-        VStack(spacing: 5) {
-            HStack(spacing: 12) {
-                Button {
-                    requestClose()
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.headline.weight(.semibold))
-                        .foregroundStyle(Theme.accentAccessible)
-                        .frame(width: 44, height: 44)
-                        .liquidCircle()
-                }
-                .accessibilityLabel("关闭矩阵")
-
-                Spacer(minLength: 0)
-
-                // 2x2 / 3x3 切换：系统分段控件自带明确选中态和可访问性标签
-                Picker("矩阵布局", selection: Binding(
-                    get: { board.columns },
-                    set: { n in board.setColumns(n) }
-                )) {
-                    Text("2×2").tag(2)
-                    Text("3×3").tag(3)
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 170)
-                .accessibilityLabel("矩阵布局")
-
-                Spacer(minLength: 0)
-
-                // 电源菜单：后台继续 / 销毁矩阵
-                Menu {
-                    Section("矩阵控制") {
-                        Button {
-                            NativeMatrixBoard.keptAlive = board
-                            dismiss()
-                        } label: {
-                            Label("后台继续（隐藏画面）", systemImage: "eye.slash")
-                        }
-                        Button(role: .destructive) {
-                            NativeMatrixBoard.keptAlive = nil
-                            board.stopAll()
-                            dismiss()
-                        } label: {
-                            Label("销毁矩阵（释放资源）", systemImage: "trash")
-                        }
-                    }
-                } label: {
-                    Image(systemName: "power")
-                        .font(.headline.weight(.semibold))
-                        .foregroundStyle(Theme.accentAccessible)
-                        .frame(width: 44, height: 44)
-                        .liquidCircle()
-                }
-                .accessibilityLabel("矩阵控制")
-            }
-
-            Text("↓ \(Int(flowKBps)) KB/s")
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(Theme.textSecondary)
-        }
+    /// 原来第二行的网速不属于导航栏职责：移到内容顶部居中显示，原生 toolbar 只保留返回 / 布局 / 电源。
+    private var speedIndicator: some View {
+        Text("↓ \(Int(flowKBps)) KB/s")
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(Theme.textSecondary)
+            .frame(maxWidth: .infinity)
     }
 
     private var grid: some View {
@@ -727,7 +719,7 @@ struct NativeMatrixView: View {
     private func toastView(_ t: String) -> some View {
         VStack {
             Spacer()
-            FeedbackCapsule(text: t)
+            FeedbackCapsule(text: t, surface: .media)
                 .padding(.bottom, 110)
         }
         .allowsHitTesting(false)

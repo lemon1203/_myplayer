@@ -98,10 +98,12 @@ struct LiveStreamView: View {
     @State private var volume: Float = 1
     @State private var fillMode = 0
 
-    /// 播放中控件自动隐藏：点屏幕切换，无操作 5 秒后淡出（对齐 iPlayer）
+    /// 播放中完整控件自动隐藏：无操作统一 5 秒后淡出。
     @State private var controlsVisible = true
-    private let controlsHideDelay: TimeInterval = 5
     @State private var hideControlsTask: DispatchWorkItem?
+    /// 锁手势后只允许临时显示解锁圆钮，不再弹出整套控件。
+    @State private var lockOnlyVisible = false
+    @State private var lockHideTask: DispatchWorkItem?
 
     init(item: StreamItem, adopting player: LivePlayer? = nil, displayOverride: UIView? = nil) {
         self.item = item
@@ -138,6 +140,7 @@ struct LiveStreamView: View {
                                     gestureLockedHintShown = true
                                     hint = "控制手势已锁定，点锁按钮解锁"
                                     flashHint()
+                                    revealLockOnlyTemporarily()
                                 }
                                 return
                             }
@@ -207,8 +210,7 @@ struct LiveStreamView: View {
                         VStack(spacing: 10) {
                             circleButton(gesturesOn ? "lock.open" : "lock.fill",
                                          label: gesturesOn ? "锁定手势" : "解锁手势") {
-                            gesturesOn.toggle()
-                            showToast(gesturesOn ? "控制手势已启用" : "控制手势已锁定")
+                            if gesturesOn { lockGestures() } else { unlockGestures() }
                             }
                             if store.items.count > 1 {
                                 circleButton("list.bullet.rectangle", label: "播放列表") {
@@ -234,16 +236,12 @@ struct LiveStreamView: View {
                 .transition(.opacity)
             }
 
-            // 手势锁定后保留常驻解锁入口：控件自动隐藏时也能看到状态并直接解锁。
-            if !gesturesOn && !controlsVisible {
+            // 锁定后只临时显示解锁圆钮：锁定时停留片刻，隐藏后点屏幕再露出，同样自动淡出。
+            if !gesturesOn && lockOnlyVisible {
                 VStack {
                     Spacer()
                     HStack {
-                        Button {
-                            gesturesOn = true
-                            showToast("控制手势已启用")
-                            scheduleControlsHide()
-                        } label: {
+                        Button { unlockGestures() } label: {
                             Image(systemName: "lock.fill")
                                 .font(.headline.weight(.semibold))
                                 .foregroundStyle(Theme.playerChromeForeground)
@@ -335,6 +333,8 @@ struct LiveStreamView: View {
         .onDisappear {
             hideControlsTask?.cancel()
             hideControlsTask = nil
+            lockHideTask?.cancel()
+            lockHideTask = nil
             hintClearTask?.cancel()
             hintClearTask = nil
             toastClearTask?.cancel()
@@ -798,7 +798,7 @@ struct LiveStreamView: View {
                 Text(t)
                     .font(.subheadline.weight(.semibold).monospacedDigit())
             }
-            .foregroundStyle(Theme.inverseText)
+            .foregroundStyle(Theme.playerChromeForeground)
 
             if let progress = hintProgress(t) {
                 Capsule()
@@ -813,7 +813,7 @@ struct LiveStreamView: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
-        .inverseCapsule()
+        .playerChromeCapsule()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .allowsHitTesting(false)
         .accessibilityElement(children: .combine)
@@ -844,7 +844,7 @@ struct LiveStreamView: View {
     private func toastView(_ t: String) -> some View {
         VStack {
             Spacer()
-            FeedbackCapsule(text: t)
+            FeedbackCapsule(text: t, surface: .media)
                 .padding(.bottom, 110)
         }
         .allowsHitTesting(false)
@@ -882,23 +882,72 @@ struct LiveStreamView: View {
 
     // MARK: 控件自动隐藏
 
-    /// 点屏幕：显示→隐藏 / 隐藏→显示；显示时重新计时
+    /// 点屏幕：未锁定切换整套控件；锁定后只显示 / 隐藏解锁圆钮，绝不弹出其它按钮。
     private func toggleControls() {
+        if !gesturesOn {
+            withAnimation(.easeInOut(duration: 0.2)) { lockOnlyVisible.toggle() }
+            if lockOnlyVisible { scheduleLockOnlyHide() }
+            else { lockHideTask?.cancel(); lockHideTask = nil }
+            return
+        }
         withAnimation(.easeInOut(duration: 0.2)) { controlsVisible.toggle() }
         if controlsVisible { scheduleControlsHide() }
         else { hideControlsTask?.cancel(); hideControlsTask = nil }
     }
 
-    /// 无操作 controlsHideDelay 秒后自动淡出；菜单/列表/调试打开时不隐藏
+    private func lockGestures() {
+        hideControlsTask?.cancel()
+        hideControlsTask = nil
+        withAnimation(.easeInOut(duration: 0.2)) {
+            gesturesOn = false
+            controlsVisible = false
+            showMenu = false
+            showDebug = false
+            lockOnlyVisible = true
+        }
+        showToast("控制手势已锁定")
+        scheduleLockOnlyHide()
+    }
+
+    private func unlockGestures() {
+        lockHideTask?.cancel()
+        lockHideTask = nil
+        withAnimation(.easeInOut(duration: 0.2)) {
+            gesturesOn = true
+            lockOnlyVisible = false
+            controlsVisible = true
+        }
+        showToast("控制手势已启用")
+        scheduleControlsHide()
+    }
+
+    private func revealLockOnlyTemporarily() {
+        guard !gesturesOn else { return }
+        withAnimation(.easeInOut(duration: 0.2)) { lockOnlyVisible = true }
+        scheduleLockOnlyHide()
+    }
+
+    /// 无操作统一 5 秒后自动淡出完整控件；锁定 / 菜单 / 列表 / 调试期间不隐藏或互斥。
     private func scheduleControlsHide() {
         hideControlsTask?.cancel()
         let task = DispatchWorkItem {
-            guard self.controlsVisible, !self.showMenu,
+            guard self.controlsVisible, self.gesturesOn, !self.showMenu,
                   !self.showPlaylist, !self.showDebug else { return }
             withAnimation(.easeInOut(duration: 0.25)) { self.controlsVisible = false }
         }
         hideControlsTask = task
-        DispatchQueue.main.asyncAfter(deadline: .now() + controlsHideDelay, execute: task)
+        DispatchQueue.main.asyncAfter(deadline: .now() + PlayerChrome.controlsAutoHideDelay, execute: task)
+    }
+
+    /// 锁定后的解锁圆钮也按同一时长自动隐藏；隐藏后只响应点屏幕重新露出。
+    private func scheduleLockOnlyHide() {
+        lockHideTask?.cancel()
+        let task = DispatchWorkItem { [self] in
+            guard !gesturesOn, lockOnlyVisible else { return }
+            withAnimation(.easeInOut(duration: 0.25)) { lockOnlyVisible = false }
+        }
+        lockHideTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + PlayerChrome.controlsAutoHideDelay, execute: task)
     }
 
     private func toggleRecord() {

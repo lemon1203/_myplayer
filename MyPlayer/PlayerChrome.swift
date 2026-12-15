@@ -26,6 +26,10 @@ enum DockLayout {
 /// 避免两处各写一份导致视觉与行为不一致。
 enum PlayerChrome {
 
+    /// 自绘播放页控件自动淡出的统一时长（对齐 iPlayer 的无操作 5 秒）。
+    /// 完整控件与锁定后临时露出的解锁按钮共用同一规范值。
+    static let controlsAutoHideDelay: TimeInterval = 5
+
     /// 切换横竖屏。与「自动旋转」设置解耦：手动全屏始终生效。
     static func toggleFullscreen() {
         guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }

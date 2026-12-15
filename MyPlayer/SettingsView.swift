@@ -264,8 +264,10 @@ struct SettingsView: View {
                             }
                         }
                     }
+                    .scrollContentBackground(.hidden)
                 }
             }
+            .background(Theme.bgGradient.ignoresSafeArea())
             .navigationTitle("消息中心")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -384,6 +386,8 @@ struct SettingsView: View {
                     Text("设置在多流矩阵网格中各槽位播放器的默认画面填充策略，与单流全屏播放器相互独立。")
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Theme.bgGradient.ignoresSafeArea())
             .navigationTitle("矩阵设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -504,16 +508,17 @@ private struct NativeInfoSheet<Content: View>: View {
                 .padding(.top, 12)
                 .padding(.bottom, 30)
             }
+            .background(Theme.bgGradient.ignoresSafeArea())
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }
-                        .accessibilityLabel("完成")
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { dismiss() } label: {
+                        Image(systemName: "chevron.left")
+                    }
+                    .accessibilityLabel("返回")
                 }
             }
         }
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
     }
 }

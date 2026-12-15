@@ -768,10 +768,10 @@ struct MediaView: View {
                 } label: {
                     Text("撤销")
                         .font(.footnote.weight(.semibold))
-                        .foregroundStyle(Theme.inverseText)
+                        .foregroundStyle(Theme.accentAccessible)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
-                        .inverseCapsule()
+                        .liquidCapsule()
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("撤销删除")
