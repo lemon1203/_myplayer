@@ -1694,17 +1694,18 @@ final class LivePlayer: NSObject {
     /// 渲染器就绪回调（audioPumpQueue）。参照 KSPlayer AudioRendererPlayer.request() 与 iPlayer PXAudioRenderer 泵：
     /// 只要 isReadyForMoreMediaData 为真，就按到达/解码顺序把下一包 PCM 交给渲染器；
     /// 不按时间戳丢包、不按主机时刻重排，早到/略晚的样本由系统渲染器按同步器时间线自己处理。
-    /// 同步器没在走（未起播 / 暂停 / 跳转中）或暂时没数据时只让出回调，等开播/新数据再触发。
+    /// 同步器没在走（未起播 / 暂停 / 跳转中）或暂时没数据时注销登记并返回，等开播/新数据由生产端重新启动泵。
     private func pumpAudio() {
         while true {
             playoutLock.lock()
             let gate = audioGateOpen
             let empty = audioPending.isEmpty
             if !running || !gate || renderSynchronizer.rate <= 0 || empty {
-                // 只注销登记并返回：不在这里调用 stopRequestingMediaData（泵回调里调用它会等待自身返回）。
-                // 已登记的 requestMediaDataWhenReady 仍有效，渲染器下次 ready 会再次回调；
-                // 主线程开播/有新数据时会重新登记并触发。
+                // 参照 iPlayer PXAudioRenderer 泵：没数据/不该播时，在回调内注销登记（stopRequestingMediaData
+                // 允许在块内调用，iPlayer 二进制里就是在泵里调它）并置 isPumpActive=0；
+                // 之后由生产端（enqueuePCM / startPlayout）在满足条件时重新登记并启动泵。
                 audioPumpScheduled = false
+                audioRenderer.stopRequestingMediaData()
                 playoutLock.unlock()
                 return
             }
