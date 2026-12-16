@@ -53,3 +53,5 @@ targets:
         product: Libswresample
       - package: FFmpegKit
         product: Libswscale
+      - package: FFmpegKit
+        product: libzvbi
