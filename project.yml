@@ -16,10 +16,10 @@ settings:
 packages:
   FFmpegKit:
     url: https://github.com/kingslay/FFmpegKit.git
-    revision: 20e3ba2a4c36978fed7b12a56839fadd92e901ea
+    revision: b80cde8f476bbc374310e9a34e2cf17104705030
   KSPlayer:
     url: https://github.com/kingslay/KSPlayer.git
-    revision: 3df1658c3b4a94edc9c9927b8fcc2553a68e9e54
+    revision: 08d31506c58b6e566d5648f52e9d0c7e32f6f883
 
 targets:
   MyPlayer:
@@ -47,18 +47,6 @@ targets:
       - sdk: MediaPlayer.framework
       - sdk: UserNotifications.framework
       - package: FFmpegKit
-        product: Libavcodec
-      - package: FFmpegKit
-        product: Libavformat
-      - package: FFmpegKit
-        product: Libavutil
-      - package: FFmpegKit
-        product: Libswresample
-      - package: FFmpegKit
-        product: Libswscale
-      - package: FFmpegKit
-        product: libzvbi
+        product: FFmpegKit
       - package: KSPlayer
         product: KSPlayer
-      - package: KSPlayer
-        product: KSPlayerUI

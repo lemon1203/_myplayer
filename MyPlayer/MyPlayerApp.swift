@@ -2,7 +2,6 @@ import SwiftUI
 import UserNotifications
 import UIKit
 import Network
-import Libavformat
 
 /// 接管屏幕旋转方向。
 /// 自动旋转与手动全屏解耦：
@@ -23,13 +22,6 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         // 通知授权改为首次启动就请求；系统已决定过（允许 / 拒绝）时不会再弹。
         Notifier.requestIfNeeded()
         primeNetworkPermissionsIfNeeded()
-
-        // FFmpegKit dependency spike (2026-12-17): only verify SPM resolve/download/link and binary size.
-        // No playback route is changed. avformat_version() is a numeric version (UInt32 in Swift),
-        // not a C string; printing it proves libavformat is linked in.
-        let ver = avformat_version()
-        AppLog.shared.log("FFmpegKit spike: avformat_version=\(ver)")
-        print("[FFmpegKit spike] avformat_version=\(ver)")
         return true
     }
 

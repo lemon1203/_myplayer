@@ -1,7 +1,6 @@
 import Foundation
 import AVFoundation
 import KSPlayer
-import KSPlayerUI
 import SwiftUI
 
 /// 仅供路线 A spike 使用的独立请求；不进入资料库，不改播放路由。
@@ -47,7 +46,6 @@ struct KSPlayerSpikeView: View {
         KSOptions.secondPlayerType = KSMEPlayer.self
 
         let o = KSOptions()
-        o.isAutoPlay = true
         o.display = .plane
         o.hardwareDecode = true
         options = o
