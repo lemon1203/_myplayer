@@ -137,6 +137,12 @@ final class LivePlayer: NSObject {
     private var audioDroppedStale = 0
     private var audioEnqueueFails = 0
     private var audioStatAt: Double = 0
+    /// 最近一次建样本的帧数 / 时长(ms) / 采样率 / 声道 / 交错（只进日志，用于核对渲染器消耗速度）
+    private var audioLastFrames = 0
+    private var audioLastDurMs = 0.0
+    private var audioLastRate = 0.0
+    private var audioLastCh = 0
+    private var audioLastInterleaved = false
     /// 已收到的最新视频 PTS（流时间毫秒）= 实时边缘
     private var liveEdgePtsMs: Int64 = Int64.min
     private var playoutStarted = false
@@ -1604,7 +1610,7 @@ final class LivePlayer: NSObject {
         audioDroppedStale = 0
         audioEnqueueFails = 0
         audioStatAt = 0
-        AppLog.shared.log("AVAudioConverter 建好 采样率=\(inFmt.sampleRate) ch=\(inFmt.channelCount)（输出：AVSampleBufferAudioRenderer + 同步器）")
+        AppLog.shared.log("AVAudioConverter 建好 输入=\(inFmt.sampleRate)Hz/\(inFmt.channelCount)ch 输出=\(outFmt.sampleRate)Hz/\(outFmt.channelCount)ch 格式=\(outFmt.commonFormat.rawValue) 交错=\(outFmt.isInterleaved ? 1 : 0)（输出：AVSampleBufferAudioRenderer + 同步器）")
     }
 
     /// 无音轨时用静音循环保活，保证后台不被挂起（后台录屏依赖）。
@@ -1787,13 +1793,18 @@ final class LivePlayer: NSObject {
 
     /// 用 PCM 缓冲 + 流时间戳建音频 CMSampleBuffer（LPCM，float32 非交错）。
     /// 布局参照 KSPlayer Model.swift toCMSampleBuffer：每声道一个 CMBlockBuffer，串成 block buffer 列表；
-    /// duration 必须是 .invalid（sampleRate 与 timescale 不对齐会出杂音）；非交错格式不传 sampleSizeArray。
+    /// 非交错格式不传 sampleSizeArray。
+    /// 时长必须显式给出：Apple CMSampleBuffer.h 的非交错 LPCM 示例是每个样本 duration = 1/sampleRate，
+    /// 一包 frameCount 帧的 duration = frameCount/sampleRate。之前照抄 KSPlayer 填 .invalid 是错的——
+    /// KSPlayer 的 PTS 是采样率时基，我们 PTS 是毫秒时基；填 .invalid 后渲染器把每包时长算成两倍，
+    /// 取数速度只有生产速度一半，队列一路堆积到全部过期（日志：入队 23 包/秒、生产 47 包/秒、队首落后 20 秒）。
     private func makeAudioSample(_ buf: AVAudioPCMBuffer, timestamp: UInt32, frames: AVAudioFrameCount, format: CMFormatDescription) -> CMSampleBuffer? {
         guard let floatData = buf.floatChannelData else { return nil }
         let channels = Int(buf.format.channelCount)
         let frameCount = Int(frames)
         let bytesPerFrame = frameCount * MemoryLayout<Float>.size
         guard channels > 0, bytesPerFrame > 0 else { return nil }
+        let sampleRate = buf.format.sampleRate > 0 ? buf.format.sampleRate : 48000.0
         var blockList: CMBlockBuffer?
         guard CMBlockBufferCreateEmpty(allocator: kCFAllocatorDefault, capacity: UInt32(channels), flags: 0, blockBufferOut: &blockList) == kCMBlockBufferNoErr,
               let list = blockList else { return nil }
@@ -1807,7 +1818,9 @@ final class LivePlayer: NSObject {
             guard CMBlockBufferReplaceDataBytes(with: UnsafeRawPointer(floatData[c]), blockBuffer: b, offsetIntoDestination: 0, dataLength: bytesPerFrame) == kCMBlockBufferNoErr else { return nil }
             guard CMBlockBufferAppendBufferReference(list, targetBBuf: b, offsetToData: 0, dataLength: bytesPerFrame, flags: 0) == kCMBlockBufferNoErr else { return nil }
         }
-        var timing = CMSampleTimingInfo(duration: .invalid,
+        // 一包时长 = frameCount / sampleRate 秒；用采样率作 timescale，避免浮点误差
+        let duration = CMTime(value: CMTimeValue(frameCount), timescale: CMTimeScale(sampleRate.rounded()))
+        var timing = CMSampleTimingInfo(duration: duration,
                                         presentationTimeStamp: CMTime(value: Int64(timestamp), timescale: 1000),
                                         decodeTimeStamp: .invalid)
         var sb: CMSampleBuffer?
@@ -1819,6 +1832,11 @@ final class LivePlayer: NSObject {
             if audioEnqueueFails <= 3 { AppLog.shared.log("音频样本创建失败 st=\(st)") }
             return nil
         }
+        audioLastFrames = frameCount
+        audioLastDurMs = Double(frameCount) / sampleRate * 1000.0
+        audioLastRate = sampleRate
+        audioLastCh = channels
+        audioLastInterleaved = buf.format.isInterleaved
         return s
     }
 
@@ -1833,11 +1851,18 @@ final class LivePlayer: NSObject {
         let gate = audioGateOpen
         playoutLock.unlock()
         let syncPts = currentPlayoutPtsMs()
-        AppLog.shared.log(String(format: "音频排期 入队=%d 未就绪丢弃=%d 队满淘汰=%d 丢弃(早于锚点)=%d 创建失败=%d pending=%d 门=%d 同步器=%.0fms 队首PTS=%.0fms 队首提前=%.0fms renderer=%d ready=%d 可起播=%d",
+        var asbdText = "-"
+        if let d = pcmFormatDescription, let ptr = CMAudioFormatDescriptionGetStreamBasicDescription(d)?.pointee {
+            asbdText = String(format: "rate=%.0f ch=%d bytesPerFrame=%d framesPerPacket=%d bytesPerPacket=%d flags=0x%x",
+                              ptr.mSampleRate, Int(ptr.mChannelsPerFrame), Int(ptr.mBytesPerFrame), Int(ptr.mFramesPerPacket),
+                              Int(ptr.mBytesPerPacket), ptr.mFormatFlags)
+        }
+        AppLog.shared.log(String(format: "音频排期 入队=%d 未就绪丢弃=%d 队满淘汰=%d 丢弃(早于锚点)=%d 创建失败=%d pending=%d 门=%d 同步器=%.0fms 队首PTS=%.0fms 队首提前=%.0fms renderer=%d ready=%d 可起播=%d | 包帧数=%d 包时长=%.2fms 采样率=%.0f 声道=%d 交错=%d ASBD[%@]",
                                  audioEnqueued, audioDroppedGate, audioTrimmed, audioDroppedStale, audioEnqueueFails, pend, gate ? 1 : 0,
                                  syncPts, Double(firstPts), Double(firstPts) - syncPts,
                                  audioRenderer.status.rawValue, audioRenderer.isReadyForMoreMediaData ? 1 : 0,
-                                 audioRenderer.hasSufficientMediaDataForReliablePlaybackStart ? 1 : 0))
+                                 audioRenderer.hasSufficientMediaDataForReliablePlaybackStart ? 1 : 0,
+                                 audioLastFrames, audioLastDurMs, audioLastRate, audioLastCh, audioLastInterleaved ? 1 : 0, asbdText))
     }
 
     // MARK: 录制回调
