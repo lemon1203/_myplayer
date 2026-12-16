@@ -1210,7 +1210,7 @@ final class LivePlayer: NSObject {
             if paused {
                 // 暂停：帧照常解码保持参考链，但标记不显示，画面停在最后一帧；继续后立即可播
                 CMSetAttachment(sb, key: kCMSampleAttachmentKey_DoNotDisplay,
-                                value: kCFBooleanTrue, attachmentMode: .shouldPropagate)
+                                value: kCFBooleanTrue, attachmentMode: kCMAttachmentMode_ShouldPropagate)
             }
             layer.enqueue(sb)
             directPending.removeFirst()
