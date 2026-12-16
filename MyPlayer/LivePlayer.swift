@@ -1694,7 +1694,7 @@ final class LivePlayer: NSObject {
             var took: CMSampleBuffer?
             playoutLock.lock()
             // 丢弃 PTS 已经早于同步器当前时间的样本（过期积压）
-            while let first = audioPending.first, first.ptsMs < nowPts - 30 {
+            while let first = audioPending.first, Double(first.ptsMs) < nowPts - 30.0 {
                 audioPending.removeFirst()
                 stale += 1
             }
