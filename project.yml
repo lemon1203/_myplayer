@@ -16,7 +16,7 @@ settings:
 packages:
   FFmpegKit:
     url: https://github.com/kingslay/FFmpegKit.git
-    exact: 9.0.2
+    revision: 20e3ba2a4c36978fed7b12a56839fadd92e901ea
 
 targets:
   MyPlayer:
