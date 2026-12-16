@@ -25,15 +25,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         primeNetworkPermissionsIfNeeded()
 
         // FFmpegKit dependency spike (2026-12-17): only verify SPM resolve/download/link and binary size.
-        // No playback route is changed. Version string proves libavformat is linked in.
-        if let verPtr = avformat_version() {
-            let ver = String(cString: verPtr)
-            AppLog.shared.log("FFmpegKit spike: avformat_version=\(ver)")
-            print("[FFmpegKit spike] avformat_version=\(ver)")
-        } else {
-            AppLog.shared.log("FFmpegKit spike: avformat_version returned nil")
-            print("[FFmpegKit spike] avformat_version returned nil")
-        }
+        // No playback route is changed. avformat_version() is a numeric version (UInt32 in Swift),
+        // not a C string; printing it proves libavformat is linked in.
+        let ver = avformat_version()
+        AppLog.shared.log("FFmpegKit spike: avformat_version=\(ver)")
+        print("[FFmpegKit spike] avformat_version=\(ver)")
         return true
     }
 
