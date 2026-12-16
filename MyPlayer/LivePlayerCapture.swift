@@ -94,7 +94,7 @@ extension LivePlayer {
 
     /// 矩阵里非首格要静音
     func setVolume(_ v: Float) {
-        // AVAudioPlayerNode 的音量
+        // 音频渲染器（AVSampleBufferAudioRenderer）的音量
         audioMixerVolume?(v)
     }
 
