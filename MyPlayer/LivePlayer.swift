@@ -31,11 +31,10 @@ struct PlaybackMetrics {
     var waitingKeyframeSkips: Int = 0
 }
 
-/// 原生内核播放器：
-///   RTMP/FLV 拉流 → H.264/AAC 解析 → 压缩帧与 PCM 带流时间戳（PTS = DTS + CTS）直接入队
-///   → AVSampleBufferDisplayLayer + AVSampleBufferAudioRenderer，由 AVSampleBufferRenderSynchronizer
-///     按同一条流时间线统一驱动（音画同步、节奏都交给系统）。
-///   另有 VTDecompressionSession 只负责为封面 / 截图 / 录制提供像素。
+/// 原生内核播放器（iPlayer 的 PXFPManager 那一路）：
+///   RTMP 拉流 → H.264 解析 → VideoToolbox 解码 → AVSampleBufferDisplayLayer
+///   每帧呈现时间戳取 CACurrentMediaTime（反编译 FUN_10000ac1c 的结论），
+///   duration / DTS 填 invalid —— 这样系统不会把帧判成"迟到"而丢弃。
 final class LivePlayer: NSObject {
 
     enum State: String {
@@ -105,67 +104,43 @@ final class LivePlayer: NSObject {
     /// 等待关键帧期间跳过的非 IDR 帧数（进指标）
     private var waitingKeyframeSkips = 0
     private var audioDecodeFails = 0
+    /// 音频排期（主线程）：PCM 按“流时间戳 + directOffsetMs”换算出的主机时刻排给 AVAudioPlayerNode，
+    /// 与视频直投共用同一个 directOffsetMs，音画落在同一条时间线上。
+    private var audioScheduled = 0
+    private var audioDroppedStale = 0
+    private var audioResyncs = 0
+    private var audioLatePlayed = 0
+    private var audioStatAt: Double = 0
+    private var audioLeadMsLast: Double = 0
+    /// 音频连续排期：下一包应接的主机时刻（毫秒）。连续流用 at:nil 紧接上一包（采样级无缝），
+    /// 断点 / 偏移变化后用绝对主机时刻对齐到映射时刻。
+    private var audioNextHostMs: Double = 0
+    private var audioRunActive = false
+    private var audioDroppedOverlap = 0
+    /// 一个 AAC 包解出的 PCM 时长（毫秒），作为排期提前量的一部分
+    private var audioFrameMs: Double = 0
+    private var audioNewestTsMs: Int64 = Int64.min
+    /// 到达余量样本：margin = 到达时刻 − 流时间戳（同一时间线，仅相对值有意义）
+    private struct MarginSample {
+        let arr: Double
+        let margin: Double
+        let stream: Int64
+        let audio: Bool
+    }
+    private var marginSamples: [MarginSample] = []
     private var lastPixelSize: CGSize = .zero
     private let videoQueue = DispatchQueue(label: "liveplayer.video")
     private let videoQueueKey = DispatchSpecificKey<Bool>()
 
-    // 音画同步（参考 Apple AVSampleBufferRenderSynchronizer 文档 / KSPlayer AudioRendererPlayer / iPlayer PXFPManager）：
-    //   显示层与音频渲染器挂在同一个系统同步器下，样本时间戳直接用流自己的 PTS/DTS（毫秒），
-    //   起播与跳积压只做 setRate(_:time:)；不再有任何自己算的偏移、加减或主机时刻换算。
-    private let renderSynchronizer = AVSampleBufferRenderSynchronizer()
-    private let audioRenderer = AVSampleBufferAudioRenderer()
-    /// 当前挂在同步器上的显示层（换绑显示视图时先摘掉旧的）
-    private var attachedLayer: AVSampleBufferDisplayLayer?
-    /// 渲染器就绪回调与 PCM 队列共用的串行队列
-    private let audioPumpQueue = DispatchQueue(label: "liveplayer.audio.pump", qos: .userInteractive)
-    /// 保护 anchorPtsMs / audioGateOpen / audioPending / audioPumpScheduled（主线程与 audioPumpQueue 共用）
-    private let playoutLock = NSLock()
-    /// 当前起播的流时间（毫秒）：PTS 早于它的音视频样本都是旧积压，丢弃
-    private var anchorPtsMs: Int64 = Int64.min
-    private var audioGateOpen = false
-    private var audioPending: [AudioChunk] = []
-    private var audioPumpScheduled = false
-    private struct AudioChunk {
-        let sb: CMSampleBuffer
-        let ptsMs: Int64
-        let durMs: Double
-    }
-    private var audioEnqueued = 0
-    private var audioDroppedGate = 0
-    /// 待入队队列超过上限被淘汰的最老包数（与"未就绪丢弃"分开计数）
-    private var audioTrimmed = 0
-    private var audioDroppedStale = 0
-    private var audioEnqueueFails = 0
-    private var audioStatAt: Double = 0
-    /// 最近一次建样本的帧数 / 时长(ms) / 采样率 / 声道 / 交错（只进日志，用于核对渲染器消耗速度）
-    private var audioLastFrames = 0
-    private var audioLastDurMs = 0.0
-    private var audioLastRate = 0.0
-    private var audioLastCh = 0
-    private var audioLastInterleaved = false
-    /// 已收到的最新视频 PTS（流时间毫秒）= 实时边缘
-    private var liveEdgePtsMs: Int64 = Int64.min
-    private var playoutStarted = false
-    /// 预填阶段：同步器时间已设到关键帧 PTS 但 rate=0，音频泵把 PCM 先灌进渲染器，够了再起表
-    private var prefilling = false
-    private var prefillTimer: DispatchWorkItem?
-    /// 本次预填已灌进渲染器的包数（渲染器在 rate=0 时收满会变 not ready，据此判断可以起表）
-    private var prefillEnqueued = 0
-    private var directStarts = 0
-    private var directJumps = 0
-    /// 关键帧落后实时超过这个值才判定为积压、跳到实时（服务器起播灌入 / 长时间卡顿后的堆积）
-    private let directMaxBehindMs: Double = 2000.0
-
-    // 音频（AAC → AVAudioConverter 解成 PCM → CMSampleBuffer → AVSampleBufferAudioRenderer）
+    // 音频（AVAudioConverter 模式，参考 HaishinKit 生产实现）
     private var converter: AVAudioConverter?
     private var aacInputFormat: AVAudioFormat?
+    private var engine: AVAudioEngine?
+    private var node: AVAudioPlayerNode?
     private var pcmFormat: AVAudioFormat?
-    private var pcmFormatDescription: CMFormatDescription?
+    private var audioReady = false
     private var sampleRate: Double = 44100
     private var channels: UInt32 = 1
-    /// 无音轨时的静音保活（独立 AVAudioEngine，不参与同步器）
-    private var silentEngine: AVAudioEngine?
-    private var silentNode: AVAudioPlayerNode?
 
     // 录制 / 截图 / 画中画（扩展文件会用到，必须是存储属性）
     var recorder = NativeRecorder()
@@ -203,20 +178,40 @@ final class LivePlayer: NSObject {
     var currentURL: String?      // 矩阵用它判断某个链接是否已在播放
     private var coverPending = false
     private var presentedCount = 0
-    /// 主显示通道：压缩帧直投 AVSampleBufferDisplayLayer，由系统解码并按同步器时间显示。
+    /// 主显示通道：压缩帧直投 AVSampleBufferDisplayLayer，由系统解码并按 PTS 重排显示。
     /// 以下直投状态只在主线程读写（enqueueDirect 把帧投递到主线程后再入队）。
     private var useDirectDisplay = true
     private var directPending: [DirectFrame] = []
     /// 图层刚建立 / 重置 / 失败后必须先等到关键帧才能喂
     private var directWaitingKey = true
+    /// 是否已把流时间线锚定到主机时钟（偏移 directOffsetMs）
+    private var directAnchored = false
+    /// 流时间 → 主机时钟的偏移（毫秒）：主机时刻 = 流时间 + directOffsetMs
+    private var directOffsetMs: Int64 = 0
+    /// 实测帧间隔（DTS 差的滑动平均，毫秒），用于图层忙时的重试间隔
+    private var directFrameMs: Double = 0
+    private var directLastDtsMs: Int64?
     private var directDelivered = 0
     private var directSkipped = 0
+    private var directFlushes = 0
     private var directRecoveries = 0
     private var directEnqueueFails = 0
     private var directLateFrames = 0
     private var directDrainScheduled = false
     private var directGeneration = 0
     private var directStatAt: Double = 0
+    /// 关键帧映射后的显示时刻离“现在”超过这个余量 → 判定为积压（服务器灌入的旧画面 / 卡顿堆积）
+    private let directMaxLeadMs: Double = 2000.0
+    /// 关键帧映射时刻已过去超过这个值 → 时间线过期，重锚
+    private let directMaxLateMs: Double = 500.0
+    /// 实测到达余量的取样窗口（毫秒，主机时钟）
+    private let directMarginWindowMs: Double = 5000.0
+    /// 样本的流时间与已收到的最新流时间相差不超过这个值才算“实时边缘”（排除起播积压的旧包）
+    private let directMarginLiveTolMs: Int64 = 1000
+    /// O 比实测需要值大出超过这个量才在关键帧回收（避免抖动来回清图层）
+    private let directShrinkToleranceMs: Double = 100.0
+    /// 已收到的最新视频 PTS（流时间毫秒）
+    private var directNewestPtsMs: Int64 = Int64.min
 
     /// 一帧待直投的压缩数据（解码顺序）
     private struct DirectFrame {
@@ -225,6 +220,8 @@ final class LivePlayer: NSObject {
         let key: Bool
         let payload: Data
         let format: CMVideoFormatDescription
+        /// 到达时刻（主机时钟毫秒），收到包时记下
+        let arrMs: Double
     }
     private var playStartedAt: Date?
     /// 是否已试过"token 挂 app 上"这种连法
@@ -240,13 +237,6 @@ final class LivePlayer: NSObject {
     override init() {
         super.init()
         videoQueue.setSpecific(key: videoQueueKey, value: true)
-        // 音频渲染器挂到同步器；起播由 startPlayout 先预填、够了再 setRate（KSPlayer play() 的足够缓存分支）
-        renderSynchronizer.addRenderer(audioRenderer)
-        if #available(iOS 14.5, *) {
-            renderSynchronizer.delaysRateChangeUntilHasSufficientMediaData = false
-        }
-        audioMixerVolume = { [weak self] v in self?.audioRenderer.volume = v }
-        DispatchQueue.main.async { [weak self] in self?.attachDisplayLayer() }
         NotificationCenter.default.addObserver(
             self, selector: #selector(appDidEnterBackground),
             name: UIApplication.didEnterBackgroundNotification, object: nil)
@@ -272,8 +262,9 @@ final class LivePlayer: NSObject {
     @objc private func appDidBecomeActive() {
         suspended = false
         guard running else { return }
-        // 回前台：同步器按实时位置重新起播（清掉积压、从下一个关键帧锚定）；VT 会话重建继续供像素。
-        AppLog.shared.log("后台返回：复位排期 + 重建 VT 会话")
+        // 主显示通道本来就是系统解码直投，回前台只需复位节奏（清掉积压、重新锚定，首帧立即显示）。
+        // VT 会话在后台可能被挂起失效，重建它继续为截图/录制供像素。
+        AppLog.shared.log("后台返回：复位直投节奏 + 重建 VT 会话")
         videoQueue.async { [weak self] in
             guard let self = self else { return }
             self.createSession(reason: "后台返回")
@@ -329,6 +320,10 @@ final class LivePlayer: NSObject {
         displayView = view
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
+            if let layer = view.layer as? AVSampleBufferDisplayLayer {
+                layer.videoGravity = self.currentGravity
+                layer.flush()
+            }
             self.resetDirectPlayout(reason: "切换显示层")
             // PiP 若已存在，重新绑定新的显示层，否则 PiP 继续喂旧 layer
             if self.pipController != nil { _ = self.preparePictureInPicture() }
@@ -614,38 +609,12 @@ final class LivePlayer: NSObject {
 
     // MARK: 暂停 / 倍速
 
-    /// 暂停 = 同步器速率置 0（画面停在最后一帧、音频停止）；继续 = 从实时位置的下一个关键帧重新起播
+    /// 暂停 = 画面停在最后一帧（帧继续解码但不显示）；继续时时间线对齐到当前时刻，下一帧立即显示
     func togglePlay() {
         paused.toggle()
-        let nowPaused = paused
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
-            if nowPaused {
-                self.prefillTimer?.cancel()
-                self.prefillTimer = nil
-                self.renderSynchronizer.setRate(0, time: .invalid)
-                self.playoutLock.lock()
-                self.audioGateOpen = false
-                self.audioPumpScheduled = false
-                self.playoutLock.unlock()
-                self.audioRenderer.stopRequestingMediaData()
-            } else if self.playoutStarted || self.prefilling {
-                // 继续：暂停期间帧被丢弃、参考链断了，从下一个关键帧重新预填、起表
-                self.prefillTimer?.cancel()
-                self.prefillTimer = nil
-                self.directWaitingKey = true
-                self.playoutStarted = false
-                self.audioRenderer.stopRequestingMediaData()
-                self.audioRenderer.flush()
-                self.renderSynchronizer.setRate(0, time: .zero)
-                self.playoutLock.lock()
-                self.audioGateOpen = false
-                self.anchorPtsMs = Int64.min
-                self.audioPending.removeAll()
-                self.audioPumpScheduled = false
-                self.prefilling = false
-                self.playoutLock.unlock()
-            }
+            self.directReanchorOnResume = !self.paused
         }
         AppLog.shared.log(paused ? "暂停" : "继续")
     }
@@ -836,7 +805,7 @@ final class LivePlayer: NSObject {
 
     /// 无音轨时用静音循环保活，保证后台不被挂起（后台录屏依赖）
     private func checkSilentKeepAlive() {
-        guard converter == nil, silentEngine == nil else { return }
+        guard !audioReady else { return }
         guard let last = lastVideoAt, Date().timeIntervalSince(last) < 6 else { return }
         startSilentKeepAlive()
     }
@@ -862,10 +831,11 @@ final class LivePlayer: NSObject {
         let cts = (ctsRaw & 0x800000) != 0 ? ctsRaw | ~0xFFFFFF : ctsRaw
         let dtsMs = Int64(timestamp)
         let ptsMs = dtsMs + Int64(cts)
-        // 主显示路径：压缩帧按解码顺序直投系统显示层，由系统解码并按同步器时间显示。
-        // 时间戳只用流自己的 DTS / PTS，不掺到达时刻。
+        // 主显示路径：压缩帧按解码顺序直投系统显示层，由系统解码并按 PTS 重排显示。
+        // 到达时刻在这里（网络线程）记下，后面的排队/锚定都在主线程做。
         let key = containsIDR(payload)
-        let frame = DirectFrame(dtsMs: dtsMs, ptsMs: ptsMs, key: key, payload: payload, format: fd)
+        let frame = DirectFrame(dtsMs: dtsMs, ptsMs: ptsMs, key: key, payload: payload, format: fd,
+                                arrMs: CACurrentMediaTime() * 1000.0)
         DispatchQueue.main.async { [weak self] in
             self?.enqueueDirect(frame)
         }
@@ -1165,159 +1135,204 @@ final class LivePlayer: NSObject {
         return buffer
     }
 
-    // MARK: 音画同步排期（主线程；系统同步器按流时间戳统一驱动显示层与音频渲染器）
+    // MARK: 压缩帧直投（主显示路径，主线程）
     //
-    // 参考：
-    //   · Apple《AVSampleBufferRenderSynchronizer》：把遵循 AVQueuedSampleBufferRendering 的渲染器
-    //     同步到同一条时间线；addRenderer 后样本时间戳按同步器 timebase 解释，setRate(_:time:) 定起播时间。
-    //   · KSPlayer AudioRendererPlayer：音频渲染器挂同步器、setRate(rate, time:)、renderer.flush()。
-    //   · iPlayer 反编译 PXFPManager：持有 AVSampleBufferRenderSynchronizer + AVSampleBufferAudioRenderer，
-    //     setRate:time:atHostTime: 起播，重锚时 flush 两个渲染器。
-    // 这里所有样本的 PTS/DTS 都是流自己的时间戳（毫秒，timescale 1000），不做任何偏移换算。
+    // 结构照 Moonlight / AVSampleBufferDisplayLayer 规范：
+    //   压缩帧（AVCC）按解码顺序 enqueue 给图层，系统解码、系统按 output PTS 重排显示。
+    // 每帧带 PTS = DTS + CTS 与 DTS 两个时间戳（按解码顺序成对给出），再整体加上一个偏移
+    // 映射到主机时钟（图层无 controlTimebase 时按 mach_absolute_time 解释时间戳）。
+    //
+    // directOffsetMs（O）是“流时间线在主机时钟上的映射”：映射后的显示时刻 = 流时间 + O。
+    // 音频排期（schedulePCM）用的是同一个 O，所以音画天然在同一条时间线上。
+    // O 的取值来自实测到达余量，只在“需要更多余量”或关键帧上更新：
+    //   margin = 到达时刻 − 流时间戳。同一流时间下 margin 越大表示到得越晚（余量越小），
+    //   映射提前量 lead = O − margin，所以 O 必须不小于“最紧的那个 margin”才不会有帧迟到。
+    //   在最近 directMarginWindowMs 内、且流时间接近已收到的最新流时间（directMarginLiveTolMs 内）的
+    //   音视频样本里，取最大的 margin 作为基准，再加一帧视频间隔 + 一个音频包时长：
+    //   这样刚好覆盖实测到的最晚到达，并给显示与音频起播各留一帧/一包的余量。
+    //   比这个基准多出来的余量就是实测的抗抖动缓冲，不做任何写死的猜测。
+    //   - 需要更多余量（O 变大）：任意帧都可以加（只增不减），加的量受“已入队、尚未显示的更高 PTS 帧”
+    //     限制，这一帧的映射时刻不会越过它们，B 帧重排顺序不被打乱。O 变大等于把这一帧及其后的帧
+    //     整体往后推一点（最多推到刚好覆盖实测最晚到达），后续帧因此不再迟到；已排进引擎的 PCM 不追回，
+    //     新包按新 O 映射到更晚的主机时刻，自然接在后面。
+    //   - 余量过多（O 比实测值大超过 directShrinkToleranceMs）：只在关键帧回收，清图层并从该 IDR 重锚，
+    //     音频把尚未开始播放的 PCM 取消、从该流时间点重排。
+    //   - 积压（关键帧映射时刻超前超过 directMaxLeadMs）：服务器起播灌入的旧画面 / 卡顿堆积，
+    //     清图层并从该 IDR 跳到实测的实时位置；音频同样丢弃过期包并取消未播的旧 PCM。
+    // 这样视频显示间隔等于流自己的 PTS 间隔，不再出现“迟到帧被立即显示 → 成簇跳出 → 加速感”。
 
-    /// 把当前显示层挂到同步器上（矩阵 ↔ 单播换绑时先摘旧层）
-    private func attachDisplayLayer() {
-        guard let layer = displayView.layer as? AVSampleBufferDisplayLayer else { return }
-        if attachedLayer === layer {
-            layer.videoGravity = currentGravity
-            return
+    private var directLateAdjust = 0
+    private var directJitterAddedMs: Double = 0
+    private var directGrowCount = 0
+    private var directGrowMs: Double = 0
+    private var directShrinkCount = 0
+    private var directConcealed = 0
+    /// 已送进图层、映射时刻还没到的帧（ptsMs, mappedMs）：中途加偏移时不能越过它们
+    private var directLayerFrames: [(pts: Int64, mapped: Double)] = []
+    /// 暂停后继续：下一帧到达时把时间线对齐到当前时刻
+    private var directReanchorOnResume = false
+    /// 最近 directMarginWindowMs 内音视频样本的最大到达余量（只算流时间接近最新流时间的）
+    private func measuredOffsetMs(anchorPtsMs: Int64, anchorArrMs: Double) -> Int64 {
+        var best = anchorArrMs - Double(anchorPtsMs)
+        let cutoff = anchorArrMs - directMarginWindowMs
+        for s in marginSamples {
+            if s.arr < cutoff { continue }
+            let newest: Int64
+            if s.audio {
+                if audioNewestTsMs == Int64.min { continue }
+                newest = audioNewestTsMs
+            } else {
+                if directNewestPtsMs == Int64.min { continue }
+                newest = directNewestPtsMs
+            }
+            guard newest - s.stream <= directMarginLiveTolMs else { continue }
+            if s.margin > best { best = s.margin }
         }
-        if let old = attachedLayer {
-            renderSynchronizer.removeRenderer(old, at: .invalid, completionHandler: nil)
-            old.flush()
-        }
-        layer.videoGravity = currentGravity
-        renderSynchronizer.addRenderer(layer)
-        attachedLayer = layer
+        return Int64((best + directFrameMs + audioFrameMs).rounded())
     }
 
-    /// 同步器当前时间换算成流时间毫秒
-    private func currentPlayoutPtsMs() -> Double {
-        let t = renderSynchronizer.currentTime()
-        let s = CMTimeGetSeconds(t)
-        return s.isFinite ? s * 1000.0 : 0
+    private func recordMargin(arrMs: Double, streamMs: Int64, audio: Bool) {
+        marginSamples.append(MarginSample(arr: arrMs, margin: arrMs - Double(streamMs), stream: streamMs, audio: audio))
+        let cutoff = arrMs - directMarginWindowMs
+        if let first = marginSamples.first, first.arr < cutoff {
+            marginSamples.removeAll { $0.arr < cutoff }
+        }
     }
 
-    /// 开始一次起播 / 重锚（关键帧锚定、积压跳转、暂停后继续都走这里）。
-    /// 参照 KSPlayer AudioRendererPlayer.play()：
-    ///   渲染器 hasSufficientMediaDataForReliablePlaybackStart 为真 → 用 synchronizer.currentTime() 起表；
-    ///   否则 → 用下一包音频的 PTS。
-    /// 对直播流的落地方式：先把同步器时间设到视频关键帧 PTS 并保持 rate=0（暂停），打开音频泵把随后到达的
-    /// PCM 按顺序预填进渲染器（rate=0 时渲染器只缓冲不播放），等 hasSufficientMediaDataForReliablePlaybackStart
-    /// 为真（或渲染器缓冲已满）后再从 synchronizer.currentTime() 起表。
-    /// 这样起表时音频已经在渲染器里，第一包样本的 PTS 就是时间线起点，不会出现「起表时音频还没到、之后每包都迟到」。
-    private func startPlayout(atPtsMs pts: Int64, reason: String) {
-        prefillTimer?.cancel()
-        prefillTimer = nil
-        if let layer = attachedLayer { layer.flush() }
-        directPending.removeAll()
-        directGeneration &+= 1
-        directDrainScheduled = false
-        playoutLock.lock()
-        audioGateOpen = false
-        anchorPtsMs = pts
-        audioPending.removeAll { $0.ptsMs < pts }
-        audioPumpScheduled = false
-        prefilling = true
-        playoutStarted = false
-        prefillEnqueued = 0
-        let pendingBefore = audioPending.count
-        playoutLock.unlock()
-        audioRenderer.stopRequestingMediaData()
-        audioRenderer.flush()
-        renderSynchronizer.setRate(0, time: CMTime(value: pts, timescale: 1000))
-        directStarts += 1
-        let hasAudio = converter != nil
-        AppLog.shared.log(String(format: "起播准备（%@）视频PTS=%lldms 音频格式就绪=%d 可用音频=%d starts=%d jumps=%d", reason, pts, hasAudio ? 1 : 0, pendingBefore, directStarts, directJumps))
-        // 即使音频格式还没就绪也先等：音频配置包通常紧跟连接到达，configureAudio 建好后第一包 PCM 会启动泵；
-        // 真正无音轨的流由下面的 0.5 秒兜底定时器按视频时间起表。
-        playoutLock.lock()
-        audioGateOpen = true
-        let needKick = !audioPending.isEmpty && !audioPumpScheduled
-        if needKick { audioPumpScheduled = true }
-        playoutLock.unlock()
-        if needKick {
-            audioRenderer.requestMediaDataWhenReady(on: audioPumpQueue) { [weak self] in self?.pumpAudio() }
+    /// 跳转 / 重锚时用：清空视频图层待显示帧，并把音频节点里尚未播放的 PCM 作废，后续包按新 O 重新排。
+    /// 暂停后继续只重排时间线、不清图层（图层里是暂停期间解码的参考链，清了 P 帧就解不出来了）。
+    private func resyncPlayout(reason: String, now: Double, flushVideo: Bool = true) {
+        if flushVideo {
+            if let layer = displayView.layer as? AVSampleBufferDisplayLayer { layer.flush() }
+            directPending.removeAll()
+            directLayerFrames.removeAll()
+            directGeneration &+= 1
+            directDrainScheduled = false
         }
-        // 兜底：无音轨或一直没有音频样本、渲染器在 rate=0 时不接受入队，0.5 秒后按当前缓冲照常起表，避免画面停住
-        let gen = directGeneration
-        let item = DispatchWorkItem { [weak self] in
-            guard let self = self else { return }
-            guard self.directGeneration == gen, self.prefilling, !self.paused else { return }
-            self.finishPlayout(reason: "预填等待超时，按当前缓冲起表")
+        audioResyncs += 1
+        audioRunActive = false
+        audioNextHostMs = 0
+        if let p = node, audioReady {
+            p.stop()
+            // stop 会清空已排但未播的缓冲；下一包 schedulePCM 时按新 O 的映射时刻重新排并 play
         }
-        prefillTimer = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: item)
-    }
-
-    /// 预填完成：照 KSPlayer play() 的「缓存足够」分支，从同步器当前时间开始播放。
-    private func finishPlayout(reason: String) {
-        guard !paused else { return }
-        playoutLock.lock()
-        guard prefilling else {
-            playoutLock.unlock()
-            return
-        }
-        prefilling = false
-        let pend = audioPending.count
-        playoutLock.unlock()
-        prefillTimer?.cancel()
-        prefillTimer = nil
-        let now = renderSynchronizer.currentTime()
-        let nowMs = CMTimeGetSeconds(now) * 1000.0
-        renderSynchronizer.setRate(1.0, time: now)
-        playoutStarted = true
-        AppLog.shared.log(String(format: "同步器起播（%@）起播时间=%.0fms 可起播=%d ready=%d 剩余音频=%d enq=%d starts=%d jumps=%d", reason, nowMs, audioRenderer.hasSufficientMediaDataForReliablePlaybackStart ? 1 : 0, audioRenderer.isReadyForMoreMediaData ? 1 : 0, pend, audioEnqueued, directStarts, directJumps))
-        drainDirectPending()
+        AppLog.shared.log(String(format: "音画重锚（%@）O=%lldms %@", reason, directOffsetMs,
+                                 flushVideo ? "已清视频队列与未播音频" : "已清未播音频、保留视频参考链"))
     }
 
     /// 网络线程 → 主线程：压缩帧入直投队列（按到达顺序 = 解码顺序）
     private func enqueueDirect(_ frame: DirectFrame) {
-        guard running, !paused else { return }
+        guard running else { return }
+        // 帧间隔实测（DTS 差），用于图层忙时的重试间隔
+        if let last = directLastDtsMs {
+            let d = Double(frame.dtsMs - last)
+            if d >= 2, d <= 250 {
+                directFrameMs = directFrameMs == 0 ? d : directFrameMs * 0.9 + d * 0.1
+            }
+        }
+        directLastDtsMs = frame.dtsMs
+
         if directWaitingKey {
             guard frame.key else {
                 directSkipped += 1
                 return
             }
             directWaitingKey = false
+            directAnchored = false
             AppLog.shared.log("直投等到关键帧，开始上屏")
         }
-        if liveEdgePtsMs == Int64.min || frame.ptsMs > liveEdgePtsMs { liveEdgePtsMs = frame.ptsMs }
 
-        if !playoutStarted && !prefilling {
-            startPlayout(atPtsMs: frame.ptsMs, reason: "关键帧锚定")
-        } else if playoutStarted, frame.key {
-            // 落后实时太多（起播时服务器灌入的历史积压、或长时间卡顿后堆积）→ 在这个关键帧跳到实时。
-            let behind = Double(liveEdgePtsMs) - currentPlayoutPtsMs()
-            if behind > directMaxBehindMs {
-                directJumps += 1
-                startPlayout(atPtsMs: frame.ptsMs, reason: String(format: "积压：落后实时 %.0fms，跳到关键帧", behind))
+        let now = frame.arrMs
+        // 到达余量样本（只用于关键帧决策）
+        if directNewestPtsMs == Int64.min || frame.ptsMs > directNewestPtsMs { directNewestPtsMs = frame.ptsMs }
+        recordMargin(arrMs: now, streamMs: frame.ptsMs, audio: false)
+        // 已解码、还没送进图层的帧也算“已收到”：图层忙时队列里的是解码顺序，取最大 PTS 作为最新流时间
+        var newest = directNewestPtsMs
+        for f in directPending where f.ptsMs > newest { newest = f.ptsMs }
+        directNewestPtsMs = newest
+
+        if !directAnchored {
+            // 首个关键帧：按实测余量定初始 O（含一帧间隔与一个音频包时长），随后每帧都不迟到
+            directOffsetMs = measuredOffsetMs(anchorPtsMs: frame.ptsMs, anchorArrMs: now)
+            directAnchored = true
+            AppLog.shared.log(String(format: "直投锚定 O=%lldms 首帧 lead=%.0fms frame=%.1fms audioPkt=%.1fms",
+                                     directOffsetMs, Double(frame.ptsMs + directOffsetMs) - now, directFrameMs, audioFrameMs))
+        } else if directReanchorOnResume, !paused {
+            // 暂停期间帧照常解码（标记不显示），参考链完整；继续时把时间线对齐到当前时刻
+            directReanchorOnResume = false
+            directOffsetMs = Int64((now - Double(frame.ptsMs)).rounded()) + Int64((directFrameMs + audioFrameMs).rounded())
+            resyncPlayout(reason: "继续播放", now: now, flushVideo: false)
+        } else if frame.key, !paused {
+            let lead = Double(frame.ptsMs + directOffsetMs) - now
+            let target = measuredOffsetMs(anchorPtsMs: frame.ptsMs, anchorArrMs: now)
+            if lead > directMaxLeadMs || lead < -directMaxLateMs {
+                // 积压 / 时间线过期：跳到实测实时位置（实测余量 + 一帧视频 + 一包音频的起播余量）
+                directOffsetMs = target
+                directFlushes += 1
+                AppLog.shared.log(String(format: "直投重锚（关键帧 lead=%.0fms → O=%lldms）flush=%d", lead, directOffsetMs, directFlushes))
+                resyncPlayout(reason: "重锚", now: now)
+            } else if target > directOffsetMs {
+                // 实测需要更多余量：加，但不超过“已入队、还没显示的更高 PTS 帧”留给这一帧的空间
+                growOffset(need: target - directOffsetMs, ptsMs: frame.ptsMs, key: true)
+                // 音频不在这里打断：已排进引擎的 PCM 继续按原时间线放；后续新包按新 O 映射到
+                // 更晚的主机时刻，自然接在已排的采样之后，不会重叠。
+            } else if Double(directOffsetMs - target) > directShrinkToleranceMs {
+                // 余量过多：回收，清图层从该 IDR 重锚，音频同步重排
+                let delta = Double(directOffsetMs - target)
+                directOffsetMs = target
+                directShrinkCount += 1
+                AppLog.shared.log(String(format: "直投回收余量（关键帧 lead=%.0fms → O=%lldms -%.0fms）", lead, directOffsetMs, delta))
+                resyncPlayout(reason: "回收余量", now: now)
+            }
+        } else if !paused, !frame.key, directAnchored {
+            // 非关键帧也可以加余量（只增不减）：某一帧到晚了，就把这一帧及其后的帧整体往后推一点，
+            // 让后面的帧不至于跟着迟到。加的量受已入队、尚未显示的更高 PTS 帧限制，
+            // 保证这一帧的映射时刻不会越过它们（B 帧重排顺序不被打乱）。
+            let target = measuredOffsetMs(anchorPtsMs: frame.ptsMs, anchorArrMs: now)
+            if target > directOffsetMs {
+                growOffset(need: target - directOffsetMs, ptsMs: frame.ptsMs, key: false)
             }
         }
+
         directPending.append(frame)
-        if playoutStarted { drainDirectPending() }
+        drainDirectPending()
+    }
+
+    /// 把偏移 O 增加 delta（受已入队未显示帧的 PTS 间距限制），只增不减
+    private func growOffset(need: Int64, ptsMs: Int64, key: Bool) {
+        var cap = Int64.max
+        for e in directLayerFrames where e.pts > ptsMs {
+            cap = min(cap, e.pts - ptsMs)
+        }
+        let delta = min(need, max(0, cap))
+        guard delta > 0 else { return }
+        directOffsetMs += delta
+        directGrowCount += 1
+        directGrowMs += Double(delta)
+        directLateAdjust += 1
+        directJitterAddedMs += Double(delta)
+        if directGrowCount <= 12 || key {
+            AppLog.shared.log(String(format: "直投加余量（%@帧 → O=%lldms +%lldms，需%lldms 上限%lldms）",
+                                     key ? "关键" : "非关键", directOffsetMs, delta, need, cap == Int64.max ? -1 : cap))
+        }
     }
 
     /// 主线程：把待送帧按顺序喂给图层；图层忙就保留（不丢 P 帧，不破坏参考链），稍后重试
     private func drainDirectPending() {
-        guard running, playoutStarted, !directWaitingKey else { return }
-        guard let layer = attachedLayer else { return }
+        guard running, directAnchored, !directWaitingKey else { return }
+        guard let layer = displayView.layer as? AVSampleBufferDisplayLayer else { return }
         if layer.status == .failed || layer.requiresFlushToResumeDecoding {
             layer.flush()
             directRecoveries += 1
             AppLog.shared.log("直投图层已重置 status=\(layer.status.rawValue) needFlush=\(layer.requiresFlushToResumeDecoding)")
-            // 图层重置后内部状态已清空：丢掉手里的帧，音频也清掉，等下一个关键帧重新锚定
+            // 图层重置后内部状态已清空：丢掉手里的帧，等下一个关键帧重新锚定
             directPending.removeAll()
             directWaitingKey = true
-            playoutStarted = false
-            audioRenderer.stopRequestingMediaData()
-            audioRenderer.flush()
-            playoutLock.lock()
-            audioGateOpen = false
-            audioPending.removeAll()
-            audioPumpScheduled = false
-            prefilling = false
-            playoutLock.unlock()
+            directAnchored = false
+            // 音频同步作废：未播的 PCM 取消，等重新锚定后按新 O 再排
+            audioRunActive = false
+            audioNextHostMs = 0
+            if let p = node, audioReady { p.stop() }
             return
         }
         while !directPending.isEmpty {
@@ -1326,36 +1341,52 @@ final class LivePlayer: NSObject {
                 scheduleDirectDrain()
                 break
             }
-            directPending.removeFirst()
-            playoutLock.lock()
-            let anchor = anchorPtsMs
-            playoutLock.unlock()
-            if frame.ptsMs < anchor {
-                directSkipped += 1
+            let now = CACurrentMediaTime() * 1000.0
+            let mappedPts = Double(frame.ptsMs + directOffsetMs)
+            guard let sb = makeDirectSample(frame) else {
+                directPending.removeFirst()
                 continue
             }
-            guard let sb = makeDirectSample(frame) else { continue }
-            let now = currentPlayoutPtsMs()
-            if Double(frame.ptsMs) < now { directLateFrames += 1 }
+            // 映射时刻已经过去超过一帧：这帧已错过显示时机，标记为解码但不显示（不破坏参考链），
+            // 避免系统把迟到帧立即显示造成“成簇跳出”。
+            let missed = mappedPts < now - max(directFrameMs, 1)
+            if !paused {
+                if missed { directConcealed += 1 } else if mappedPts < now { directLateFrames += 1 }
+            }
+            if paused || missed {
+                // 暂停：帧照常解码保持参考链，但标记不显示，画面停在最后一帧；继续后立即可播
+                CMSetAttachment(sb, key: kCMSampleAttachmentKey_DoNotDisplay,
+                                value: kCFBooleanTrue, attachmentMode: kCMAttachmentMode_ShouldPropagate)
+            }
             layer.enqueue(sb)
+            if !missed {
+                directLayerFrames.append((pts: frame.ptsMs, mapped: mappedPts))
+            }
+            directPending.removeFirst()
             directDelivered += 1
-            presentedCount += 1
-            framesDecoded += 1
+            if !missed {
+                presentedCount += 1
+                framesDecoded += 1
+            }
             if directDelivered <= 3 {
-                AppLog.shared.log(String(format: "直投上屏 #%d %d 字节 key=%d pts=%lldms 提前=%.0fms lsize=%dx%d",
+                AppLog.shared.log(String(format: "直投上屏 #%d %d 字节 key=%d lead=%.0fms lsize=%dx%d",
                                          directDelivered, frame.payload.count, frame.key ? 1 : 0,
-                                         frame.ptsMs, Double(frame.ptsMs) - now, Int(displayView.bounds.width), Int(displayView.bounds.height)))
+                                         mappedPts - now, Int(displayView.bounds.width), Int(displayView.bounds.height)))
             }
         }
+        // 只保留映射时刻还没到的帧（已显示的不可能再被新帧越过）
+        let checkNow = CACurrentMediaTime() * 1000.0
+        directLayerFrames.removeAll { $0.mapped <= checkNow }
         logDirectStatsIfNeeded()
     }
 
-    /// 图层暂时不收时，隔 2ms 再试（主线程一次性重试，不轮询）
+    /// 图层暂时不收时，隔一个实测帧间隔的一小部分再试（主线程一次性重试，不轮询）
     private func scheduleDirectDrain() {
         guard !directDrainScheduled else { return }
         directDrainScheduled = true
         let gen = directGeneration
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.002) { [weak self] in
+        let delay = max(0.001, min(0.004, (directFrameMs > 0 ? directFrameMs : 16) / 1000.0 / 4.0))
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self = self else { return }
             guard self.directGeneration == gen else { return }
             self.directDrainScheduled = false
@@ -1363,14 +1394,14 @@ final class LivePlayer: NSObject {
         }
     }
 
-    /// 用流的 PTS / DTS 原样建压缩样本（同步器按自己的 timebase 解释这些流时间戳）
+    /// 用流的 PTS / DTS（加同一偏移映射到主机时钟）建压缩样本
     private func makeDirectSample(_ frame: DirectFrame) -> CMSampleBuffer? {
         guard let bb = makeBlockBuffer(frame.payload) else { return nil }
         var size = frame.payload.count
         var timing = CMSampleTimingInfo(
             duration: .invalid,
-            presentationTimeStamp: CMTime(value: frame.ptsMs, timescale: 1000),
-            decodeTimeStamp: CMTime(value: frame.dtsMs, timescale: 1000))
+            presentationTimeStamp: CMTime(value: frame.ptsMs + directOffsetMs, timescale: 1000),
+            decodeTimeStamp: CMTime(value: frame.dtsMs + directOffsetMs, timescale: 1000))
         var sb: CMSampleBuffer?
         let st = CMSampleBufferCreateReady(
             allocator: kCFAllocatorDefault, dataBuffer: bb, formatDescription: frame.format,
@@ -1389,87 +1420,63 @@ final class LivePlayer: NSObject {
         if directStatAt == 0 { directStatAt = now; return }
         guard now - directStatAt >= 5000 else { return }
         directStatAt = now
-        let syncPts = currentPlayoutPtsMs()
-        let edge = liveEdgePtsMs == Int64.min ? 0 : Double(liveEdgePtsMs)
-        let behind = edge - syncPts
-        playoutLock.lock()
-        let aPend = audioPending.count
-        let anchor = anchorPtsMs
-        let gate = audioGateOpen
-        playoutLock.unlock()
-        AppLog.shared.log(String(format: "同步排期 视频enq=%d skip=%d pending=%d late=%d recover=%d fail=%d | 流时间=%.0fms 实时边缘=%.0fms 落后=%.0fms 起播=%d 跳转=%d 锚点=%lldms rate=%.1f 预填=%d | 音频enq=%d 未就绪丢弃=%d 队满淘汰=%d 早于锚点=%d pending=%d 门=%d renderer=%d ready=%d 可起播=%d",
-                                 directDelivered, directSkipped, directPending.count, directLateFrames, directRecoveries, directEnqueueFails,
-                                 syncPts, edge, behind, directStarts, directJumps, anchor,
-                                 renderSynchronizer.rate, prefilling ? 1 : 0, audioEnqueued, audioDroppedGate, audioTrimmed, audioDroppedStale, aPend, gate ? 1 : 0,
-                                 audioRenderer.status.rawValue, audioRenderer.isReadyForMoreMediaData ? 1 : 0,
-                                 audioRenderer.hasSufficientMediaDataForReliablePlaybackStart ? 1 : 0))
+        let headLead: Double = directPending.first.map { Double($0.ptsMs + directOffsetMs) - now } ?? 0
+        let target = directAnchored ? measuredOffsetMs(anchorPtsMs: directNewestPtsMs, anchorArrMs: now) : directOffsetMs
+        let targetLead = Double(directNewestPtsMs + target) - now
+        AppLog.shared.log(String(format: "直投 enq=%d skip=%d pending=%d frame=%.1fms lead=%.0fms late=%d conceal=%d adjust=%d(+%.0fms) flush=%d grow=%d(+%.0fms) shrink=%d recover=%d fail=%d | O=%lldms target=%.0fms newestLead=%.0fms marginN=%d",
+                                 directDelivered, directSkipped, directPending.count, directFrameMs,
+                                 headLead, directLateFrames, directConcealed, directLateAdjust, directJitterAddedMs,
+                                 directFlushes, directGrowCount, directGrowMs, directShrinkCount, directRecoveries, directEnqueueFails,
+                                 directOffsetMs, Double(target), targetLead, marginSamples.count))
     }
 
-    /// 主线程：复位排期状态（新流 / 回前台 / 切换显示层）
+    /// 主线程：复位直投状态（新流 / 回前台 / 切换显示层 / 继续播放）
     private func resetDirectPlayout(reason: String) {
         guard Thread.isMainThread else {
             DispatchQueue.main.async { [weak self] in self?.resetDirectPlayout(reason: reason) }
             return
         }
-        prefillTimer?.cancel()
-        prefillTimer = nil
-        renderSynchronizer.setRate(0, time: .zero)
-        // 先把新显示层挂上（内部会摘掉旧层），再 flush 新层
-        attachDisplayLayer()
-        if let layer = attachedLayer { layer.flush() }
-        playoutLock.lock()
-        anchorPtsMs = Int64.min
-        audioGateOpen = false
-        audioPending.removeAll()
-        audioPumpScheduled = false
-        prefilling = false
-        playoutLock.unlock()
-        audioRenderer.stopRequestingMediaData()
-        audioRenderer.flush()
-        directPending.removeAll()
-        directWaitingKey = true
-        playoutStarted = false
-        liveEdgePtsMs = Int64.min
+            directPending.removeAll()
+            directLayerFrames.removeAll()
+            directWaitingKey = true
+        directAnchored = false
+        directOffsetMs = 0
+        directReanchorOnResume = false
+        directLateAdjust = 0
+        directJitterAddedMs = 0
+        directGrowCount = 0
+        directGrowMs = 0
+        directShrinkCount = 0
+        directConcealed = 0
+        directLayerFrames.removeAll()
+        directNewestPtsMs = Int64.min
+        marginSamples.removeAll()
+        directFrameMs = 0
+        directLastDtsMs = nil
         directDelivered = 0
         directSkipped = 0
-        directStarts = 0
-        directJumps = 0
+        directFlushes = 0
         directRecoveries = 0
         directEnqueueFails = 0
         directLateFrames = 0
         directDrainScheduled = false
         directGeneration &+= 1
         directStatAt = 0
-        audioEnqueued = 0
-        audioDroppedGate = 0
-        audioTrimmed = 0
-        audioDroppedStale = 0
-        audioEnqueueFails = 0
-        audioStatAt = 0
+        audioRunActive = false
+        audioNextHostMs = 0
         if running {
-            AppLog.shared.log("排期复位（\(reason)）")
+            AppLog.shared.log("直投复位（\(reason)）")
         }
     }
 
     /// 停止直投（stop / deinit）：清空队列，不再接收帧
     private func stopDirectPlayout() {
         directPending.removeAll()
+        directLayerFrames.removeAll()
         directWaitingKey = true
-        playoutStarted = false
+        directAnchored = false
         directGeneration &+= 1
         directDrainScheduled = false
-        prefillTimer?.cancel()
-        prefillTimer = nil
-        playoutLock.lock()
-        audioGateOpen = false
-        anchorPtsMs = Int64.min
-        audioPending.removeAll()
-        audioPumpScheduled = false
-        prefilling = false
-        playoutLock.unlock()
-        audioRenderer.stopRequestingMediaData()
-        audioRenderer.flush()
-        renderSynchronizer.setRate(0, time: .zero)
     }
 
     /// 解码出的像素：更新缓存/封面/录制（直投与 VT 两条路都要走）
@@ -1526,7 +1533,6 @@ final class LivePlayer: NSObject {
 
     // MARK: 音频
 
-    /// 网络线程收到音频包：解码成 PCM，再按流时间戳包成 CMSampleBuffer 交给音频渲染器
     private func ingestAudio(_ data: Data, timestamp: UInt32) {
         guard data.count >= 2 else { return }
         let format = data[0] >> 4
@@ -1579,44 +1585,55 @@ final class LivePlayer: NSObject {
             return
         }
         let inFmt = AVAudioFormat(cmAudioFormatDescription: d)
+        aacInputFormat = inFmt
+        sampleRate = inFmt.sampleRate
+        channels = inFmt.channelCount
         // 输出格式：PCM float，采样率/声道跟随输入
         guard let outFmt = AVAudioFormat(commonFormat: .pcmFormatFloat32,
                                          sampleRate: inFmt.sampleRate,
                                          channels: inFmt.channelCount,
                                          interleaved: false) else { return }
+        pcmFormat = outFmt
         guard let conv = AVAudioConverter(from: inFmt, to: outFmt) else {
             AppLog.shared.log("音频转换器创建失败，跳过音频")
             return
         }
-        // 包成 CMSampleBuffer 需要 LPCM 的格式描述（不是 AAC 的）。
-        // 直接取 AVAudioFormat.formatDescription（系统按 outFmt 生成的 LPCM 描述），不再手写 ASBD。
-        // 参照 KSPlayer Model.swift toCMSampleBuffer：formatDescription: audioFormat.formatDescription。
-        let pcmD = outFmt.formatDescription
-        aacInputFormat = inFmt
-        sampleRate = inFmt.sampleRate
-        channels = inFmt.channelCount
-        pcmFormat = outFmt
-        pcmFormatDescription = pcmD
         converter = conv
-        audioRenderer.stopRequestingMediaData()
-        audioRenderer.flush()
-        playoutLock.lock()
-        audioPending.removeAll()
-        audioPumpScheduled = false
-        playoutLock.unlock()
-        audioEnqueued = 0
-        audioDroppedGate = 0
-        audioTrimmed = 0
+        audioScheduled = 0
         audioDroppedStale = 0
-        audioEnqueueFails = 0
-        audioStatAt = 0
-        AppLog.shared.log("AVAudioConverter 建好 输入=\(inFmt.sampleRate)Hz/\(inFmt.channelCount)ch 输出=\(outFmt.sampleRate)Hz/\(outFmt.channelCount)ch 格式=\(outFmt.commonFormat.rawValue) 交错=\(outFmt.isInterleaved ? 1 : 0)（输出：AVSampleBufferAudioRenderer + 同步器）")
+        audioDroppedOverlap = 0
+        audioResyncs = 0
+        audioLatePlayed = 0
+        audioRunActive = false
+        audioNextHostMs = 0
+        audioNewestTsMs = Int64.min
+        audioFrameMs = inFmt.sampleRate > 0 ? 1024.0 / inFmt.sampleRate * 1000.0 : 0
+        AppLog.shared.log("AVAudioConverter 建好 采样率=\(inFmt.sampleRate) ch=\(inFmt.channelCount)")
+        startEngine()
     }
 
-    /// 无音轨时用静音循环保活，保证后台不被挂起（后台录屏依赖）。
-    /// 静音由独立的 AVAudioEngine 播放循环缓冲，不参与同步器，也不影响有声流的渲染器。
+    private func startEngine() {
+        guard !audioReady, let fmt = pcmFormat else { return }
+        let e = AVAudioEngine()
+        let p = AVAudioPlayerNode()
+        e.attach(p)
+        e.connect(p, to: e.mainMixerNode, format: fmt)
+        do {
+            try e.start()
+            p.play()
+            engine = e
+            node = p
+            audioReady = true
+            audioMixerVolume = { [weak p] v in p?.volume = v }
+            AppLog.shared.log("音频引擎已启动 采样率=\(sampleRate) 声道=\(channels)")
+        } catch {
+            setState(.failed, "音频引擎启动失败：音频输出设备可能被占用，请重启 App 后重试")
+        }
+    }
+
+    /// 无音轨时的静音保活（后台录屏依赖）
     private func startSilentKeepAlive() {
-        guard silentEngine == nil, converter == nil else { return }
+        guard !audioReady else { return }
         guard let f = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1),
               let buf = AVAudioPCMBuffer(pcmFormat: f, frameCapacity: 44100) else { return }
         buf.frameLength = 44100
@@ -1629,18 +1646,19 @@ final class LivePlayer: NSObject {
             p.volume = 0
             p.scheduleBuffer(buf, at: nil, options: .loops, completionHandler: nil)
             p.play()
-            silentEngine = e
-            silentNode = p
+            engine = e
+            node = p
+            audioReady = true
+            audioMixerVolume = { [weak p] v in p?.volume = v }
             AppLog.shared.log("已启用静音保活")
         } catch {
             AppLog.shared.log("静音保活启动失败")
         }
     }
 
-    /// 解码一包 AAC 为 PCM（读线程）。PCM 交给主线程包成带流 PTS 的 CMSampleBuffer 入队音频渲染器。
     private func decodeAAC(_ input: Data, timestamp: UInt32) {
-        guard let conv = converter, let outFmt = pcmFormat,
-              let inFmt = aacInputFormat, let pcmD = pcmFormatDescription, !paused else { return }
+        guard let conv = converter, let p = node, let outFmt = pcmFormat,
+              let inFmt = aacInputFormat, !paused else { return }
         // 一帧 AAC = 1024 帧 PCM
         guard let outBuf = AVAudioPCMBuffer(pcmFormat: outFmt, frameCapacity: 1024) else { return }
         let compressed = AVAudioCompressedBuffer(format: inFmt, packetCapacity: 1, maximumPacketSize: input.count)
@@ -1664,10 +1682,10 @@ final class LivePlayer: NSObject {
         }
         if status == .haveData, outBuf.frameLength > 0 {
             audioDecodeFails = 0
+            // 解码在 RTMP 读线程：PCM 的排期要用主线程上的共享偏移 O 与播放节点，投回主线程
             let frames = outBuf.frameLength
-            // 读线程解码；PCM 包成 CMSampleBuffer 后入队渲染器（渲染器线程安全），队列里只放样本
             DispatchQueue.main.async { [weak self] in
-                self?.enqueuePCM(outBuf, timestamp: timestamp, frames: frames, format: pcmD)
+                self?.schedulePCM(outBuf, timestamp: timestamp, frames: frames)
             }
             if recorder.isRecording { recorder.append(audio: outBuf) }
         } else {
@@ -1679,190 +1697,84 @@ final class LivePlayer: NSObject {
     }
 
     private func teardownAudio() {
-        audioRenderer.stopRequestingMediaData()
-        audioRenderer.flush()
-        silentNode?.stop()
-        silentEngine?.stop()
-        silentNode = nil
-        silentEngine = nil
+        node?.stop()
+        engine?.stop()
+        node = nil
+        engine = nil
+        audioReady = false
         converter = nil
         aacInputFormat = nil
-        pcmFormat = nil
-        pcmFormatDescription = nil
-        playoutLock.lock()
-        audioGateOpen = false
-        anchorPtsMs = Int64.min
-        audioPending.removeAll()
-        audioPumpScheduled = false
-        prefilling = false
-        playoutLock.unlock()
-        audioEnqueued = 0
-        audioDroppedGate = 0
-        audioTrimmed = 0
+        audioScheduled = 0
         audioDroppedStale = 0
-        audioEnqueueFails = 0
+        audioDroppedOverlap = 0
+        audioResyncs = 0
+        audioLatePlayed = 0
+        audioRunActive = false
+        audioNextHostMs = 0
+        audioNewestTsMs = Int64.min
+        audioLeadMsLast = 0
         audioStatAt = 0
     }
 
-    /// 主线程：把一包解出的 PCM 按流时间戳包成 CMSampleBuffer，放进待入队队列。
-    /// 起播前先攒着（不丢）；预填/开播后由渲染器就绪回调泵数据。
-    /// 只有「早于本次起播锚点」的历史包在入队前剔除；泵里不做任何时间戳过滤（KSPlayer / iPlayer 都不做）。
-    private func enqueuePCM(_ buf: AVAudioPCMBuffer, timestamp: UInt32, frames: AVAudioFrameCount, format: CMFormatDescription) {
-        guard running, !paused else {
-            audioDroppedGate += 1
-            return
-        }
-        guard let sb = makeAudioSample(buf, timestamp: timestamp, frames: frames, format: format) else { return }
-        playoutLock.lock()
-        if (playoutStarted || prefilling), Int64(timestamp) < anchorPtsMs {
-            playoutLock.unlock()
+    /// 主线程：把一包解出的 PCM 按“流时间戳 + directOffsetMs”排到播放节点上。
+    /// 流时间戳 + O 就是这包声音该被听到的主机时刻，与视频显示时刻用的是同一个 O、同一条流时间线。
+    /// 映射时刻已过（过期包）直接丢弃并计数，不让旧声音在队列里按 1× 慢慢放造成音画错位。
+    private func schedulePCM(_ buf: AVAudioPCMBuffer, timestamp: UInt32, frames: AVAudioFrameCount) {
+        guard running, !paused, directAnchored, !directWaitingKey,
+              let p = node, audioReady, let fmt = pcmFormat, fmt.sampleRate > 0, frames > 0 else {
             audioDroppedStale += 1
             return
         }
-        let rate = buf.format.sampleRate > 0 ? buf.format.sampleRate : 48000.0
-        let durMs = Double(frames) / rate * 1000.0
-        audioPending.append(AudioChunk(sb: sb, ptsMs: Int64(timestamp), durMs: durMs))
-        // 内存保护：异常情况下（长时间没有可锚定的关键帧）只保留最近约 21 秒，单独计数
-        if audioPending.count > 1000 {
-            let n = audioPending.count - 1000
-            audioPending.removeFirst(n)
-            audioTrimmed += n
-        }
-        let needKick = (playoutStarted || prefilling) && audioGateOpen && !audioPumpScheduled
-        if needKick { audioPumpScheduled = true }
-        playoutLock.unlock()
-        if needKick {
-            audioRenderer.requestMediaDataWhenReady(on: audioPumpQueue) { [weak self] in
-                self?.pumpAudio()
-            }
-        }
-        logAudioStatsIfNeeded()
-    }
-
-    /// 渲染器就绪回调（audioPumpQueue）。参照 KSPlayer AudioRendererPlayer.request() 与 iPlayer PXAudioRenderer 泵：
-    /// 只要 isReadyForMoreMediaData 为真，就按到达/解码顺序把下一包 PCM 交给渲染器；
-    /// 不按时间戳丢包、不按主机时刻重排，早到/略晚的样本由系统渲染器按同步器时间线自己处理。
-    /// 预填阶段（rate=0）同样入队：渲染器只缓冲不播放，等 finishPlayout 起表。
-    private func pumpAudio() {
-        while true {
-            playoutLock.lock()
-            let gate = audioGateOpen
-            let empty = audioPending.isEmpty
-            let pre = prefilling
-            if !running || !gate || empty {
-                // 参照 iPlayer PXAudioRenderer 泵：没数据/不该播时，在回调内注销登记并置 isPumpActive=0；
-                // 之后由生产端（enqueuePCM / startPlayout）在满足条件时重新登记并启动泵。
-                audioPumpScheduled = false
-                audioRenderer.stopRequestingMediaData()
-                playoutLock.unlock()
-                return
-            }
-            guard audioRenderer.isReadyForMoreMediaData else {
-                // 渲染器暂时不收：保持已登记，系统就绪后会再次回调；预填阶段缓冲已满同样说明可以起表
-                let enqDuringPrefill = prefillEnqueued
-                playoutLock.unlock()
-                if pre, enqDuringPrefill > 0 {
-                    // 预填期间已经灌进去若干包、渲染器收满了：照 KSPlayer 足够缓存分支起表
-                    DispatchQueue.main.async { [weak self] in self?.finishPlayout(reason: "渲染器缓冲已满") }
-                }
-                return
-            }
-            if audioRenderer.status == .failed {
-                audioRenderer.flush()
-                AppLog.shared.log("音频渲染器失败，已 flush 恢复")
-            }
-            let chunk = audioPending.removeFirst()
-            audioRenderer.enqueue(chunk.sb)
-            audioEnqueued += 1
-            if pre { prefillEnqueued += 1 }
-            let n = audioEnqueued
-            let sufficient = audioRenderer.hasSufficientMediaDataForReliablePlaybackStart
-            let syncMs = currentPlayoutPtsMs()
-            let pts = chunk.ptsMs
-            let durMs = chunk.durMs
-            playoutLock.unlock()
-            if n <= 3 || (pre && prefillEnqueued % 10 == 0) {
-                AppLog.shared.log(String(format: "音频入队 #%d pts=%lldms 时长=%.1fms 同步器=%.0fms 提前=%.0fms 预填=%d 可起播=%d", n, pts, durMs, syncMs, Double(pts) - syncMs, pre ? 1 : 0, sufficient ? 1 : 0))
-            }
-            if pre, sufficient {
-                // 缓存已足够：让主线程起表；泵继续像 KSPlayer request() 那样灌到渲染器 not ready 为止
-                DispatchQueue.main.async { [weak self] in self?.finishPlayout(reason: "音频预填足够") }
-            }
-        }
-    }
-
-    /// 用 PCM 缓冲 + 流时间戳建音频 CMSampleBuffer（LPCM，float32 非交错）。
-    /// 布局参照 KSPlayer Model.swift toCMSampleBuffer：每声道一个 CMBlockBuffer，串成 block buffer 列表；
-    /// 非交错格式不传 sampleSizeArray。
-    /// 时长必须显式给出：Apple CMSampleBuffer.h 的非交错 LPCM 示例是每个样本 duration = 1/sampleRate，
-    /// 一包 frameCount 帧的 duration = frameCount/sampleRate。之前照抄 KSPlayer 填 .invalid 是错的——
-    /// KSPlayer 的 PTS 是采样率时基，我们 PTS 是毫秒时基；填 .invalid 后渲染器把每包时长算成两倍，
-    /// 取数速度只有生产速度一半，队列一路堆积到全部过期（日志：入队 23 包/秒、生产 47 包/秒、队首落后 20 秒）。
-    private func makeAudioSample(_ buf: AVAudioPCMBuffer, timestamp: UInt32, frames: AVAudioFrameCount, format: CMFormatDescription) -> CMSampleBuffer? {
-        guard let floatData = buf.floatChannelData else { return nil }
-        let channels = Int(buf.format.channelCount)
-        let frameCount = Int(frames)
-        let bytesPerFrame = frameCount * MemoryLayout<Float>.size
-        guard channels > 0, bytesPerFrame > 0 else { return nil }
-        let sampleRate = buf.format.sampleRate > 0 ? buf.format.sampleRate : 48000.0
-        var blockList: CMBlockBuffer?
-        guard CMBlockBufferCreateEmpty(allocator: kCFAllocatorDefault, capacity: UInt32(channels), flags: 0, blockBufferOut: &blockList) == kCMBlockBufferNoErr,
-              let list = blockList else { return nil }
-        for c in 0..<channels {
-            var block: CMBlockBuffer?
-            guard CMBlockBufferCreateWithMemoryBlock(allocator: kCFAllocatorDefault, memoryBlock: nil,
-                                                     blockLength: bytesPerFrame, blockAllocator: kCFAllocatorDefault,
-                                                     customBlockSource: nil, offsetToData: 0, dataLength: bytesPerFrame,
-                                                     flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block) == kCMBlockBufferNoErr,
-                  let b = block else { return nil }
-            guard CMBlockBufferReplaceDataBytes(with: UnsafeRawPointer(floatData[c]), blockBuffer: b, offsetIntoDestination: 0, dataLength: bytesPerFrame) == kCMBlockBufferNoErr else { return nil }
-            guard CMBlockBufferAppendBufferReference(list, targetBBuf: b, offsetToData: 0, dataLength: bytesPerFrame, flags: 0) == kCMBlockBufferNoErr else { return nil }
-        }
-        // 一包时长 = frameCount / sampleRate 秒；用采样率作 timescale，避免浮点误差
-        let duration = CMTime(value: CMTimeValue(frameCount), timescale: CMTimeScale(sampleRate.rounded()))
-        var timing = CMSampleTimingInfo(duration: duration,
-                                        presentationTimeStamp: CMTime(value: Int64(timestamp), timescale: 1000),
-                                        decodeTimeStamp: .invalid)
-        var sb: CMSampleBuffer?
-        let st = CMSampleBufferCreateReady(allocator: kCFAllocatorDefault, dataBuffer: list, formatDescription: format,
-                                           sampleCount: frameCount, sampleTimingEntryCount: 1, sampleTimingArray: &timing,
-                                           sampleSizeEntryCount: 0, sampleSizeArray: nil, sampleBufferOut: &sb)
-        guard st == noErr, let s = sb else {
-            audioEnqueueFails += 1
-            if audioEnqueueFails <= 3 { AppLog.shared.log("音频样本创建失败 st=\(st)") }
-            return nil
-        }
-        audioLastFrames = frameCount
-        audioLastDurMs = Double(frameCount) / sampleRate * 1000.0
-        audioLastRate = sampleRate
-        audioLastCh = channels
-        audioLastInterleaved = buf.format.isInterleaved
-        return s
-    }
-
-    private func logAudioStatsIfNeeded() {
+        let rate = fmt.sampleRate
         let now = CACurrentMediaTime() * 1000.0
+        let mapped = Double(timestamp) + Double(directOffsetMs)
+        let durMs = Double(frames) / rate * 1000.0
+        audioNewestTsMs = max(audioNewestTsMs, Int64(timestamp))
+        recordMargin(arrMs: now, streamMs: Int64(timestamp), audio: true)
+        if mapped + durMs < now {
+            audioDroppedStale += 1
+            return
+        }
+        // 连续排期：每包应当开始的时刻 = 映射时刻（流时间戳 + O）。与上一包排到的结束时刻比较：
+        //   - 紧接（差值不到一包时长的一半）：直接接在上一包后面排（at: nil），采样级无缝；
+        //   - 晚于上一包结束：中间留空，用绝对主机时刻（AVAudioTime.hostTime）排到 mapped；
+        //   - 早于上一包结束：与已排内容重叠（迟到包 / O 被加大），丢弃并计数，绝不叠加播放。
+        let predicted = audioRunActive ? audioNextHostMs : mapped
+        let hostMs: Double
+        if audioRunActive, abs(mapped - predicted) < durMs * 0.5 {
+            hostMs = predicted
+        } else {
+            hostMs = max(mapped, now + 2.0)
+        }
+        if audioRunActive, hostMs < predicted - max(durMs * 0.5, 1.0) {
+            audioDroppedOverlap += 1
+            return
+        }
+        let lead = hostMs - now
+        if lead < 0 { audioLatePlayed += 1 }
+        if audioRunActive, abs(hostMs - predicted) < durMs * 0.5 {
+            // 紧接上一包：无间隙
+            p.scheduleBuffer(buf, at: nil, options: [], completionHandler: nil)
+        } else {
+            let ticks = AVAudioTime.hostTime(forSeconds: hostMs / 1000.0)
+            p.scheduleBuffer(buf, at: AVAudioTime(hostTime: ticks), options: [], completionHandler: nil)
+        }
+        audioNextHostMs = hostMs + durMs
+        audioRunActive = true
+        audioScheduled += 1
+        audioLeadMsLast = lead
+        if !p.isPlaying { p.play() }
+        logAudioStatsIfNeeded(now: now)
+    }
+
+    private func logAudioStatsIfNeeded(now: Double) {
         if audioStatAt == 0 { audioStatAt = now; return }
         guard now - audioStatAt >= 5000 else { return }
         audioStatAt = now
-        playoutLock.lock()
-        let pend = audioPending.count
-        let firstPts: Int64 = audioPending.first?.ptsMs ?? 0
-        let gate = audioGateOpen
-        playoutLock.unlock()
-        let syncPts = currentPlayoutPtsMs()
-        var asbdText = "-"
-        if let d = pcmFormatDescription, let ptr = CMAudioFormatDescriptionGetStreamBasicDescription(d)?.pointee {
-            asbdText = String(format: "rate=%.0f ch=%d bytesPerFrame=%d framesPerPacket=%d bytesPerPacket=%d flags=0x%x",
-                              ptr.mSampleRate, Int(ptr.mChannelsPerFrame), Int(ptr.mBytesPerFrame), Int(ptr.mFramesPerPacket),
-                              Int(ptr.mBytesPerPacket), ptr.mFormatFlags)
-        }
-        AppLog.shared.log(String(format: "音频排期 入队=%d 未就绪丢弃=%d 队满淘汰=%d 丢弃(早于锚点)=%d 创建失败=%d pending=%d 门=%d 同步器=%.0fms 队首PTS=%.0fms 队首提前=%.0fms renderer=%d ready=%d 可起播=%d | 包帧数=%d 包时长=%.2fms 采样率=%.0f 声道=%d 交错=%d ASBD[%@]",
-                                 audioEnqueued, audioDroppedGate, audioTrimmed, audioDroppedStale, audioEnqueueFails, pend, gate ? 1 : 0,
-                                 syncPts, Double(firstPts), Double(firstPts) - syncPts,
-                                 audioRenderer.status.rawValue, audioRenderer.isReadyForMoreMediaData ? 1 : 0,
-                                 audioRenderer.hasSufficientMediaDataForReliablePlaybackStart ? 1 : 0,
-                                 audioLastFrames, audioLastDurMs, audioLastRate, audioLastCh, audioLastInterleaved ? 1 : 0, asbdText))
+        let mappedLead = audioNewestTsMs == Int64.min ? 0 : Double(audioNewestTsMs + directOffsetMs) - now
+        AppLog.shared.log(String(format: "音频排期 sch=%d stale=%d overlap=%d resync=%d late=%d lead=%.0fms newestMappedLead=%.0fms O=%lldms",
+                                 audioScheduled, audioDroppedStale, audioDroppedOverlap, audioResyncs, audioLatePlayed,
+                                 audioLeadMsLast, mappedLead, directOffsetMs))
     }
 
     // MARK: 录制回调

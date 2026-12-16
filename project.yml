@@ -13,6 +13,11 @@ settings:
     SWIFT_VERSION: "5.9"
     IPHONEOS_DEPLOYMENT_TARGET: "26.0"
 
+packages:
+  FFmpegKit:
+    url: https://github.com/kingslay/FFmpegKit.git
+    exact: 9.0.2
+
 targets:
   MyPlayer:
     type: application
@@ -38,3 +43,5 @@ targets:
       - sdk: AVFoundation.framework
       - sdk: MediaPlayer.framework
       - sdk: UserNotifications.framework
+      - package: FFmpegKit
+        product: Libavformat
