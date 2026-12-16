@@ -104,6 +104,30 @@ final class LivePlayer: NSObject {
     /// 等待关键帧期间跳过的非 IDR 帧数（进指标）
     private var waitingKeyframeSkips = 0
     private var audioDecodeFails = 0
+    /// 音频排期（主线程）：PCM 按“流时间戳 + directOffsetMs”换算出的主机时刻排给 AVAudioPlayerNode，
+    /// 与视频直投共用同一个 directOffsetMs，音画落在同一条时间线上。
+    private var audioScheduled = 0
+    private var audioDroppedStale = 0
+    private var audioResyncs = 0
+    private var audioLatePlayed = 0
+    private var audioStatAt: Double = 0
+    private var audioLeadMsLast: Double = 0
+    /// 音频连续排期：下一包应接的主机时刻（毫秒）。连续流用 at:nil 紧接上一包（采样级无缝），
+    /// 断点 / 偏移变化后用绝对主机时刻对齐到映射时刻。
+    private var audioNextHostMs: Double = 0
+    private var audioRunActive = false
+    private var audioDroppedOverlap = 0
+    /// 一个 AAC 包解出的 PCM 时长（毫秒），作为排期提前量的一部分
+    private var audioFrameMs: Double = 0
+    private var audioNewestTsMs: Int64 = Int64.min
+    /// 到达余量样本：margin = 到达时刻 − 流时间戳（同一时间线，仅相对值有意义）
+    private struct MarginSample {
+        let arr: Double
+        let margin: Double
+        let stream: Int64
+        let audio: Bool
+    }
+    private var marginSamples: [MarginSample] = []
     private var lastPixelSize: CGSize = .zero
     private let videoQueue = DispatchQueue(label: "liveplayer.video")
     private let videoQueueKey = DispatchSpecificKey<Bool>()
@@ -178,8 +202,16 @@ final class LivePlayer: NSObject {
     private var directStatAt: Double = 0
     /// 关键帧映射后的显示时刻离“现在”超过这个余量 → 判定为积压（服务器灌入的旧画面 / 卡顿堆积）
     private let directMaxLeadMs: Double = 2000.0
-    /// 关键帧映射后的显示时刻已经过去超过这个值 → 判定为时间线过期，重新锚定
+    /// 关键帧映射时刻已过去超过这个值 → 时间线过期，重锚
     private let directMaxLateMs: Double = 500.0
+    /// 实测到达余量的取样窗口（毫秒，主机时钟）
+    private let directMarginWindowMs: Double = 5000.0
+    /// 样本的流时间与已收到的最新流时间相差不超过这个值才算“实时边缘”（排除起播积压的旧包）
+    private let directMarginLiveTolMs: Int64 = 1000
+    /// O 比实测需要值大出超过这个量才在关键帧回收（避免抖动来回清图层）
+    private let directShrinkToleranceMs: Double = 100.0
+    /// 已收到的最新视频 PTS（流时间毫秒）
+    private var directNewestPtsMs: Int64 = Int64.min
 
     /// 一帧待直投的压缩数据（解码顺序）
     private struct DirectFrame {
@@ -637,9 +669,9 @@ final class LivePlayer: NSObject {
             }
             ingestVideo(bytes, timestamp: timestamp)
 
-        case .audio(let bytes, _):
+        case .audio(let bytes, let timestamp):
             bytesReceived += bytes.count
-            ingestAudio(bytes)
+            ingestAudio(bytes, timestamp: timestamp)
 
         case .failed(let msg):
             running = false
@@ -1109,17 +1141,84 @@ final class LivePlayer: NSObject {
     //   压缩帧（AVCC）按解码顺序 enqueue 给图层，系统解码、系统按 output PTS 重排显示。
     // 每帧带 PTS = DTS + CTS 与 DTS 两个时间戳（按解码顺序成对给出），再整体加上一个偏移
     // 映射到主机时钟（图层无 controlTimebase 时按 mach_absolute_time 解释时间戳）。
-    // 偏移 O = “到达时刻 − 流 PTS”：首个关键帧锚定为 O = 到达时刻 − PTS（立即显示，不设人为起播延迟）。
-    // 之后关键帧到达时按实测到达时刻校正：映射后的显示时刻已经过去（迟到）就把迟到量加进 O，
-    // 让后面的帧有同样多的余量，网络抖动被实测吸收而不是写死参数。
-    // 只有关键帧到达时映射时刻偏差过大才清图层重锚：
-    //   - 超前超过 directMaxLeadMs：服务器起播灌入的旧画面 / 卡顿堆积，丢掉旧帧从该 IDR 跳到实时；
-    //   - 落后超过 directMaxLateMs：时间线整体过期，从该 IDR 重新起步（改偏移后必须从关键帧重来）。
+    //
+    // directOffsetMs（O）是“流时间线在主机时钟上的映射”：映射后的显示时刻 = 流时间 + O。
+    // 音频排期（schedulePCM）用的是同一个 O，所以音画天然在同一条时间线上。
+    // O 的取值来自实测到达余量，只在“需要更多余量”或关键帧上更新：
+    //   margin = 到达时刻 − 流时间戳。同一流时间下 margin 越大表示到得越晚（余量越小），
+    //   映射提前量 lead = O − margin，所以 O 必须不小于“最紧的那个 margin”才不会有帧迟到。
+    //   在最近 directMarginWindowMs 内、且流时间接近已收到的最新流时间（directMarginLiveTolMs 内）的
+    //   音视频样本里，取最大的 margin 作为基准，再加一帧视频间隔 + 一个音频包时长：
+    //   这样刚好覆盖实测到的最晚到达，并给显示与音频起播各留一帧/一包的余量。
+    //   比这个基准多出来的余量就是实测的抗抖动缓冲，不做任何写死的猜测。
+    //   - 需要更多余量（O 变大）：任意帧都可以加（只增不减），加的量受“已入队、尚未显示的更高 PTS 帧”
+    //     限制，这一帧的映射时刻不会越过它们，B 帧重排顺序不被打乱。O 变大等于把这一帧及其后的帧
+    //     整体往后推一点（最多推到刚好覆盖实测最晚到达），后续帧因此不再迟到；已排进引擎的 PCM 不追回，
+    //     新包按新 O 映射到更晚的主机时刻，自然接在后面。
+    //   - 余量过多（O 比实测值大超过 directShrinkToleranceMs）：只在关键帧回收，清图层并从该 IDR 重锚，
+    //     音频把尚未开始播放的 PCM 取消、从该流时间点重排。
+    //   - 积压（关键帧映射时刻超前超过 directMaxLeadMs）：服务器起播灌入的旧画面 / 卡顿堆积，
+    //     清图层并从该 IDR 跳到实测的实时位置；音频同样丢弃过期包并取消未播的旧 PCM。
+    // 这样视频显示间隔等于流自己的 PTS 间隔，不再出现“迟到帧被立即显示 → 成簇跳出 → 加速感”。
 
     private var directLateAdjust = 0
     private var directJitterAddedMs: Double = 0
+    private var directGrowCount = 0
+    private var directGrowMs: Double = 0
+    private var directShrinkCount = 0
+    private var directConcealed = 0
+    /// 已送进图层、映射时刻还没到的帧（ptsMs, mappedMs）：中途加偏移时不能越过它们
+    private var directLayerFrames: [(pts: Int64, mapped: Double)] = []
     /// 暂停后继续：下一帧到达时把时间线对齐到当前时刻
     private var directReanchorOnResume = false
+    /// 最近 directMarginWindowMs 内音视频样本的最大到达余量（只算流时间接近最新流时间的）
+    private func measuredOffsetMs(anchorPtsMs: Int64, anchorArrMs: Double) -> Int64 {
+        var best = anchorArrMs - Double(anchorPtsMs)
+        let cutoff = anchorArrMs - directMarginWindowMs
+        for s in marginSamples {
+            if s.arr < cutoff { continue }
+            let newest: Int64
+            if s.audio {
+                if audioNewestTsMs == Int64.min { continue }
+                newest = audioNewestTsMs
+            } else {
+                if directNewestPtsMs == Int64.min { continue }
+                newest = directNewestPtsMs
+            }
+            guard newest - s.stream <= directMarginLiveTolMs else { continue }
+            if s.margin > best { best = s.margin }
+        }
+        return Int64((best + directFrameMs + audioFrameMs).rounded())
+    }
+
+    private func recordMargin(arrMs: Double, streamMs: Int64, audio: Bool) {
+        marginSamples.append(MarginSample(arr: arrMs, margin: arrMs - Double(streamMs), stream: streamMs, audio: audio))
+        let cutoff = arrMs - directMarginWindowMs
+        if let first = marginSamples.first, first.arr < cutoff {
+            marginSamples.removeAll { $0.arr < cutoff }
+        }
+    }
+
+    /// 跳转 / 重锚时用：清空视频图层待显示帧，并把音频节点里尚未播放的 PCM 作废，后续包按新 O 重新排。
+    /// 暂停后继续只重排时间线、不清图层（图层里是暂停期间解码的参考链，清了 P 帧就解不出来了）。
+    private func resyncPlayout(reason: String, now: Double, flushVideo: Bool = true) {
+        if flushVideo {
+            if let layer = displayView.layer as? AVSampleBufferDisplayLayer { layer.flush() }
+            directPending.removeAll()
+            directLayerFrames.removeAll()
+            directGeneration &+= 1
+            directDrainScheduled = false
+        }
+        audioResyncs += 1
+        audioRunActive = false
+        audioNextHostMs = 0
+        if let p = node, audioReady {
+            p.stop()
+            // stop 会清空已排但未播的缓冲；下一包 schedulePCM 时按新 O 的映射时刻重新排并 play
+        }
+        AppLog.shared.log(String(format: "音画重锚（%@）O=%lldms %@", reason, directOffsetMs,
+                                 flushVideo ? "已清视频队列与未播音频" : "已清未播音频、保留视频参考链"))
+    }
 
     /// 网络线程 → 主线程：压缩帧入直投队列（按到达顺序 = 解码顺序）
     private func enqueueDirect(_ frame: DirectFrame) {
@@ -1143,41 +1242,79 @@ final class LivePlayer: NSObject {
             AppLog.shared.log("直投等到关键帧，开始上屏")
         }
 
-        // 锚点：首个关键帧映射到它自己的到达时刻（立即显示，不设人为起播延迟）
         let now = frame.arrMs
+        // 到达余量样本（只用于关键帧决策）
+        if directNewestPtsMs == Int64.min || frame.ptsMs > directNewestPtsMs { directNewestPtsMs = frame.ptsMs }
+        recordMargin(arrMs: now, streamMs: frame.ptsMs, audio: false)
+        // 已解码、还没送进图层的帧也算“已收到”：图层忙时队列里的是解码顺序，取最大 PTS 作为最新流时间
+        var newest = directNewestPtsMs
+        for f in directPending where f.ptsMs > newest { newest = f.ptsMs }
+        directNewestPtsMs = newest
+
         if !directAnchored {
-            directOffsetMs = Int64((now - Double(frame.ptsMs)).rounded())
+            // 首个关键帧：按实测余量定初始 O（含一帧间隔与一个音频包时长），随后每帧都不迟到
+            directOffsetMs = measuredOffsetMs(anchorPtsMs: frame.ptsMs, anchorArrMs: now)
             directAnchored = true
+            AppLog.shared.log(String(format: "直投锚定 O=%lldms 首帧 lead=%.0fms frame=%.1fms audioPkt=%.1fms",
+                                     directOffsetMs, Double(frame.ptsMs + directOffsetMs) - now, directFrameMs, audioFrameMs))
         } else if directReanchorOnResume, !paused {
-            // 暂停期间帧照常解码（标记不显示），参考链完整；继续时把时间线对齐到当前时刻，下一帧立即显示
+            // 暂停期间帧照常解码（标记不显示），参考链完整；继续时把时间线对齐到当前时刻
             directReanchorOnResume = false
-            directOffsetMs = Int64((now - Double(frame.ptsMs)).rounded())
-        } else {
+            directOffsetMs = Int64((now - Double(frame.ptsMs)).rounded()) + Int64((directFrameMs + audioFrameMs).rounded())
+            resyncPlayout(reason: "继续播放", now: now, flushVideo: false)
+        } else if frame.key, !paused {
             let lead = Double(frame.ptsMs + directOffsetMs) - now
-            if paused {
-                // 暂停期间不动偏移、不清图层
-            } else if frame.key, lead > directMaxLeadMs || lead < -directMaxLateMs {
-                // 积压 / 时间线过期：清空图层和待送帧，从当前 IDR 重新锚定
-                if let layer = displayView.layer as? AVSampleBufferDisplayLayer { layer.flush() }
-                directPending.removeAll()
-                directGeneration &+= 1
-                directDrainScheduled = false
-                directOffsetMs = Int64((now - Double(frame.ptsMs)).rounded())
+            let target = measuredOffsetMs(anchorPtsMs: frame.ptsMs, anchorArrMs: now)
+            if lead > directMaxLeadMs || lead < -directMaxLateMs {
+                // 积压 / 时间线过期：跳到实测实时位置（实测余量 + 一帧视频 + 一包音频的起播余量）
+                directOffsetMs = target
                 directFlushes += 1
-                AppLog.shared.log(String(format: "直投重锚（关键帧 lead=%.0fms）flush=%d", lead, directFlushes))
-            } else if frame.key, lead < 0, -lead <= directMaxLateMs {
-                // 关键帧迟到：把迟到量加进偏移，后续帧获得同样的抖动余量。
-                // 只在关键帧上改偏移：IDR 的 PTS 是该 GOP 显示顺序的起点，加大偏移不会让它
-                // 越过已入队的帧；GOP 中间改偏移可能打乱 B 帧的重排顺序，所以不动。
-                let late = (-lead).rounded()
-                directOffsetMs += Int64(late)
-                directLateAdjust += 1
-                directJitterAddedMs += late
+                AppLog.shared.log(String(format: "直投重锚（关键帧 lead=%.0fms → O=%lldms）flush=%d", lead, directOffsetMs, directFlushes))
+                resyncPlayout(reason: "重锚", now: now)
+            } else if target > directOffsetMs {
+                // 实测需要更多余量：加，但不超过“已入队、还没显示的更高 PTS 帧”留给这一帧的空间
+                growOffset(need: target - directOffsetMs, ptsMs: frame.ptsMs, key: true)
+                // 音频不在这里打断：已排进引擎的 PCM 继续按原时间线放；后续新包按新 O 映射到
+                // 更晚的主机时刻，自然接在已排的采样之后，不会重叠。
+            } else if Double(directOffsetMs - target) > directShrinkToleranceMs {
+                // 余量过多：回收，清图层从该 IDR 重锚，音频同步重排
+                let delta = Double(directOffsetMs - target)
+                directOffsetMs = target
+                directShrinkCount += 1
+                AppLog.shared.log(String(format: "直投回收余量（关键帧 lead=%.0fms → O=%lldms -%.0fms）", lead, directOffsetMs, delta))
+                resyncPlayout(reason: "回收余量", now: now)
+            }
+        } else if !paused, !frame.key, directAnchored {
+            // 非关键帧也可以加余量（只增不减）：某一帧到晚了，就把这一帧及其后的帧整体往后推一点，
+            // 让后面的帧不至于跟着迟到。加的量受已入队、尚未显示的更高 PTS 帧限制，
+            // 保证这一帧的映射时刻不会越过它们（B 帧重排顺序不被打乱）。
+            let target = measuredOffsetMs(anchorPtsMs: frame.ptsMs, anchorArrMs: now)
+            if target > directOffsetMs {
+                growOffset(need: target - directOffsetMs, ptsMs: frame.ptsMs, key: false)
             }
         }
 
         directPending.append(frame)
         drainDirectPending()
+    }
+
+    /// 把偏移 O 增加 delta（受已入队未显示帧的 PTS 间距限制），只增不减
+    private func growOffset(need: Int64, ptsMs: Int64, key: Bool) {
+        var cap = Int64.max
+        for e in directLayerFrames where e.pts > ptsMs {
+            cap = min(cap, e.pts - ptsMs)
+        }
+        let delta = min(need, max(0, cap))
+        guard delta > 0 else { return }
+        directOffsetMs += delta
+        directGrowCount += 1
+        directGrowMs += Double(delta)
+        directLateAdjust += 1
+        directJitterAddedMs += Double(delta)
+        if directGrowCount <= 12 || key {
+            AppLog.shared.log(String(format: "直投加余量（%@帧 → O=%lldms +%lldms，需%lldms 上限%lldms）",
+                                     key ? "关键" : "非关键", directOffsetMs, delta, need, cap == Int64.max ? -1 : cap))
+        }
     }
 
     /// 主线程：把待送帧按顺序喂给图层；图层忙就保留（不丢 P 帧，不破坏参考链），稍后重试
@@ -1192,6 +1329,10 @@ final class LivePlayer: NSObject {
             directPending.removeAll()
             directWaitingKey = true
             directAnchored = false
+            // 音频同步作废：未播的 PCM 取消，等重新锚定后按新 O 再排
+            audioRunActive = false
+            audioNextHostMs = 0
+            if let p = node, audioReady { p.stop() }
             return
         }
         while !directPending.isEmpty {
@@ -1202,27 +1343,40 @@ final class LivePlayer: NSObject {
             }
             let now = CACurrentMediaTime() * 1000.0
             let mappedPts = Double(frame.ptsMs + directOffsetMs)
-            if mappedPts < now, !paused { directLateFrames += 1 }
             guard let sb = makeDirectSample(frame) else {
                 directPending.removeFirst()
                 continue
             }
-            if paused {
+            // 映射时刻已经过去超过一帧：这帧已错过显示时机，标记为解码但不显示（不破坏参考链），
+            // 避免系统把迟到帧立即显示造成“成簇跳出”。
+            let missed = mappedPts < now - max(directFrameMs, 1)
+            if !paused {
+                if missed { directConcealed += 1 } else if mappedPts < now { directLateFrames += 1 }
+            }
+            if paused || missed {
                 // 暂停：帧照常解码保持参考链，但标记不显示，画面停在最后一帧；继续后立即可播
                 CMSetAttachment(sb, key: kCMSampleAttachmentKey_DoNotDisplay,
                                 value: kCFBooleanTrue, attachmentMode: kCMAttachmentMode_ShouldPropagate)
             }
             layer.enqueue(sb)
+            if !missed {
+                directLayerFrames.append((pts: frame.ptsMs, mapped: mappedPts))
+            }
             directPending.removeFirst()
             directDelivered += 1
-            presentedCount += 1
-            framesDecoded += 1
+            if !missed {
+                presentedCount += 1
+                framesDecoded += 1
+            }
             if directDelivered <= 3 {
                 AppLog.shared.log(String(format: "直投上屏 #%d %d 字节 key=%d lead=%.0fms lsize=%dx%d",
                                          directDelivered, frame.payload.count, frame.key ? 1 : 0,
                                          mappedPts - now, Int(displayView.bounds.width), Int(displayView.bounds.height)))
             }
         }
+        // 只保留映射时刻还没到的帧（已显示的不可能再被新帧越过）
+        let checkNow = CACurrentMediaTime() * 1000.0
+        directLayerFrames.removeAll { $0.mapped <= checkNow }
         logDirectStatsIfNeeded()
     }
 
@@ -1267,10 +1421,13 @@ final class LivePlayer: NSObject {
         guard now - directStatAt >= 5000 else { return }
         directStatAt = now
         let headLead: Double = directPending.first.map { Double($0.ptsMs + directOffsetMs) - now } ?? 0
-        AppLog.shared.log(String(format: "直投 enq=%d skip=%d pending=%d frame=%.1fms lead=%.0fms late=%d adjust=%d(+%.0fms) flush=%d recover=%d fail=%d",
+        let target = directAnchored ? measuredOffsetMs(anchorPtsMs: directNewestPtsMs, anchorArrMs: now) : directOffsetMs
+        let targetLead = Double(directNewestPtsMs + target) - now
+        AppLog.shared.log(String(format: "直投 enq=%d skip=%d pending=%d frame=%.1fms lead=%.0fms late=%d conceal=%d adjust=%d(+%.0fms) flush=%d grow=%d(+%.0fms) shrink=%d recover=%d fail=%d | O=%lldms target=%.0fms newestLead=%.0fms marginN=%d",
                                  directDelivered, directSkipped, directPending.count, directFrameMs,
-                                 headLead, directLateFrames, directLateAdjust, directJitterAddedMs,
-                                 directFlushes, directRecoveries, directEnqueueFails))
+                                 headLead, directLateFrames, directConcealed, directLateAdjust, directJitterAddedMs,
+                                 directFlushes, directGrowCount, directGrowMs, directShrinkCount, directRecoveries, directEnqueueFails,
+                                 directOffsetMs, Double(target), targetLead, marginSamples.count))
     }
 
     /// 主线程：复位直投状态（新流 / 回前台 / 切换显示层 / 继续播放）
@@ -1279,13 +1436,21 @@ final class LivePlayer: NSObject {
             DispatchQueue.main.async { [weak self] in self?.resetDirectPlayout(reason: reason) }
             return
         }
-        directPending.removeAll()
-        directWaitingKey = true
+            directPending.removeAll()
+            directLayerFrames.removeAll()
+            directWaitingKey = true
         directAnchored = false
         directOffsetMs = 0
         directReanchorOnResume = false
         directLateAdjust = 0
         directJitterAddedMs = 0
+        directGrowCount = 0
+        directGrowMs = 0
+        directShrinkCount = 0
+        directConcealed = 0
+        directLayerFrames.removeAll()
+        directNewestPtsMs = Int64.min
+        marginSamples.removeAll()
         directFrameMs = 0
         directLastDtsMs = nil
         directDelivered = 0
@@ -1297,6 +1462,8 @@ final class LivePlayer: NSObject {
         directDrainScheduled = false
         directGeneration &+= 1
         directStatAt = 0
+        audioRunActive = false
+        audioNextHostMs = 0
         if running {
             AppLog.shared.log("直投复位（\(reason)）")
         }
@@ -1305,6 +1472,7 @@ final class LivePlayer: NSObject {
     /// 停止直投（stop / deinit）：清空队列，不再接收帧
     private func stopDirectPlayout() {
         directPending.removeAll()
+        directLayerFrames.removeAll()
         directWaitingKey = true
         directAnchored = false
         directGeneration &+= 1
@@ -1365,7 +1533,7 @@ final class LivePlayer: NSObject {
 
     // MARK: 音频
 
-    private func ingestAudio(_ data: Data) {
+    private func ingestAudio(_ data: Data, timestamp: UInt32) {
         guard data.count >= 2 else { return }
         let format = data[0] >> 4
         guard format == 10 else { return }               // AAC
@@ -1375,7 +1543,7 @@ final class LivePlayer: NSObject {
             return
         }
         guard converter != nil else { return }
-        decodeAAC(data.subdata(in: 2..<data.count))
+        decodeAAC(data.subdata(in: 2..<data.count), timestamp: timestamp)
     }
 
     private func configureAudio(_ asc: Data) {
@@ -1431,6 +1599,15 @@ final class LivePlayer: NSObject {
             return
         }
         converter = conv
+        audioScheduled = 0
+        audioDroppedStale = 0
+        audioDroppedOverlap = 0
+        audioResyncs = 0
+        audioLatePlayed = 0
+        audioRunActive = false
+        audioNextHostMs = 0
+        audioNewestTsMs = Int64.min
+        audioFrameMs = inFmt.sampleRate > 0 ? 1024.0 / inFmt.sampleRate * 1000.0 : 0
         AppLog.shared.log("AVAudioConverter 建好 采样率=\(inFmt.sampleRate) ch=\(inFmt.channelCount)")
         startEngine()
     }
@@ -1479,7 +1656,7 @@ final class LivePlayer: NSObject {
         }
     }
 
-    private func decodeAAC(_ input: Data) {
+    private func decodeAAC(_ input: Data, timestamp: UInt32) {
         guard let conv = converter, let p = node, let outFmt = pcmFormat,
               let inFmt = aacInputFormat, !paused else { return }
         // 一帧 AAC = 1024 帧 PCM
@@ -1505,7 +1682,11 @@ final class LivePlayer: NSObject {
         }
         if status == .haveData, outBuf.frameLength > 0 {
             audioDecodeFails = 0
-            p.scheduleBuffer(outBuf, completionHandler: nil)
+            // 解码在 RTMP 读线程：PCM 的排期要用主线程上的共享偏移 O 与播放节点，投回主线程
+            let frames = outBuf.frameLength
+            DispatchQueue.main.async { [weak self] in
+                self?.schedulePCM(outBuf, timestamp: timestamp, frames: frames)
+            }
             if recorder.isRecording { recorder.append(audio: outBuf) }
         } else {
             audioDecodeFails += 1
@@ -1523,6 +1704,77 @@ final class LivePlayer: NSObject {
         audioReady = false
         converter = nil
         aacInputFormat = nil
+        audioScheduled = 0
+        audioDroppedStale = 0
+        audioDroppedOverlap = 0
+        audioResyncs = 0
+        audioLatePlayed = 0
+        audioRunActive = false
+        audioNextHostMs = 0
+        audioNewestTsMs = Int64.min
+        audioLeadMsLast = 0
+        audioStatAt = 0
+    }
+
+    /// 主线程：把一包解出的 PCM 按“流时间戳 + directOffsetMs”排到播放节点上。
+    /// 流时间戳 + O 就是这包声音该被听到的主机时刻，与视频显示时刻用的是同一个 O、同一条流时间线。
+    /// 映射时刻已过（过期包）直接丢弃并计数，不让旧声音在队列里按 1× 慢慢放造成音画错位。
+    private func schedulePCM(_ buf: AVAudioPCMBuffer, timestamp: UInt32, frames: AVAudioFrameCount) {
+        guard running, !paused, directAnchored, !directWaitingKey,
+              let p = node, audioReady, let fmt = pcmFormat, fmt.sampleRate > 0, frames > 0 else {
+            audioDroppedStale += 1
+            return
+        }
+        let rate = fmt.sampleRate
+        let now = CACurrentMediaTime() * 1000.0
+        let mapped = Double(timestamp) + Double(directOffsetMs)
+        let durMs = Double(frames) / rate * 1000.0
+        audioNewestTsMs = max(audioNewestTsMs, Int64(timestamp))
+        recordMargin(arrMs: now, streamMs: Int64(timestamp), audio: true)
+        if mapped + durMs < now {
+            audioDroppedStale += 1
+            return
+        }
+        // 连续排期：每包应当开始的时刻 = 映射时刻（流时间戳 + O）。与上一包排到的结束时刻比较：
+        //   - 紧接（差值不到一包时长的一半）：直接接在上一包后面排（at: nil），采样级无缝；
+        //   - 晚于上一包结束：中间留空，用绝对主机时刻（AVAudioTime.hostTime）排到 mapped；
+        //   - 早于上一包结束：与已排内容重叠（迟到包 / O 被加大），丢弃并计数，绝不叠加播放。
+        let predicted = audioRunActive ? audioNextHostMs : mapped
+        let hostMs: Double
+        if audioRunActive, abs(mapped - predicted) < durMs * 0.5 {
+            hostMs = predicted
+        } else {
+            hostMs = max(mapped, now + 2.0)
+        }
+        if audioRunActive, hostMs < predicted - max(durMs * 0.5, 1.0) {
+            audioDroppedOverlap += 1
+            return
+        }
+        let lead = hostMs - now
+        if lead < 0 { audioLatePlayed += 1 }
+        if audioRunActive, abs(hostMs - predicted) < durMs * 0.5 {
+            // 紧接上一包：无间隙
+            p.scheduleBuffer(buf, at: nil, options: [], completionHandler: nil)
+        } else {
+            let ticks = AVAudioTime.hostTime(forSeconds: hostMs / 1000.0)
+            p.scheduleBuffer(buf, at: AVAudioTime(hostTime: ticks), options: [], completionHandler: nil)
+        }
+        audioNextHostMs = hostMs + durMs
+        audioRunActive = true
+        audioScheduled += 1
+        audioLeadMsLast = lead
+        if !p.isPlaying { p.play() }
+        logAudioStatsIfNeeded(now: now)
+    }
+
+    private func logAudioStatsIfNeeded(now: Double) {
+        if audioStatAt == 0 { audioStatAt = now; return }
+        guard now - audioStatAt >= 5000 else { return }
+        audioStatAt = now
+        let mappedLead = audioNewestTsMs == Int64.min ? 0 : Double(audioNewestTsMs + directOffsetMs) - now
+        AppLog.shared.log(String(format: "音频排期 sch=%d stale=%d overlap=%d resync=%d late=%d lead=%.0fms newestMappedLead=%.0fms O=%lldms",
+                                 audioScheduled, audioDroppedStale, audioDroppedOverlap, audioResyncs, audioLatePlayed,
+                                 audioLeadMsLast, mappedLead, directOffsetMs))
     }
 
     // MARK: 录制回调
