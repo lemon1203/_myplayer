@@ -110,6 +110,7 @@ struct MyPlayerApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var store = StreamStore.shared
     @Environment(\.scenePhase) private var scenePhase
+    @State private var ksSpikeRequest: KSPlayerSpikeRequest?
 
     init() {
         // 首次启动时把「读取剪贴板」置为关闭（UserDefaults 里没有值时）
@@ -126,6 +127,9 @@ struct MyPlayerApp: App {
                 .environmentObject(store)
                 .onOpenURL { url in
                     handleIncoming(url)
+                }
+                .fullScreenCover(item: $ksSpikeRequest) { req in
+                    KSPlayerSpikeView(url: req.url)
                 }
                 .onChange(of: scenePhase) { phase in
                     if phase == .active {
@@ -148,6 +152,11 @@ struct MyPlayerApp: App {
     }
 
     private func handleIncoming(_ url: URL) {
+        if let req = KSPlayerSpikeRoute.request(from: url) {
+            AppLog.shared.log("KSPlayer spike route hit")
+            ksSpikeRequest = req
+            return
+        }
         // 诊断：记录跳转原始 URL + 解析出的元数据，确认多彩 payload 里有没有房间名/主播名
         AppLog.shared.log("收到跳转 URL：\(url.absoluteString.prefix(200))")
         do {

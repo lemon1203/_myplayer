@@ -17,6 +17,9 @@ packages:
   FFmpegKit:
     url: https://github.com/kingslay/FFmpegKit.git
     revision: 20e3ba2a4c36978fed7b12a56839fadd92e901ea
+  KSPlayer:
+    url: https://github.com/kingslay/KSPlayer.git
+    revision: 3df1658c3b4a94edc9c9927b8fcc2553a68e9e54
 
 targets:
   MyPlayer:
@@ -55,3 +58,7 @@ targets:
         product: Libswscale
       - package: FFmpegKit
         product: libzvbi
+      - package: KSPlayer
+        product: KSPlayer
+      - package: KSPlayer
+        product: KSPlayerUI
