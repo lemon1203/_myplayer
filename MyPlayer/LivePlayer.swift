@@ -1181,8 +1181,9 @@ final class LivePlayer: NSObject {
     }
 
     /// 从指定的流时间点开始（或重新开始）按 1 倍速排期：清两个渲染器，同步器时间设到起点。
-    /// 起播时间参照 KSPlayer AudioRendererPlayer.play()：有音频时取「下一包音频的 PTS」作为同步器起点
-    /// （KSPlayer 无足够缓存时用 currentRender.cmtime），没有音频时才退回视频关键帧 PTS。
+    /// 起播时间照 KSPlayer AudioRendererPlayer.play()：
+    ///   renderer.hasSufficientMediaDataForReliablePlaybackStart 为真 → 用 synchronizer.currentTime()；
+    ///   否则 → 用下一包音频的 PTS（currentRender.cmtime）；没有音频时才退回视频关键帧 PTS。
     /// 起点之前的旧音频是起播前灌入的历史积压，一次性清掉；之后到达的音频不再按时间戳丢弃。
     /// 调用顺序：先 flush 渲染器、再 setRate 起表，最后打开音频门并启动泵。
     private func startPlayout(atPtsMs pts: Int64, reason: String) {
@@ -1200,12 +1201,31 @@ final class LivePlayer: NSObject {
         playoutLock.unlock()
         audioRenderer.stopRequestingMediaData()
         audioRenderer.flush()
-        let startPts = firstAudio ?? pts
+        // 起点选择照 KSPlayer AudioRendererPlayer.play()：
+        //   缓存足够可靠起播 → 从同步器当前时间接着走；否则从下一包音频的 PTS 起（冷启动即此分支）。
+        let startPts: Int64
+        let branch: String
+        if audioRenderer.hasSufficientMediaDataForReliablePlaybackStart {
+            let curMs = CMTimeGetSeconds(renderSynchronizer.currentTime()) * 1000.0
+            if curMs.isFinite, curMs > 0 {
+                startPts = Int64(curMs.rounded())
+                branch = "缓存充足→同步器当前时间"
+            } else {
+                startPts = firstAudio ?? pts
+                branch = "缓存充足但时间无效→首包音频PTS"
+            }
+        } else if let a = firstAudio {
+            startPts = a
+            branch = "缓存不足→首包音频PTS"
+        } else {
+            startPts = pts
+            branch = "无音频→视频关键帧PTS"
+        }
         renderSynchronizer.setRate(1.0, time: CMTime(value: startPts, timescale: 1000))
         playoutStarted = true
         directStarts += 1
         let firstAudioText = firstAudio.map { String($0) } ?? "无"
-        AppLog.shared.log(String(format: "同步器起播（%@）视频PTS=%lldms 起播时间=%lldms 首包音频PTS=%@ 待入队音频=%d starts=%d jumps=%d", reason, pts, startPts, firstAudioText, pendingCount, directStarts, directJumps))
+        AppLog.shared.log(String(format: "同步器起播（%@）[%@] 视频PTS=%lldms 起播时间=%lldms 首包音频PTS=%@ 待入队音频=%d starts=%d jumps=%d", reason, branch, pts, startPts, firstAudioText, pendingCount, directStarts, directJumps))
         playoutLock.lock()
         // 丢弃基准与同步器起点保持一致：起点之前（早于 startPts）的音视频样本都不该再送
         anchorPtsMs = startPts
