@@ -20,9 +20,15 @@ struct PlaybackMetrics {
     var bytesKB: Int = 0
     var droppedFrames: Int = 0
     var decodeErrors: Int = 0
+    /// 坏数据丢帧累计（-12909 等，只增不清；与会被清零的 decodeErrors 区分）
+    var decodeBadData: Int = 0
     var audioDecodeFails: Int = 0
     var retries: Int = 0
     var directDisplay: Bool = false
+    /// 解码会话重建次数（含参数集变化 / 会话失效 / 尺寸变化），只增不清
+    var sessionRebuilds: Int = 0
+    /// 因非关键帧被跳过（尚未等到 IDR）的帧数
+    var waitingKeyframeSkips: Int = 0
 }
 
 /// 原生内核播放器（iPlayer 的 PXFPManager 那一路）：
@@ -84,6 +90,20 @@ final class LivePlayer: NSObject {
     private let sampleLock = NSLock()
     private var lastVideoAt: Date?
     private var decodeErrors = 0
+    /// 自上次成功出图以来，VT 返回的坏数据（-12909 等）帧数；只丢帧不重建，成功出图即清零
+    private var decodeBadData = 0
+    /// 坏数据丢帧累计（只增不清，进指标，避免 decodeErrors 被清零后误导）
+    private var decodeDroppedTotal = 0
+    /// 会话连续失效次数（用于重建节流）
+    private var sessionFailureStreak = 0
+    /// 最近一次重建解码会话的时间，防止风暴
+    private var lastSessionRebuildAt = Date.distantPast
+    /// 会话重建次数（进指标）
+    private var sessionRebuilds = 0
+    /// 新建 / 重建 / flush 后必须等到关键帧才喂解码器（等价 avcodec_flush_buffers 后的语义）
+    private var waitingForKeyframe = true
+    /// 等待关键帧期间跳过的非 IDR 帧数（进指标）
+    private var waitingKeyframeSkips = 0
     private var audioDecodeFails = 0
     private var lastPixelSize: CGSize = .zero
     private let videoQueue = DispatchQueue(label: "liveplayer.video")
@@ -187,8 +207,7 @@ final class LivePlayer: NSObject {
         AppLog.shared.log("后台返回：切系统解码通道 + 重建 VT 会话")
         videoQueue.async { [weak self] in
             guard let self = self else { return }
-            self.decodeErrors = 0
-            self.createSession()
+            self.createSession(reason: "后台返回")
         }
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
@@ -343,6 +362,14 @@ final class LivePlayer: NSObject {
         directErrors = 0
         droppedFrames = 0
         audioDecodeFails = 0
+        decodeErrors = 0
+        decodeBadData = 0
+        decodeDroppedTotal = 0
+        sessionFailureStreak = 0
+        lastSessionRebuildAt = Date.distantPast
+        sessionRebuilds = 0
+        waitingForKeyframe = true
+        waitingKeyframeSkips = 0
         lastVideoAt = nil
         lastSnapshot = nil
         lastPixel = nil
@@ -641,17 +668,21 @@ final class LivePlayer: NSObject {
             bytesKB: bytesReceived / 1024,
             droppedFrames: droppedFrames,
             decodeErrors: decodeErrors,
+            decodeBadData: decodeDroppedTotal,
             audioDecodeFails: audioDecodeFails,
             retries: retryCount,
-            directDisplay: useDirectDisplay
+            directDisplay: useDirectDisplay,
+            sessionRebuilds: sessionRebuilds,
+            waitingKeyframeSkips: waitingKeyframeSkips
         )
     }
 
     private static func metricsLine(_ m: PlaybackMetrics) -> String {
-        String(format: "route=%@ connect=%dms first=%dms recv=%d present=%d fps=%.1f kbps=%.0f bytes=%dKB drop=%d decodeErr=%d audioErr=%d retry=%d direct=%d",
+        String(format: "route=%@ connect=%dms first=%dms recv=%d present=%d fps=%.1f kbps=%.0f bytes=%dKB drop=%d decodeErr=%d badData=%d waitKey=%d rebuild=%d audioErr=%d retry=%d direct=%d",
                m.route, m.connectMs, m.firstFrameMs, m.framesReceived, m.framesPresented,
-               m.fps, m.kbps, m.bytesKB, m.droppedFrames, m.decodeErrors,
-               m.audioDecodeFails, m.retries, m.directDisplay ? 1 : 0)
+               m.fps, m.kbps, m.bytesKB, m.droppedFrames, m.decodeErrors, m.decodeBadData,
+               m.waitingKeyframeSkips, m.sessionRebuilds, m.audioDecodeFails,
+               m.retries, m.directDisplay ? 1 : 0)
     }
 
     private func setState(_ s: State, _ detail: String?) {
@@ -807,17 +838,31 @@ final class LivePlayer: NSObject {
             setState(.failed, "视频格式无法识别（状态 \(st)）：该流编码不受支持，请换一条流重试")
             return
         }
+        // 关键：formatDescription 必须在当前线程（rtmp.io）同步生效，
+        // 否则紧跟 avcC 到达的第一个 IDR 会在 ingestVideo 的 guard 处被丢掉，
+        // 之后的 P 帧全部因缺参考帧返回 -12909。会话创建仍排到 videoQueue，
+        // 与后续帧的 decodeToPicture 保持 FIFO 顺序（avcC → 建会话 → 首帧）。
+        formatDescription = fd
+        let dims = CMVideoFormatDescriptionGetDimensions(fd)
+        AppLog.shared.log("avcC 已解析 尺寸=\(dims.width)x\(dims.height) nalLength=\(nalLengthSize)")
         videoQueue.async { [weak self] in
-            guard let self = self else { return }
-            self.formatDescription = fd
-            let dims = CMVideoFormatDescriptionGetDimensions(fd)
-            AppLog.shared.log("avcC 已解析 尺寸=\(dims.width)x\(dims.height) nalLength=\(self.nalLengthSize)")
-            self.createSession()
+            self?.createSession(reason: "avcC")
         }
     }
 
-    private func createSession() {
-        AppLog.shared.log("建解码会话…")
+    /// 创建 / 重建解码会话（必须在 videoQueue 上调用）。
+    /// 参考 FFmpeg / Media3：只有参数集变化、回前台、尺寸变化、会话真正失效时才重建；
+    /// 会话失效触发的重建带 1 秒节流并合并，避免失败回调里再次触发重建形成风暴。
+    /// 新会话没有任何参考帧，等价于 avcodec_flush_buffers 之后的状态：必须从关键帧重新开始。
+    private func createSession(reason: String) {
+        if reason == "会话失效" || reason == "尺寸变化" {
+            let now = Date()
+            if now.timeIntervalSince(lastSessionRebuildAt) < 1.0 {
+                AppLog.shared.log("解码会话重建过于频繁（\(reason)），本次合并跳过")
+                return
+            }
+        }
+        AppLog.shared.log("建解码会话…（\(reason)）")
         if let s = session {
             VTDecompressionSessionWaitForAsynchronousFrames(s)
             VTDecompressionSessionInvalidate(s)
@@ -867,6 +912,59 @@ final class LivePlayer: NSObject {
             return
         }
         session = created
+        lastSessionRebuildAt = Date()
+        sessionRebuilds += 1
+        sessionFailureStreak = 0
+        decodeBadData = 0
+        decodeErrors = 0
+        // 新会话没有参考帧：非 IDR 帧直接丢弃，不能喂给硬件解码器
+        waitingForKeyframe = true
+        AppLog.shared.log("解码会话就绪 rebuild=\(sessionRebuilds) 等待关键帧")
+    }
+
+    /// 判断 AVCC 样本里是否含 IDR（NAL 类型 5）。按 nalLengthSize 逐个 NAL 扫描，
+    /// 不假设 IDR 一定是第一个 NAL（前面可能带 SEI / AUD）。
+    private func containsIDR(_ avcc: Data) -> Bool {
+        let lenSize = nalLengthSize
+        let n = avcc.count
+        var i = 0
+        while i + lenSize <= n {
+            var len = 0
+            for k in 0..<lenSize { len = (len << 8) | Int(avcc[i + k]) }
+            let header = i + lenSize
+            guard len > 0, header + len <= n else { break }
+            if (avcc[header] & 0x1F) == 5 { return true }
+            i = header + len
+        }
+        return false
+    }
+
+    /// VT 返回非成功状态时的分类处理（在 videoQueue 上执行）。
+    /// 参考 FFmpeg avcodec_send_packet / Media3 MediaCodecVideoRenderer 的错误策略：
+    ///   - 坏数据（-12909 kVTVideoDecoderBadDataErr）：只丢当前帧并计数，等下一个关键帧自愈，不重建解码器；
+    ///   - 会话失效 / 解码器故障（-12903 kVTInvalidSessionErr、-12911 kVTVideoDecoderMalfunctionErr 等）：
+    ///     才重建会话，且重建带节流；不会因为一帧坏数据就重建。
+    private func handleDecodeFailure(_ status: OSStatus) {
+        decodeErrors += 1
+        if status == -12909 {
+            decodeBadData += 1
+            decodeDroppedTotal += 1
+            if decodeBadData <= 3 || decodeBadData % 30 == 0 {
+                AppLog.shared.log("解码坏数据 status=\(status) 连续=\(decodeBadData) 累计丢=\(decodeDroppedTotal)，丢帧等待下一个关键帧")
+            }
+            if decodeBadData >= 3 {
+                // 连续坏数据说明参考链已断：不再喂非关键帧，等下一个 IDR 重新起步
+                waitingForKeyframe = true
+            }
+            return
+        }
+        sessionFailureStreak += 1
+        if sessionFailureStreak <= 3 {
+            AppLog.shared.log("解码会话异常 status=\(status) 连续=\(sessionFailureStreak)")
+        }
+        if sessionFailureStreak >= 3 {
+            createSession(reason: "会话失效")
+        }
     }
 
     private func decodeToPicture(_ avcc: Data, presentIt: Bool = true) {
@@ -876,6 +974,15 @@ final class LivePlayer: NSObject {
                 AppLog.shared.log("解码会话尚未建立，丢帧（\(avcc.count) 字节）")
             }
             return
+        }
+        // 新建 / 重建会话后先等关键帧：非 IDR 直接跳过，不喂给没有参考帧的解码器
+        if waitingForKeyframe {
+            guard containsIDR(avcc) else {
+                waitingKeyframeSkips += 1
+                return
+            }
+            waitingForKeyframe = false
+            AppLog.shared.log("等到关键帧，恢复解码（累计跳过 \(waitingKeyframeSkips) 帧）")
         }
         guard let bb = makeBlockBuffer(avcc) else {
             if decodeErrors < 3 { decodeErrors += 1; AppLog.shared.log("块缓冲创建失败（\(avcc.count) 字节）") }
@@ -913,17 +1020,16 @@ final class LivePlayer: NSObject {
         ) { [weak self] status, _, imageBuffer, _, _ in
             guard let self = self else { return }
             if status != noErr || imageBuffer == nil {
-                self.decodeErrors += 1
-                if self.decodeErrors <= 3 {
-                    AppLog.shared.log("解码失败 status=\(status) 有图=\(imageBuffer != nil)")
-                }
-                if self.decodeErrors == 6 {
-                    self.videoQueue.async { self.createSession() }
-                    self.decodeErrors = 0
-                }
+                // 失败分类处理统一回到 videoQueue，避免在 VT 回调线程上碰会话状态
+                self.videoQueue.async { self.handleDecodeFailure(status) }
                 return
             }
-            self.decodeErrors = 0
+            // 成功状态同样回到 videoQueue 更新，解码状态只由这一条队列读写
+            self.videoQueue.async {
+                self.decodeErrors = 0
+                self.decodeBadData = 0
+                self.sessionFailureStreak = 0
+            }
             guard let pb = imageBuffer else { return }
             // 无论是否走直投，解码出的像素都要喂给截图/录制/封面：
             // 直投只负责上屏，VT 这一路专门负责"取像素"，两者解耦。
@@ -932,17 +1038,8 @@ final class LivePlayer: NSObject {
         }
 
         if st2 != noErr {
-            // -12903 = kVTVideoDecoderBadDataErr：后台回来/参数集变化后会话失效，
-            // 必须重建解码会话，否则每帧都失败、画面永久卡住
-            self.decodeErrors += 1
-            if self.decodeErrors <= 3 {
-                AppLog.shared.log("VT 解码调用失败 st=\(st2) 第\(self.decodeErrors)次")
-            }
-            if self.decodeErrors >= 6 {
-                AppLog.shared.log("连续解码失败，重建解码会话")
-                self.decodeErrors = 0
-                self.videoQueue.async { self.createSession() }
-            }
+            // 与回调失败走同一套分类：坏数据只丢帧，会话失效才重建（已带节流）
+            handleDecodeFailure(st2)
         }
     }
 
@@ -1030,7 +1127,7 @@ final class LivePlayer: NSObject {
         let size = CGSize(width: w, height: h)
         if lastPixelSize != .zero, lastPixelSize != size {
             lastPixelSize = size
-            videoQueue.async { [weak self] in self?.createSession() }
+            videoQueue.async { [weak self] in self?.createSession(reason: "尺寸变化") }
         } else if lastPixelSize == .zero {
             lastPixelSize = size
         }
@@ -1128,7 +1225,8 @@ final class LivePlayer: NSObject {
             if let s = self.session { VTDecompressionSessionInvalidate(s) }
             self.session = nil
             self.formatDescription = nil
-        self.lastAvcC = nil
+            self.lastAvcC = nil
+            self.waitingForKeyframe = true
         }
         if DispatchQueue.getSpecific(key: videoQueueKey) != nil {
             work()

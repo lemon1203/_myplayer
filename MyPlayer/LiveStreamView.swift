@@ -636,6 +636,7 @@ struct LiveStreamView: View {
                     Text("Recv / Present      \(m.framesReceived) / \(m.framesPresented)")
                     Text("FPS / Bitrate       \(String(format: "%.1f", m.fps)) / \(String(format: "%.0f", m.kbps)) KB/s")
                     Text("Drop / DecErr / AudErr  \(m.droppedFrames) / \(m.decodeErrors) / \(m.audioDecodeFails)")
+                    Text("BadData / WaitKey / Rebuild  \(m.decodeBadData) / \(m.waitingKeyframeSkips) / \(m.sessionRebuilds)")
                     Text("Retry / Direct      \(m.retries) / \(m.directDisplay ? "on" : "off")")
                     if let d = ctl.detail { Text("说明：\(d)") }
                 }
