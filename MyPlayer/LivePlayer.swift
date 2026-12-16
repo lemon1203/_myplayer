@@ -86,41 +86,9 @@ final class LivePlayer: NSObject {
     private var formatDescription: CMVideoFormatDescription?
     private var session: VTDecompressionSession?
     private var nalLengthSize = 4
-    private var pendingSample: CMSampleBuffer?
-    private let sampleLock = NSLock()
     private var lastVideoAt: Date?
+    private var firstDecodeLogged = false
     private var decodeErrors = 0
-    // MARK: 渲染节奏（解码输出 → 抖动缓冲 → 定时逐帧上屏）
-    // 实测 VT 硬件解码的回调成簇到达（每 5 秒约 36 次 >55ms 的空档，最大 140~170ms），
-    // 回调一到就入队上屏的话，30fps 的帧会被压成"连发几帧再停一百多毫秒"，高速镜头看着就是一顿一顿。
-    // 做法对齐 ffplay 的视频显示循环：解码结果先进抖动缓冲，由独立高优先级定时器按固定帧间隔逐帧入队；
-    // 显示层不挂 timebase（入队即显示），节奏完全由这里控制；只使用视频自己的时间线，不依赖音频主时钟。
-    private let pacerQueue = DispatchQueue(label: "liveplayer.pacer", qos: .userInteractive)
-    private var pacerTimer: DispatchSourceTimer?
-    private let pacerLock = NSLock()
-    /// 待上屏帧，按流 PTS（毫秒）升序排列：VT 同步解码按解码顺序输出（带 B 帧时与显示顺序不同），
-    /// 这里按 PTS 重排后逐帧上屏，等价于 ffplay 把解码帧按 pts 排序显示的帧队列。
-    private var pacerBuffer: [(ptsMs: Int64, image: CVImageBuffer)] = []
-    private var pacerBasePtsMs: Int64 = 0
-    private var pacerAnchored = false
-    /// 序号为 pacerBaseSeq 的帧对应的主机显示时刻（CACurrentMediaTime，秒）
-    private var pacerHostAnchor: Double = 0
-    private var pacerIntervalMs: Double = 1000.0 / 30.0
-    /// 最近一次更新帧间隔估计的时间
-    private var pacerLastIntervalAt: Double = 0
-    /// 上屏提前量（抖动缓冲深度）：吸收回调成簇到达与定时器抖动；实测空档最大 ~175ms，留余量
-    private let pacerLead: Double = 0.20
-    /// 落后超过该值视为断流 / 卡顿后的旧时间线，重新锚定
-    private let pacerLateLimit: Double = 0.30
-    /// 缓冲上限（帧）：超过则丢最旧的帧，控制内存与延迟
-    private let pacerMaxFrames = 24
-    // 诊断计数（只观测，不参与控制）
-    private var pacerRebases = 0
-    private var pacerLateFrames = 0
-    private var pacerDropped = 0
-    private var pacerMaxBuffer = 0
-    /// 缓冲曾经排空（欠载）：下一帧到达时重新锚定，重建抖动缓冲余量
-    private var pacerUnderrun = false
     /// 自上次成功出图以来，VT 返回的坏数据（-12909 等）帧数；只丢帧不重建，成功出图即清零
     private var decodeBadData = 0
     /// 坏数据丢帧累计（只增不清，进指标，避免 decodeErrors 被清零后误导）
@@ -186,11 +154,43 @@ final class LivePlayer: NSObject {
     var currentURL: String?      // 矩阵用它判断某个链接是否已在播放
     private var coverPending = false
     private var presentedCount = 0
-    /// 显示通道：vt = 我自己的 VideoToolbox 解码 → 上屏；
-    ///          direct = 直接把样本丢给 AVSampleBufferDisplayLayer 由系统解码
-    private var useDirectDisplay = false
-    private var directCount = 0
-    private var directErrors = 0
+    /// 主显示通道：压缩帧直投 AVSampleBufferDisplayLayer，由系统解码并按 PTS 重排显示。
+    /// 以下直投状态只在主线程读写（enqueueDirect 把帧投递到主线程后再入队）。
+    private var useDirectDisplay = true
+    private var directPending: [DirectFrame] = []
+    /// 图层刚建立 / 重置 / 失败后必须先等到关键帧才能喂
+    private var directWaitingKey = true
+    /// 是否已把流时间线锚定到主机时钟（偏移 directOffsetMs）
+    private var directAnchored = false
+    /// 流时间 → 主机时钟的偏移（毫秒）：主机时刻 = 流时间 + directOffsetMs
+    private var directOffsetMs: Int64 = 0
+    /// 实测帧间隔（DTS 差的滑动平均，毫秒），用于图层忙时的重试间隔
+    private var directFrameMs: Double = 0
+    private var directLastDtsMs: Int64?
+    private var directDelivered = 0
+    private var directSkipped = 0
+    private var directFlushes = 0
+    private var directRecoveries = 0
+    private var directEnqueueFails = 0
+    private var directLateFrames = 0
+    private var directDrainScheduled = false
+    private var directGeneration = 0
+    private var directStatAt: Double = 0
+    /// 关键帧映射后的显示时刻离“现在”超过这个余量 → 判定为积压（服务器灌入的旧画面 / 卡顿堆积）
+    private let directMaxLeadMs: Double = 2000.0
+    /// 关键帧映射后的显示时刻已经过去超过这个值 → 判定为时间线过期，重新锚定
+    private let directMaxLateMs: Double = 500.0
+
+    /// 一帧待直投的压缩数据（解码顺序）
+    private struct DirectFrame {
+        let dtsMs: Int64
+        let ptsMs: Int64
+        let key: Bool
+        let payload: Data
+        let format: CMVideoFormatDescription
+        /// 到达时刻（主机时钟毫秒），收到包时记下
+        let arrMs: Double
+    }
     private var playStartedAt: Date?
     /// 是否已试过"token 挂 app 上"这种连法
     private var triedQueryApp = false
@@ -230,21 +230,16 @@ final class LivePlayer: NSObject {
     @objc private func appDidBecomeActive() {
         suspended = false
         guard running else { return }
-        resetPacer(reason: "回前台")
-        // iPlayer 用私有引擎后台保活；我们用系统 VT，后台会被挂起、回来 -12903。
-        // 恢复策略（不重连，保住后台录屏的连续）：
-        //   1) 立刻切到系统解码直投通道 —— 它后台健壮，画面马上恢复
-        //   2) 后台重建 VT 会话 —— 只为截图/录制继续拿像素
-        self.useDirectDisplay = true
-        AppLog.shared.log("后台返回：切系统解码通道 + 重建 VT 会话")
+        // 主显示通道本来就是系统解码直投，回前台只需复位节奏（清掉积压、重新锚定，首帧立即显示）。
+        // VT 会话在后台可能被挂起失效，重建它继续为截图/录制供像素。
+        AppLog.shared.log("后台返回：复位直投节奏 + 重建 VT 会话")
         videoQueue.async { [weak self] in
             guard let self = self else { return }
             self.createSession(reason: "后台返回")
         }
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
-            if let layer = self.displayView.layer as? AVSampleBufferDisplayLayer,
-               layer.status == .failed { layer.flush() }
+            self.resetDirectPlayout(reason: "回前台")
             // 只有连接真断了才重连（那时流本身没了，没法无缝）
             if self.state == .closed || self.state == .failed,
                let u = URL(string: self.currentURL ?? "") {
@@ -260,7 +255,7 @@ final class LivePlayer: NSObject {
         releaseAudioSessionForInstance()
         watchdog?.cancel()
         watchdog = nil
-        stopPacer()
+        stopDirectPlayout()
         client?.onEvent = nil
         retryTask?.cancel()
         retryTask = nil
@@ -297,7 +292,7 @@ final class LivePlayer: NSObject {
                 layer.videoGravity = self.currentGravity
                 layer.flush()
             }
-            self.resetPacer(reason: "切换显示层")
+            self.resetDirectPlayout(reason: "切换显示层")
             // PiP 若已存在，重新绑定新的显示层，否则 PiP 继续喂旧 layer
             if self.pipController != nil { _ = self.preparePictureInPicture() }
         }
@@ -389,11 +384,10 @@ final class LivePlayer: NSObject {
         firstFrameAt = nil
         lastMetricsLogAt = Date()
         videoFramesReceived = 0
-        useDirectDisplay = false
         playStartedAt = nil
         presentedCount = 0
-        directCount = 0
-        directErrors = 0
+        useDirectDisplay = true
+        resetDirectPlayout(reason: "新流")
         droppedFrames = 0
         audioDecodeFails = 0
         decodeErrors = 0
@@ -404,18 +398,6 @@ final class LivePlayer: NSObject {
         sessionRebuilds = 0
         waitingForKeyframe = true
         waitingKeyframeSkips = 0
-        pacerLock.lock()
-        pacerBuffer.removeAll()
-        pacerBasePtsMs = 0
-        pacerAnchored = false
-        pacerHostAnchor = 0
-        pacerIntervalMs = 1000.0 / 30.0
-        pacerLastIntervalAt = 0
-        pacerRebases = 0
-        pacerLateFrames = 0
-        pacerDropped = 0
-        pacerMaxBuffer = 0
-        pacerLock.unlock()
         lastVideoAt = nil
         lastSnapshot = nil
         lastPixel = nil
@@ -571,6 +553,7 @@ final class LivePlayer: NSObject {
         releaseAudioSessionForInstance()
         watchdog?.cancel()
         watchdog = nil
+        stopDirectPlayout()
         retryTask?.cancel()
         retryTask = nil
         retryCount = 0
@@ -586,7 +569,6 @@ final class LivePlayer: NSObject {
             pipController?.stopPictureInPicture()
             pipController = nil
         }
-        stopPacer()
         teardownVideo()
         teardownAudio()
         displayView.reset()
@@ -595,16 +577,12 @@ final class LivePlayer: NSObject {
 
     // MARK: 暂停 / 倍速
 
-    /// 暂停 = 停止入队新帧；继续时清一次图层重新追帧
+    /// 暂停 = 画面停在最后一帧（帧继续解码但不显示）；继续时时间线对齐到当前时刻，下一帧立即显示
     func togglePlay() {
         paused.toggle()
-        if paused {
-            pacerLock.lock()
-            pacerBuffer.removeAll()
-            pacerLock.unlock()
-        } else {
-            displayView.reset()
-            resetPacer(reason: "继续播放")
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.directReanchorOnResume = !self.paused
         }
         AppLog.shared.log(paused ? "暂停" : "继续")
     }
@@ -657,7 +635,7 @@ final class LivePlayer: NSObject {
                 if playStartedAt == nil { playStartedAt = Date() }
                 setState(.playing, nil)
             }
-            ingestVideo(bytes, dtsMs: Int64(timestamp))
+            ingestVideo(bytes, timestamp: timestamp)
 
         case .audio(let bytes, _):
             bytesReceived += bytes.count
@@ -678,8 +656,6 @@ final class LivePlayer: NSObject {
             setState(.closed, "连接已断开，请检查地址后点重连重试")
         }
 
-        flushPending()
-
         let now = Date()
         if now.timeIntervalSince(lastFpsAt) >= 1 {
             let span = now.timeIntervalSince(lastFpsAt)
@@ -699,16 +675,6 @@ final class LivePlayer: NSObject {
             if now.timeIntervalSince(lastMetricsLogAt) >= 5 {
                 lastMetricsLogAt = now
                 AppLog.shared.log("播放指标 " + Self.metricsLine(metrics))
-                pacerLock.lock()
-                let rebases = pacerRebases
-                let late = pacerLateFrames
-                let dropped = pacerDropped
-                let maxBuf = pacerMaxBuffer
-                let interval = pacerIntervalMs
-                let buffered = pacerBuffer.count
-                pacerRebases = 0; pacerLateFrames = 0; pacerDropped = 0; pacerMaxBuffer = buffered
-                pacerLock.unlock()
-                AppLog.shared.log(String(format: "渲染节奏 rebase=%d late=%d drop=%d bufMax=%d bufNow=%d interval=%.1fms", rebases, late, dropped, maxBuf, buffered, interval))
             }
         }
     }
@@ -765,21 +731,12 @@ final class LivePlayer: NSObject {
         timer.schedule(deadline: .now() + 1, repeating: 1)
         timer.setEventHandler { [weak self] in
             guard let self = self, self.running else { return }
-            self.flushPending()
 
             if let t0 = self.startedAt { self.elapsed = Date().timeIntervalSince(t0) }
             // 后台期间不做断流检测（后台没有视频包是正常的，回来靠 flush 恢复）
             guard !self.suspended else { return }
             self.checkRecordLimit()
             self.checkSilentKeepAlive()
-
-            // 有画面数据但 VT 一直没出图 → 切系统解码通道
-            if !self.useDirectDisplay, let t0 = self.playStartedAt,
-               Date().timeIntervalSince(t0) > 1.5,
-               self.presentedCount == 0, self.lastVideoAt != nil {
-                self.useDirectDisplay = true
-                AppLog.shared.log("VT 未出图，切换为系统解码通道（直投图层）")
-            }
 
             guard let last = self.lastVideoAt else { return }
             let gap = Date().timeIntervalSince(last)
@@ -823,8 +780,7 @@ final class LivePlayer: NSObject {
 
     // MARK: 视频
 
-    /// - Parameter dtsMs: RTMP / FLV 消息时间戳（毫秒，解码时间 DTS）
-    private func ingestVideo(_ data: Data, dtsMs: Int64) {
+    private func ingestVideo(_ data: Data, timestamp: UInt32) {
         guard data.count >= 5 else { return }
         let codec = data[0] & 0x0F
         guard codec == 7 else { return }                 // H.264
@@ -835,22 +791,24 @@ final class LivePlayer: NSObject {
             return
         }
         guard packetType == 1, formatDescription != nil else { return }
-        // FLV video tag body：第 3–5 字节是 CompositionTime（有符号 24 位，毫秒）= PTS − DTS。
-        // 带 B 帧的流这里非 0（实测 33 / 67 / 100ms 轮换）。显示时间 PTS = DTS + CTS；
-        // VT 同步解码按解码顺序输出像素，带 B 帧时与显示顺序不同，因此把 PTS 带到上屏缓冲按 PTS 重排。
+        guard let fd = formatDescription else { return }
+        let payload = data.subdata(in: 5..<data.count)
+        // FLV 规范：tag 第 3–5 字节是 CompositionTime（有符号 24 位，毫秒）。
+        // 显示时间 PTS = 解码时间 DTS + CTS；无 B 帧时 CTS 恒为 0，公式同样成立。
         let ctsRaw = (Int32(data[2]) << 16) | (Int32(data[3]) << 8) | Int32(data[4])
         let cts = (ctsRaw & 0x800000) != 0 ? ctsRaw | ~0xFFFFFF : ctsRaw
+        let dtsMs = Int64(timestamp)
         let ptsMs = dtsMs + Int64(cts)
-        let payload = data.subdata(in: 5..<data.count)
-
-        if useDirectDisplay {
-            // 系统解码通道：直投图层，不再等我那条 VT 链
-            enqueueDirect(payload)
-            // 同时仍跑 VT，只为封面/截图/录制拿到像素
-            videoQueue.async { [weak self] in self?.decodeToPicture(payload, dtsMs: dtsMs, ptsMs: ptsMs, presentIt: false) }
-        } else {
-            videoQueue.async { [weak self] in self?.decodeToPicture(payload, dtsMs: dtsMs, ptsMs: ptsMs, presentIt: true) }
+        // 主显示路径：压缩帧按解码顺序直投系统显示层，由系统解码并按 PTS 重排显示。
+        // 到达时刻在这里（网络线程）记下，后面的排队/锚定都在主线程做。
+        let key = containsIDR(payload)
+        let frame = DirectFrame(dtsMs: dtsMs, ptsMs: ptsMs, key: key, payload: payload, format: fd,
+                                arrMs: CACurrentMediaTime() * 1000.0)
+        DispatchQueue.main.async { [weak self] in
+            self?.enqueueDirect(frame)
         }
+        // VT 仍在 videoQueue 上跑，只为封面 / 截图 / 录制提供像素，不再参与上屏
+        videoQueue.async { [weak self] in self?.decodeToPicture(payload) }
     }
 
     private func configureVideo(_ avcC: Data) {
@@ -1038,7 +996,8 @@ final class LivePlayer: NSObject {
         }
     }
 
-    private func decodeToPicture(_ avcc: Data, dtsMs: Int64, ptsMs: Int64, presentIt: Bool = true) {
+    /// VT 解码只为封面 / 截图 / 录制取像素；上屏走压缩帧直投，不经过这里。
+    private func decodeToPicture(_ avcc: Data) {
         guard let s = session, let fd = formatDescription else {
             if decodeErrors < 3 {
                 decodeErrors += 1
@@ -1083,7 +1042,8 @@ final class LivePlayer: NSObject {
             return
         }
 
-        if decodeErrors == 0, presentedCount == 0 {
+        if !firstDecodeLogged {
+            firstDecodeLogged = true
             AppLog.shared.log("开始解码 第一帧 \(avcc.count) 字节")
         }
         let st2 = VTDecompressionSessionDecodeFrame(
@@ -1102,10 +1062,8 @@ final class LivePlayer: NSObject {
                 self.sessionFailureStreak = 0
             }
             guard let pb = imageBuffer else { return }
-            // 无论是否走直投，解码出的像素都要喂给截图/录制/封面：
-            // 直投只负责上屏，VT 这一路专门负责"取像素"，两者解耦。
+            // VT 这一路专门负责给截图/录制/封面供像素，与上屏解耦
             self.processPixel(pb)
-            if presentIt { self.enqueuePixel(pb, ptsMs: ptsMs) }
         }
 
         if st2 != noErr {
@@ -1145,50 +1103,212 @@ final class LivePlayer: NSObject {
         return buffer
     }
 
-    /// 直接把 AVCC 样本丢给 AVSampleBufferDisplayLayer，由系统解码并显示
-    private func enqueueDirect(_ payload: Data) {
-        guard let fd = formatDescription,
-              let layer = displayView.layer as? AVSampleBufferDisplayLayer,
-              let bb = makeBlockBuffer(payload) else { return }
-        var size = payload.count
+    // MARK: 压缩帧直投（主显示路径，主线程）
+    //
+    // 结构照 Moonlight / AVSampleBufferDisplayLayer 规范：
+    //   压缩帧（AVCC）按解码顺序 enqueue 给图层，系统解码、系统按 output PTS 重排显示。
+    // 每帧带 PTS = DTS + CTS 与 DTS 两个时间戳（按解码顺序成对给出），再整体加上一个偏移
+    // 映射到主机时钟（图层无 controlTimebase 时按 mach_absolute_time 解释时间戳）。
+    // 偏移 O = “到达时刻 − 流 PTS”：首个关键帧锚定为 O = 到达时刻 − PTS（立即显示，不设人为起播延迟）。
+    // 之后关键帧到达时按实测到达时刻校正：映射后的显示时刻已经过去（迟到）就把迟到量加进 O，
+    // 让后面的帧有同样多的余量，网络抖动被实测吸收而不是写死参数。
+    // 只有关键帧到达时映射时刻偏差过大才清图层重锚：
+    //   - 超前超过 directMaxLeadMs：服务器起播灌入的旧画面 / 卡顿堆积，丢掉旧帧从该 IDR 跳到实时；
+    //   - 落后超过 directMaxLateMs：时间线整体过期，从该 IDR 重新起步（改偏移后必须从关键帧重来）。
+
+    private var directLateAdjust = 0
+    private var directJitterAddedMs: Double = 0
+    /// 暂停后继续：下一帧到达时把时间线对齐到当前时刻
+    private var directReanchorOnResume = false
+
+    /// 网络线程 → 主线程：压缩帧入直投队列（按到达顺序 = 解码顺序）
+    private func enqueueDirect(_ frame: DirectFrame) {
+        guard running else { return }
+        // 帧间隔实测（DTS 差），用于图层忙时的重试间隔
+        if let last = directLastDtsMs {
+            let d = Double(frame.dtsMs - last)
+            if d >= 2, d <= 250 {
+                directFrameMs = directFrameMs == 0 ? d : directFrameMs * 0.9 + d * 0.1
+            }
+        }
+        directLastDtsMs = frame.dtsMs
+
+        if directWaitingKey {
+            guard frame.key else {
+                directSkipped += 1
+                return
+            }
+            directWaitingKey = false
+            directAnchored = false
+            AppLog.shared.log("直投等到关键帧，开始上屏")
+        }
+
+        // 锚点：首个关键帧映射到它自己的到达时刻（立即显示，不设人为起播延迟）
+        let now = frame.arrMs
+        if !directAnchored {
+            directOffsetMs = Int64((now - Double(frame.ptsMs)).rounded())
+            directAnchored = true
+        } else if directReanchorOnResume, !paused {
+            // 暂停期间帧照常解码（标记不显示），参考链完整；继续时把时间线对齐到当前时刻，下一帧立即显示
+            directReanchorOnResume = false
+            directOffsetMs = Int64((now - Double(frame.ptsMs)).rounded())
+        } else {
+            let lead = Double(frame.ptsMs + directOffsetMs) - now
+            if paused {
+                // 暂停期间不动偏移、不清图层
+            } else if frame.key, lead > directMaxLeadMs || lead < -directMaxLateMs {
+                // 积压 / 时间线过期：清空图层和待送帧，从当前 IDR 重新锚定
+                if let layer = displayView.layer as? AVSampleBufferDisplayLayer { layer.flush() }
+                directPending.removeAll()
+                directGeneration &+= 1
+                directDrainScheduled = false
+                directOffsetMs = Int64((now - Double(frame.ptsMs)).rounded())
+                directFlushes += 1
+                AppLog.shared.log(String(format: "直投重锚（关键帧 lead=%.0fms）flush=%d", lead, directFlushes))
+            } else if frame.key, lead < 0, -lead <= directMaxLateMs {
+                // 关键帧迟到：把迟到量加进偏移，后续帧获得同样的抖动余量。
+                // 只在关键帧上改偏移：IDR 的 PTS 是该 GOP 显示顺序的起点，加大偏移不会让它
+                // 越过已入队的帧；GOP 中间改偏移可能打乱 B 帧的重排顺序，所以不动。
+                let late = (-lead).rounded()
+                directOffsetMs += Int64(late)
+                directLateAdjust += 1
+                directJitterAddedMs += late
+            }
+        }
+
+        directPending.append(frame)
+        drainDirectPending()
+    }
+
+    /// 主线程：把待送帧按顺序喂给图层；图层忙就保留（不丢 P 帧，不破坏参考链），稍后重试
+    private func drainDirectPending() {
+        guard running, directAnchored, !directWaitingKey else { return }
+        guard let layer = displayView.layer as? AVSampleBufferDisplayLayer else { return }
+        if layer.status == .failed || layer.requiresFlushToResumeDecoding {
+            layer.flush()
+            directRecoveries += 1
+            AppLog.shared.log("直投图层已重置 status=\(layer.status.rawValue) needFlush=\(layer.requiresFlushToResumeDecoding)")
+            // 图层重置后内部状态已清空：丢掉手里的帧，等下一个关键帧重新锚定
+            directPending.removeAll()
+            directWaitingKey = true
+            directAnchored = false
+            return
+        }
+        while !directPending.isEmpty {
+            let frame = directPending[0]
+            guard layer.isReadyForMoreMediaData else {
+                scheduleDirectDrain()
+                break
+            }
+            let now = CACurrentMediaTime() * 1000.0
+            let mappedPts = Double(frame.ptsMs + directOffsetMs)
+            if mappedPts < now, !paused { directLateFrames += 1 }
+            guard let sb = makeDirectSample(frame) else {
+                directPending.removeFirst()
+                continue
+            }
+            if paused {
+                // 暂停：帧照常解码保持参考链，但标记不显示，画面停在最后一帧；继续后立即可播
+                CMSetAttachment(sb, key: kCMSampleAttachmentKey_DoNotDisplay,
+                                value: kCFBooleanTrue, attachmentMode: .shouldPropagate)
+            }
+            layer.enqueue(sb)
+            directPending.removeFirst()
+            directDelivered += 1
+            presentedCount += 1
+            framesDecoded += 1
+            if directDelivered <= 3 {
+                AppLog.shared.log(String(format: "直投上屏 #%d %d 字节 key=%d lead=%.0fms lsize=%dx%d",
+                                         directDelivered, frame.payload.count, frame.key ? 1 : 0,
+                                         mappedPts - now, Int(displayView.bounds.width), Int(displayView.bounds.height)))
+            }
+        }
+        logDirectStatsIfNeeded()
+    }
+
+    /// 图层暂时不收时，隔一个实测帧间隔的一小部分再试（主线程一次性重试，不轮询）
+    private func scheduleDirectDrain() {
+        guard !directDrainScheduled else { return }
+        directDrainScheduled = true
+        let gen = directGeneration
+        let delay = max(0.001, min(0.004, (directFrameMs > 0 ? directFrameMs : 16) / 1000.0 / 4.0))
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self = self else { return }
+            guard self.directGeneration == gen else { return }
+            self.directDrainScheduled = false
+            self.drainDirectPending()
+        }
+    }
+
+    /// 用流的 PTS / DTS（加同一偏移映射到主机时钟）建压缩样本
+    private func makeDirectSample(_ frame: DirectFrame) -> CMSampleBuffer? {
+        guard let bb = makeBlockBuffer(frame.payload) else { return nil }
+        var size = frame.payload.count
         var timing = CMSampleTimingInfo(
             duration: .invalid,
-            presentationTimeStamp: CMTime(value: Int64(CACurrentMediaTime() * 1000), timescale: 1000),
-            decodeTimeStamp: .invalid)
+            presentationTimeStamp: CMTime(value: frame.ptsMs + directOffsetMs, timescale: 1000),
+            decodeTimeStamp: CMTime(value: frame.dtsMs + directOffsetMs, timescale: 1000))
         var sb: CMSampleBuffer?
         let st = CMSampleBufferCreateReady(
-            allocator: kCFAllocatorDefault, dataBuffer: bb, formatDescription: fd,
+            allocator: kCFAllocatorDefault, dataBuffer: bb, formatDescription: frame.format,
             sampleCount: 1, sampleTimingEntryCount: 1, sampleTimingArray: &timing,
             sampleSizeEntryCount: 1, sampleSizeArray: &size, sampleBufferOut: &sb)
         guard st == noErr, let s = sb else {
-            directErrors += 1
-            if directErrors <= 3 { AppLog.shared.log("直投样本创建失败 st=\(st)") }
+            directEnqueueFails += 1
+            if directEnqueueFails <= 3 { AppLog.shared.log("直投样本创建失败 st=\(st)") }
+            return nil
+        }
+        return s
+    }
+
+    private func logDirectStatsIfNeeded() {
+        let now = CACurrentMediaTime() * 1000.0
+        if directStatAt == 0 { directStatAt = now; return }
+        guard now - directStatAt >= 5000 else { return }
+        directStatAt = now
+        let headLead: Double = directPending.first.map { Double($0.ptsMs + directOffsetMs) - now } ?? 0
+        AppLog.shared.log(String(format: "直投 enq=%d skip=%d pending=%d frame=%.1fms lead=%.0fms late=%d adjust=%d(+%.0fms) flush=%d recover=%d fail=%d",
+                                 directDelivered, directSkipped, directPending.count, directFrameMs,
+                                 headLead, directLateFrames, directLateAdjust, directJitterAddedMs,
+                                 directFlushes, directRecoveries, directEnqueueFails))
+    }
+
+    /// 主线程：复位直投状态（新流 / 回前台 / 切换显示层 / 继续播放）
+    private func resetDirectPlayout(reason: String) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.resetDirectPlayout(reason: reason) }
             return
         }
-        // H264 IDR：AVCC 第一个 NAL 的 header 低 5 位 = 5
-        let isKeyframe = payload.count > 4 && (payload[4] & 0x1F) == 5
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            if layer.status == .failed { layer.flush() }
-            // 积压丢帧（照 ffplay -framedrop）：图层来不及消费时丢非关键帧，
-            // 遇到关键帧则清空队列从关键帧重开，保证实时性
-            if !layer.isReadyForMoreMediaData {
-                if !isKeyframe {
-                    self.droppedFrames += 1
-                    if self.droppedFrames <= 3 {
-                        AppLog.shared.log("积压丢帧 #\(self.droppedFrames)")
-                    }
-                    return
-                }
-                layer.flush()
-                AppLog.shared.log("积压严重，清空后从关键帧重开")
-            }
-            layer.enqueue(s)
-            self.directCount += 1
-            if self.directCount <= 3 {
-                AppLog.shared.log("直投上屏 #\(self.directCount) \(payload.count) 字节 lsize=\(Int(self.displayView.bounds.width))x\(Int(self.displayView.bounds.height))")
-            }
+        directPending.removeAll()
+        directWaitingKey = true
+        directAnchored = false
+        directOffsetMs = 0
+        directReanchorOnResume = false
+        directLateAdjust = 0
+        directJitterAddedMs = 0
+        directFrameMs = 0
+        directLastDtsMs = nil
+        directDelivered = 0
+        directSkipped = 0
+        directFlushes = 0
+        directRecoveries = 0
+        directEnqueueFails = 0
+        directLateFrames = 0
+        directDrainScheduled = false
+        directGeneration &+= 1
+        directStatAt = 0
+        if running {
+            AppLog.shared.log("直投复位（\(reason)）")
         }
+    }
+
+    /// 停止直投（stop / deinit）：清空队列，不再接收帧
+    private func stopDirectPlayout() {
+        directPending.removeAll()
+        directWaitingKey = true
+        directAnchored = false
+        directGeneration &+= 1
+        directDrainScheduled = false
     }
 
     /// 解码出的像素：更新缓存/封面/录制（直投与 VT 两条路都要走）
@@ -1225,200 +1345,6 @@ final class LivePlayer: NSObject {
         if recorder.isRecording { recorder.append(pixelBuffer: imageBuffer) }
     }
 
-    // MARK: 渲染节奏：抖动缓冲 + 定时逐帧上屏
-
-    /// VT 解码输出回调（videoQueue 上）→ 按流 PTS 进有序抖动缓冲，由 pacer 定时器到点逐帧入队显示层。
-    /// - Parameter ptsMs: 该输出帧的流显示时间戳（DTS + CTS，毫秒）
-    private func enqueuePixel(_ imageBuffer: CVImageBuffer, ptsMs: Int64) {
-        guard !paused else { return }
-        pacerLock.lock()
-        // 插入排序：按 PTS 升序放入（带 B 帧时输出顺序与显示顺序不同）
-        var idx = pacerBuffer.count
-        while idx > 0, pacerBuffer[idx - 1].ptsMs > ptsMs { idx -= 1 }
-        pacerBuffer.insert((ptsMs: ptsMs, image: imageBuffer), at: idx)
-        // 缓冲上限：超过则丢最旧的帧，控制延迟与内存
-        while pacerBuffer.count > pacerMaxFrames {
-            pacerBuffer.removeFirst()
-            pacerDropped += 1
-        }
-        if pacerBuffer.count > pacerMaxBuffer { pacerMaxBuffer = pacerBuffer.count }
-        let needStart = pacerTimer == nil
-        pacerLock.unlock()
-        if needStart { startPacer() }
-    }
-
-    /// 启动上屏定时器：约 240Hz 轮询，到点的帧才入队，节奏由时间线决定而非解码回调到达时刻。
-    private func startPacer() {
-        pacerLock.lock()
-        if pacerTimer != nil { pacerLock.unlock(); return }
-        let t = DispatchSource.makeTimerSource(queue: pacerQueue)
-        t.schedule(deadline: .now(), repeating: .milliseconds(4), leeway: .microseconds(500))
-        t.setEventHandler { [weak self] in self?.pacerTick() }
-        pacerTimer = t
-        // 持锁 resume：保证 stopPacer 不会在 resume 之前 cancel 一个挂起的 timer
-        t.resume()
-        pacerLock.unlock()
-        AppLog.shared.log("上屏节奏器已启动")
-    }
-
-    private func stopPacer() {
-        pacerLock.lock()
-        let t = pacerTimer
-        pacerTimer = nil
-        pacerBuffer.removeAll()
-        pacerAnchored = false
-        pacerUnderrun = false
-        pacerLock.unlock()
-        t?.cancel()
-    }
-
-    /// 重新锚定上屏节奏（恢复播放 / 图层重置 / 回前台 / 切换显示层后调用）
-    private func resetPacer(reason: String) {
-        pacerLock.lock()
-        let wasAnchored = pacerAnchored
-        pacerAnchored = false
-        pacerUnderrun = false
-        pacerLock.unlock()
-        if wasAnchored { AppLog.shared.log("上屏节奏复位（\(reason)）") }
-    }
-
-    /// 定时器回调（pacerQueue）：把到点的帧逐帧交给显示层；落后过多时重新锚定。
-    private func pacerTick() {
-        let now = CACurrentMediaTime()
-        var framesToPresent: [CVImageBuffer] = []
-        pacerLock.lock()
-        if paused || !running {
-            pacerLock.unlock()
-            return
-        }
-        if !pacerAnchored {
-            if let head = pacerBuffer.first {
-                pacerAnchored = true
-                pacerBasePtsMs = head.ptsMs
-                pacerHostAnchor = now + pacerLead
-            } else {
-                pacerLock.unlock()
-                return
-            }
-        }
-        if pacerBuffer.isEmpty {
-            // 抖动缓冲被抽空（回调成簇空档超过提前量）：标记欠载
-            pacerUnderrun = true
-            pacerLock.unlock()
-            return
-        }
-        if pacerUnderrun {
-            // 欠载后第一帧到达：重新建立缓冲余量，从当前帧起按新锚点排期
-            if let head = pacerBuffer.first {
-                pacerUnderrun = false
-                pacerBasePtsMs = head.ptsMs
-                pacerHostAnchor = now + pacerLead
-                pacerRebases += 1
-            }
-            pacerLock.unlock()
-            return
-        }
-        // 帧间隔估计：每累计约 1 秒用 PTS 跨度 / 帧数 更新一次（成簇到达不影响平均值）
-        if pacerLastIntervalAt == 0 { pacerLastIntervalAt = now }
-        if now - pacerLastIntervalAt >= 1.0, pacerBuffer.count >= 2,
-           let first = pacerBuffer.first, let last = pacerBuffer.last,
-           last.ptsMs > first.ptsMs {
-            let avg = Double(last.ptsMs - first.ptsMs) / Double(pacerBuffer.count - 1)
-            if avg >= 8, avg <= 120 { pacerIntervalMs = pacerIntervalMs * 0.5 + avg * 0.5 }
-            pacerLastIntervalAt = now
-        }
-        // 按流 PTS 排期：due = 锚点主机时刻 + (head.pts − 锚点 pts)
-        while let head = pacerBuffer.first {
-            let due = pacerHostAnchor + Double(head.ptsMs - pacerBasePtsMs) / 1000.0
-            if due > now { break }
-            if now - due > pacerLateLimit {
-                // 落后过多（卡顿 / 断流 / 暂停后恢复）：旧时间线作废，从当前帧立即重新起步
-                pacerAnchored = true
-                pacerBasePtsMs = head.ptsMs
-                pacerHostAnchor = now
-                pacerRebases += 1
-                pacerLateFrames += 1
-                continue
-            }
-            pacerBuffer.removeFirst()
-            framesToPresent.append(head.image)
-            // 一次最多补 2 帧，避免定时器被长任务耽误后连发一串
-            if framesToPresent.count >= 2 { break }
-        }
-        pacerLock.unlock()
-        for img in framesToPresent { presentPixelToLayer(img) }
-    }
-
-    /// 把一帧解码好的像素立即入队显示层（PTS 取当前时刻，图层不挂 timebase，入队即显示）
-    private func presentPixelToLayer(_ imageBuffer: CVImageBuffer) {
-        let w = CVPixelBufferGetWidth(imageBuffer)
-        let h = CVPixelBufferGetHeight(imageBuffer)
-        guard !paused else { return }
-        guard let layer = displayView.layer as? AVSampleBufferDisplayLayer else {
-            if presentedCount < 1 { AppLog.shared.log("displayView.layer 不是 AVSampleBufferDisplayLayer") }
-            return
-        }
-
-        var fd: CMVideoFormatDescription?
-        CMVideoFormatDescriptionCreateForImageBuffer(
-            allocator: kCFAllocatorDefault, imageBuffer: imageBuffer,
-            formatDescriptionOut: &fd)
-        guard let desc = fd else { return }
-
-        var timing = CMSampleTimingInfo(
-            duration: .invalid,
-            presentationTimeStamp: CMTime(value: Int64(CACurrentMediaTime() * 1000), timescale: 1000),
-            decodeTimeStamp: .invalid)
-
-        var sb: CMSampleBuffer?
-        let st = CMSampleBufferCreateReadyWithImageBuffer(
-            allocator: kCFAllocatorDefault,
-            imageBuffer: imageBuffer,
-            formatDescription: desc,
-            sampleTiming: &timing,
-            sampleBufferOut: &sb)
-        guard st == noErr, let sample = sb else {
-            if presentedCount < 1 { AppLog.shared.log("上屏样本创建失败 st=\(st)") }
-            return
-        }
-
-        if layer.status == .failed || layer.requiresFlushToResumeDecoding {
-            layer.flush()
-            AppLog.shared.log("图层已重置 status=\(layer.status.rawValue) needFlush=\(layer.requiresFlushToResumeDecoding)")
-        }
-        if presentedCount < 3 {
-            AppLog.shared.log("上屏 #\(presentedCount + 1) 尺寸=\(Int(w))x\(Int(h)) ready=\(layer.isReadyForMoreMediaData) lsize=\(Int(displayView.bounds.width))x\(Int(displayView.bounds.height))")
-        }
-        if layer.isReadyForMoreMediaData {
-            layer.enqueue(sample)
-            framesDecoded += 1
-            presentedCount += 1
-        } else {
-            sampleLock.lock()
-            if pendingSample != nil {
-                pacerLock.lock()
-                pacerDropped += 1
-                pacerLock.unlock()
-            }
-            pendingSample = sample
-            sampleLock.unlock()
-        }
-    }
-
-    private func flushPending() {
-        guard !paused else { return }
-        guard let layer = displayView.layer as? AVSampleBufferDisplayLayer,
-              layer.isReadyForMoreMediaData else { return }
-        sampleLock.lock()
-        let sb = pendingSample
-        pendingSample = nil
-        sampleLock.unlock()
-        guard let s = sb else { return }
-        if layer.status == .failed { layer.flush() }
-        layer.enqueue(s)
-        framesDecoded += 1
-    }
-
     private func teardownVideo() {
         let work = { [weak self] in
             guard let self = self else { return }
@@ -1433,9 +1359,6 @@ final class LivePlayer: NSObject {
         } else {
             videoQueue.sync(execute: work)
         }
-        sampleLock.lock()
-        pendingSample = nil
-        sampleLock.unlock()
         lastPixelSize = .zero
         decodeErrors = 0
     }
