@@ -44,4 +44,12 @@ targets:
       - sdk: MediaPlayer.framework
       - sdk: UserNotifications.framework
       - package: FFmpegKit
+        product: Libavcodec
+      - package: FFmpegKit
         product: Libavformat
+      - package: FFmpegKit
+        product: Libavutil
+      - package: FFmpegKit
+        product: Libswresample
+      - package: FFmpegKit
+        product: Libswscale
