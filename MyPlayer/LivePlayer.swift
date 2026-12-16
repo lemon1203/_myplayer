@@ -1207,6 +1207,8 @@ final class LivePlayer: NSObject {
         let firstAudioText = firstAudio.map { String($0) } ?? "无"
         AppLog.shared.log(String(format: "同步器起播（%@）视频PTS=%lldms 起播时间=%lldms 首包音频PTS=%@ 待入队音频=%d starts=%d jumps=%d", reason, pts, startPts, firstAudioText, pendingCount, directStarts, directJumps))
         playoutLock.lock()
+        // 丢弃基准与同步器起点保持一致：起点之前（早于 startPts）的音视频样本都不该再送
+        anchorPtsMs = startPts
         audioGateOpen = true
         let needKick = !audioPending.isEmpty && !audioPumpScheduled
         if needKick { audioPumpScheduled = true }
@@ -1525,30 +1527,10 @@ final class LivePlayer: NSObject {
             AppLog.shared.log("音频转换器创建失败，跳过音频")
             return
         }
-        // 包成 CMSampleBuffer 需要 LPCM 的格式描述（不是 AAC 的）。float32 非交错 PCM：
-        // 每帧 = 每声道 4 字节，mFramesPerPacket = 1，每包 1 帧。
-        let outChannels = Int(outFmt.channelCount)
-        var pcmASBD = AudioStreamBasicDescription(
-            mSampleRate: outFmt.sampleRate,
-            mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved,
-            mBytesPerPacket: UInt32(MemoryLayout<Float>.size),
-            mFramesPerPacket: 1,
-            mBytesPerFrame: UInt32(MemoryLayout<Float>.size),
-            mChannelsPerFrame: UInt32(outChannels),
-            mBitsPerChannel: 32,
-            mReserved: 0)
-        var pcmDesc: CMAudioFormatDescription?
-        let pst = CMAudioFormatDescriptionCreate(
-            allocator: kCFAllocatorDefault,
-            asbd: &pcmASBD,
-            layoutSize: 0, layout: nil,
-            magicCookieSize: 0, magicCookie: nil,
-            extensions: nil, formatDescriptionOut: &pcmDesc)
-        guard pst == noErr, let pcmD = pcmDesc else {
-            AppLog.shared.log("LPCM格式描述创建失败 st=\(pst)，跳过音频")
-            return
-        }
+        // 包成 CMSampleBuffer 需要 LPCM 的格式描述（不是 AAC 的）。
+        // 直接取 AVAudioFormat.formatDescription（系统按 outFmt 生成的 LPCM 描述），不再手写 ASBD。
+        // 参照 KSPlayer Model.swift toCMSampleBuffer：formatDescription: audioFormat.formatDescription。
+        let pcmD = outFmt.formatDescription
         aacInputFormat = inFmt
         sampleRate = inFmt.sampleRate
         channels = inFmt.channelCount
