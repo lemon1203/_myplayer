@@ -220,7 +220,7 @@ final class KSMEPlayerAdapter: NSObject {
         removePictureInPictureObserversOnMain()
         let center = NotificationCenter.default
         pipObservers.append(center.addObserver(
-            forName: AVPictureInPictureControllerDidStartPictureInPictureNotification,
+            forName: AVPictureInPictureController.didStartPictureInPictureNotification,
             object: nil, queue: .main
         ) { [weak self] notification in
             Task { @MainActor [weak self] in
@@ -229,7 +229,7 @@ final class KSMEPlayerAdapter: NSObject {
             }
         })
         pipObservers.append(center.addObserver(
-            forName: AVPictureInPictureControllerDidStopPictureInPictureNotification,
+            forName: AVPictureInPictureController.didStopPictureInPictureNotification,
             object: nil, queue: .main
         ) { [weak self] notification in
             Task { @MainActor [weak self] in
@@ -238,7 +238,7 @@ final class KSMEPlayerAdapter: NSObject {
             }
         })
         pipObservers.append(center.addObserver(
-            forName: AVPictureInPictureControllerFailedToStartPictureInPictureNotification,
+            forName: AVPictureInPictureController.failedToStartPictureInPictureNotification,
             object: nil, queue: .main
         ) { [weak self] notification in
             Task { @MainActor [weak self] in
