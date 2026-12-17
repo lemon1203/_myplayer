@@ -73,26 +73,26 @@ jobs:
           echo "重试 5 次仍失败"
           exit 1
 
-      - name: Resolve packages and patch KSPlayer recording
+      - name: Build
         run: |
-          set -e
-          # MyPlayer.xcworkspace 由 pod install 生成，必须放在 Pod install 之后。
-          # SPM checkout 在第一次 xcodebuild 才生成，先显式 resolve 再打 patch。
+          set +e
+          # resolve + patch 已在独立 step 完成。这里必须禁用自动 package resolution，
+          # 否则 xcodebuild 会重新 resolve 并把打过补丁的 checkout 恢复成原始 revision。
           xcodebuild -resolvePackageDependencies \
             -workspace MyPlayer.xcworkspace \
             -scheme MyPlayer \
             -derivedDataPath build
           python3 scripts/patch_ksplayer_record.py
+          echo "===== PATCH CHECK ====="
+          grep -n "recordFinalized" build/SourcePackages/checkouts/KSPlayer/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift | head -5 || true
 
-      - name: Build
-        run: |
-          set +e
           xcodebuild \
             -workspace MyPlayer.xcworkspace \
             -scheme MyPlayer \
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build \
+            -disableAutomaticPackageResolution \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
