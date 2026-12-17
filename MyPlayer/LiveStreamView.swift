@@ -24,6 +24,8 @@ final class LivePlayerController: ObservableObject {
     @Published var speed: Double = 0
     @Published var isPlaying: Bool = false
     @Published var metrics = PlaybackMetrics()
+    @Published var pipExitRequested = false
+    var dismissAction: DismissAction?
 
     init(player: LivePlayer = LivePlayer()) {
         self.player = player
@@ -47,6 +49,12 @@ final class LivePlayerController: ObservableObject {
         }
         player.onMetrics = { [weak self] m in
             DispatchQueue.main.async { self?.metrics = m }
+        }
+        player.onPictureInPictureStarted = { [weak self] in
+            DispatchQueue.main.async { self?.dismissAction?() }
+        }
+        player.onPictureInPictureFailed = { [weak self] _ in
+            DispatchQueue.main.async { self?.pipExitRequested = false }
         }
     }
 
@@ -103,6 +111,8 @@ struct LiveStreamView: View {
     @State private var muted = false
     @State private var volume: Float = 1
     @State private var fillMode = 0
+    @AppStorage("exitAutoPiP") private var exitAutoPiP: Bool = false
+    @AppStorage("backgroundAutoPiP") private var backgroundAutoPiP: Bool = false
 
     /// 播放中完整控件自动隐藏：无操作统一 5 秒后淡出。
     @State private var controlsVisible = true
@@ -316,6 +326,7 @@ struct LiveStreamView: View {
         }
 
         .onAppear {
+            ctl.dismissAction = dismiss
             // 通过播放页抓首帧封面的规则：
             // · 有自定义封面：永远不自动覆盖；
             // · 显示封面开启、自动更新开启：保留播放时刷新封面的行为；
@@ -350,6 +361,10 @@ struct LiveStreamView: View {
             toastClearTask?.cancel()
             toastClearTask = nil
             PlayerChrome.restoreOrientationAfterFullscreen()
+            if ctl.pipExitRequested {
+                ctl.pipExitRequested = false
+                return
+            }
             ctl.player.disableNowPlaying()
             if recording { ctl.player.stopRecording() }
             // 从矩阵"领养"的播放器：返回矩阵时不能停，那格还要继续播
@@ -363,10 +378,8 @@ struct LiveStreamView: View {
                 AppLog.shared.log("矩阵格子返回：保留该格播放并重置显示层")
                 return
             }
-            let exitPiP = UserDefaults.standard.object(forKey: "exitAutoPiP") == nil
-                ? false : UserDefaults.standard.bool(forKey: "exitAutoPiP")
-            if exitPiP && ctl.player.pipSupported {
-                ctl.player.startPictureInPictureOnExit()
+            if exitAutoPiP && ctl.player.pipSupported {
+                requestPictureInPictureAndExit()
                 return
             }
 
@@ -386,13 +399,32 @@ struct LiveStreamView: View {
             // 录制落盘等异步结果就在当前可见的直播页显示，不再让位于 RootView 的 HUD 抢走。
             showToast(msg, seconds: 3)
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            guard !adopted, backgroundAutoPiP, !ctl.pipExitRequested,
+                  ctl.player.pipSupported, ctl.isPlaying else { return }
+            requestPictureInPictureAndExit()
+        }
+    }
+
+    /// 统一 PiP 出口：先标记页面退出意图，再保留播放器启动画中画。
+    /// 启动成功后 controller 会调用 SwiftUI dismiss，确保 fullScreenCover 的 binding 一起清掉。
+    private func requestPictureInPictureAndExit() {
+        guard ctl.player.pipSupported else { return }
+        ctl.pipExitRequested = true
+        ctl.player.startPictureInPictureOnExit()
     }
 
     // MARK: 顶栏
 
     private var topBar: some View {
         HStack(spacing: 12) {
-            circleButton("chevron.backward", label: "返回") { dismiss() }
+            circleButton("chevron.backward", label: "返回") {
+                if exitAutoPiP && ctl.player.pipSupported {
+                    requestPictureInPictureAndExit()
+                } else {
+                    dismiss()
+                }
+            }
 
             Spacer(minLength: 0)
 
@@ -500,8 +532,7 @@ struct LiveStreamView: View {
                     showToast("设备不支持画中画：请换用支持画中画的系统版本或设备", seconds: 3)
                     return
                 }
-                // 点按即启动画中画，并由播放器保留实例；KS backend 会直接 dismiss/pop 回媒体库主页。
-                ctl.player.startPictureInPictureOnExit()
+                requestPictureInPictureAndExit()
             }
             PlayerIconButton(symbol: "iphone.landscape", label: "全屏") {
                 PlayerChrome.toggleFullscreen()

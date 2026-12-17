@@ -51,6 +51,7 @@ final class LivePlayer: NSObject {
     var onSpeed: ((Double) -> Void)?           // 实时网速 KB/s
     var onPlaying: ((Bool) -> Void)?
     var onMetrics: ((PlaybackMetrics) -> Void)?
+    var onPictureInPictureStarted: (() -> Void)?
     var onPictureInPictureFailed: ((String) -> Void)?
 
     /// 原生内核只做直播
@@ -478,6 +479,11 @@ final class LivePlayer: NSObject {
         ksAdapter.onRecordingFinish = { [weak self] url, seconds, failure in
             self?.recorder.onFinish?(url, seconds, failure)
         }
+        let pipStarted = onPictureInPictureStarted
+        let pipFailed = onPictureInPictureFailed
+        ksAdapter.onPictureInPictureStarted = {
+            pipStarted?()
+        }
         ksAdapter.onPictureInPictureStopped = { [weak self] in
             self?.finishPictureInPictureIfNeeded()
         }
@@ -489,6 +495,7 @@ final class LivePlayer: NSObject {
                 AppLog.shared.log(message)
                 StreamStore.shared.presentFeedback(message)
                 HUD.shared.show(message, seconds: 3)
+                pipFailed?(message)
             }
         }
     }

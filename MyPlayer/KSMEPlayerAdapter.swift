@@ -37,6 +37,7 @@ final class KSMEPlayerAdapter: NSObject {
     var onPlaying: ((Bool) -> Void)?
     var onThumbnail: ((UIImage) -> Void)?
     var onRecordingFinish: ((URL?, Double, String?) -> Void)?
+    var onPictureInPictureStarted: (() -> Void)?
     var onPictureInPictureStopped: (() -> Void)?
     var onPictureInPictureFailed: ((String) -> Void)?
 
@@ -221,21 +222,37 @@ final class KSMEPlayerAdapter: NSObject {
         pipObservers.append(center.addObserver(
             forName: AVPictureInPictureControllerDidStartPictureInPictureNotification,
             object: nil, queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.handlePictureInPictureStartOnMain() }
+        ) { [weak self] notification in
+            Task { @MainActor [weak self] in
+                guard let self, Self.isOwnedPictureInPicture(notification, layer: self.layer) else { return }
+                self.handlePictureInPictureStartOnMain()
+            }
         })
         pipObservers.append(center.addObserver(
             forName: AVPictureInPictureControllerDidStopPictureInPictureNotification,
             object: nil, queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.handlePictureInPictureStopOnMain() }
+        ) { [weak self] notification in
+            Task { @MainActor [weak self] in
+                guard let self, Self.isOwnedPictureInPicture(notification, layer: self.layer) else { return }
+                self.handlePictureInPictureStopOnMain()
+            }
         })
         pipObservers.append(center.addObserver(
             forName: AVPictureInPictureControllerFailedToStartPictureInPictureNotification,
             object: nil, queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.handlePictureInPictureFailureOnMain() }
+        ) { [weak self] notification in
+            Task { @MainActor [weak self] in
+                guard let self, Self.isOwnedPictureInPicture(notification, layer: self.layer) else { return }
+                self.handlePictureInPictureFailureOnMain()
+            }
         })
+    }
+
+    @MainActor
+    private static func isOwnedPictureInPicture(_ notification: Notification, layer: KSPlayerLayer?) -> Bool {
+        guard let controller = notification.object as? AVPictureInPictureController,
+              let owned = layer?.player.pipController else { return false }
+        return controller === owned
     }
 
     @MainActor
@@ -252,6 +269,7 @@ final class KSMEPlayerAdapter: NSObject {
         pipActive = true
         pipStarting = false
         AppLog.shared.log("KSMEPlayer PiP 已启动")
+        onPictureInPictureStarted?()
     }
 
     @MainActor
