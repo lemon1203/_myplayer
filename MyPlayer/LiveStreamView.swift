@@ -335,7 +335,7 @@ struct LiveStreamView: View {
                 recording = ctl.player.isRecordingNow      // 矩阵格子若已在录，按钮要显示红点
             }
             ctl.player.enableNowPlaying(title: current.displayName)
-            AppLog.shared.log("原生内核开播 \(current.url.stableHash)")
+            AppLog.shared.log("直播开播 \(current.url.stableHash)")
             controlsVisible = true
             ctl.player.setFillMode(fillMode)
             scheduleControlsHide()
