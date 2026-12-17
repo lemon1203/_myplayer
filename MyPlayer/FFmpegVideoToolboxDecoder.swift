@@ -100,9 +100,9 @@ final class FFmpegVideoToolboxDecoder {
     /// 提交一个 H.264/HEVC 压缩包；通过 handler 异步回调解码后的 CVImageBuffer。
     /// 返回 `VTDecompressionSessionDecodeFrame` 的调用状态（<0 表示失败）。
     @discardableResult
-    func decode(data: UnsafeMutablePointer<UInt8>, size: Int, pts: CMTime,
+    func decode(data: UnsafeMutablePointer<UInt8>, size: Int,
                 handler: @escaping (OSStatus, VTDecodeInfoFlags, CVImageBuffer?, CMTime) -> Void) -> OSStatus {
-        guard let sampleBuffer = makeInputSampleBuffer(data: data, size: size, pts: pts) else {
+        guard let sampleBuffer = makeInputSampleBuffer(data: data, size: size) else {
             return -1
         }
         var infoFlagsOut = VTDecodeInfoFlags.frameDropped
@@ -110,11 +110,11 @@ final class FFmpegVideoToolboxDecoder {
         return VTDecompressionSessionDecodeFrame(session, sampleBuffer: sampleBuffer,
                                                  flags: flags, infoFlagsOut: &infoFlagsOut) {
             status, infoFlags, imageBuffer, presentationTimeStamp, _ in
-            handler(status, infoFlags, imageBuffer, presentationTimeStamp.isValid ? presentationTimeStamp : pts)
+            handler(status, infoFlags, imageBuffer, presentationTimeStamp)
         }
     }
 
-    private func makeInputSampleBuffer(data: UnsafeMutablePointer<UInt8>, size: Int, pts: CMTime) -> CMSampleBuffer? {
+    private func makeInputSampleBuffer(data: UnsafeMutablePointer<UInt8>, size: Int) -> CMSampleBuffer? {
         if isConvertNALSize {
             // 同 KSPlayer VideoToolboxDecode.getSampleBuffer：3 字节 NAL 长度 → 4 字节大端。
             var converted = Data()
@@ -135,13 +135,13 @@ final class FFmpegVideoToolboxDecoder {
             guard !converted.isEmpty else { return nil }
             return converted.withUnsafeBytes { raw -> CMSampleBuffer? in
                 guard let base = raw.baseAddress else { return nil }
-                return makeBlockSampleBuffer(bytes: base, size: converted.count, pts: pts)
+                return makeBlockSampleBuffer(bytes: base, size: converted.count)
             }
         }
-        return makeBlockSampleBuffer(bytes: UnsafeRawPointer(data), size: size, pts: pts)
+        return makeBlockSampleBuffer(bytes: UnsafeRawPointer(data), size: size)
     }
 
-    private func makeBlockSampleBuffer(bytes: UnsafeRawPointer, size: Int, pts: CMTime) -> CMSampleBuffer? {
+    private func makeBlockSampleBuffer(bytes: UnsafeRawPointer, size: Int) -> CMSampleBuffer? {
         guard size > 0 else { return nil }
         var blockBuffer: CMBlockBuffer?
         var status = CMBlockBufferCreateWithMemoryBlock(
@@ -160,9 +160,6 @@ final class FFmpegVideoToolboxDecoder {
                                                offsetIntoDestination: 0, dataLength: size)
         guard status == noErr else { return nil }
         var sampleBuffer: CMSampleBuffer?
-        var timing = CMSampleTimingInfo(duration: .invalid,
-                                        presentationTimeStamp: pts,
-                                        decodeTimeStamp: .invalid)
         status = CMSampleBufferCreate(
             allocator: kCFAllocatorDefault,
             dataBuffer: blockBuffer,
@@ -171,8 +168,8 @@ final class FFmpegVideoToolboxDecoder {
             refcon: nil,
             formatDescription: formatDescription,
             sampleCount: 1,
-            sampleTimingEntryCount: 1,
-            sampleTimingArray: &timing,
+            sampleTimingEntryCount: 0,
+            sampleTimingArray: nil,
             sampleSizeEntryCount: 0,
             sampleSizeArray: nil,
             sampleBufferOut: &sampleBuffer
