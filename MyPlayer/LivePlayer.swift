@@ -63,6 +63,12 @@ final class LivePlayer: NSObject {
     /// 当前上屏目标。矩阵格与单播页各自持有 displayView，进入/退出单播时切换绑定，
     /// 避免同一个 UIView 在两个视图层级间转移导致 returns 后显示空白/尺寸错乱。
     var displayView = SBDisplayView()
+    /// 当前播放后端。KSMEPlayer spike 通过后默认切到新内核；旧内核保留为 rollback。
+    private enum Backend { case legacy, ksme }
+    private var backend: Backend = .legacy
+    private lazy var ksAdapter = KSMEPlayerAdapter()
+    static var useKSMEPlayerForNativeLive = true
+    var isKSBackend: Bool { backend == .ksme }
     /// 当前画面填充方式，bindDisplayView 后需要重新应用到新 layer。
     var currentGravity: AVLayerVideoGravity = .resizeAspect
 
@@ -247,6 +253,7 @@ final class LivePlayer: NSObject {
 
     @objc private func appDidEnterBackground() {
         suspended = true
+        if backend == .ksme { return }
         // 后台录播开关（bgRecord，默认关）：关闭时切后台立即停止录制并保存，
         // App 有 audio 后台模式，finishWriting 的异步落盘会在后台完成。
         let bg = UserDefaults.standard.object(forKey: "bgRecord") == nil
@@ -261,6 +268,7 @@ final class LivePlayer: NSObject {
 
     @objc private func appDidBecomeActive() {
         suspended = false
+        if backend == .ksme { return }
         guard running else { return }
         // 主显示通道本来就是系统解码直投，回前台只需复位节奏（清掉积压、重新锚定，首帧立即显示）。
         // VT 会话在后台可能被挂起失效，重建它继续为截图/录制供像素。
@@ -283,6 +291,9 @@ final class LivePlayer: NSObject {
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+        if backend == .ksme {
+            ksAdapter.stop()
+        }
         unregisterActivePlayback()
         releaseAudioSessionForInstance()
         watchdog?.cancel()
@@ -318,6 +329,14 @@ final class LivePlayer: NSObject {
     func bindDisplayView(_ view: SBDisplayView) {
         guard view !== displayView else { return }
         displayView = view
+        if backend == .ksme {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.ksAdapter.bindDisplayView(view)
+                self.ksAdapter.applyFillMode(self.currentGravity)
+            }
+            return
+        }
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             if let layer = view.layer as? AVSampleBufferDisplayLayer {
@@ -379,6 +398,10 @@ final class LivePlayer: NSObject {
         LivePlayer.startSeq += 1
         AppLog.shared.log("start 第\(LivePlayer.startSeq)次")
         stop()
+        if Self.useKSMEPlayerForNativeLive, StreamRouting.isNativeLive(url.absoluteString) {
+            startKSME(url: url)
+            return
+        }
         resetForNewStream()
         running = true
         startedAt = Date()
@@ -407,6 +430,71 @@ final class LivePlayer: NSObject {
 
         connectOnly(url)
     }
+
+    /// KSMEPlayer 后端启动：保留现有 URL registry / 音频会话 / 状态回调约定。
+    private func startKSME(url: URL) {
+        backend = .ksme
+        resetForNewStream()
+        running = true
+        startedAt = Date()
+        elapsed = 0
+        currentURL = url.absoluteString
+        currentRouteName = StreamRouting.route(for: url.absoluteString).logName
+        CoverFetcher.shared.cancel(url.absoluteString)
+        coverPending = true
+        bytesReceived = 0
+        bytesAtLastTick = 0
+        displayView.reset()
+        installRecorderLogging()
+        acquireAudioSessionForInstance()
+        setState(.connecting, nil)
+        LivePlayer.preemptOtherPlayer(urlString: url.absoluteString, keep: self)
+        registerActivePlayback(url.absoluteString)
+        configureKSAdapter()
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.ksAdapter.start(url: url, host: self.displayView, route: self.currentRouteName)
+        }
+    }
+
+    private func configureKSAdapter() {
+        ksAdapter.onState = { [weak self] s, d in self?.setState(s, d) }
+        ksAdapter.onStats = { [weak self] fps, bytes in
+            guard let self else { return }
+            self.bytesReceived = bytes
+            if let started = self.startedAt { self.elapsed = Date().timeIntervalSince(started) }
+            self.onStats?(fps, bytes)
+        }
+        ksAdapter.onSpeed = { [weak self] kbps in self?.onSpeed?(kbps) }
+        ksAdapter.onMetrics = { [weak self] metrics in
+            DispatchQueue.main.async { self?.onMetrics?(metrics) }
+        }
+        ksAdapter.onPlaying = { [weak self] playing in self?.onPlaying?(playing) }
+        ksAdapter.onThumbnail = { [weak self] image in
+            self?.lastSnapshot = image
+            if self?.pictureSize == .zero { self?.pictureSize = image.size }
+        }
+        ksAdapter.onRecordingFinish = { [weak self] url, seconds, failure in
+            self?.recorder.onFinish?(url, seconds, failure)
+        }
+    }
+
+    // MARK: - KSMEPlayer 后端桥接（供 LivePlayerCapture 调用）
+
+    var ksIsRecordingNow: Bool { ksAdapter.isRecordingNow }
+
+    @discardableResult
+    func ksStartRecording(to url: URL) -> Bool { ksAdapter.startRecording(to: url) }
+
+    func ksStopRecording() { ksAdapter.stopRecording() }
+
+    func ksSetVolume(_ volume: Float) { ksAdapter.setVolume(volume) }
+
+    func ksApplyFillMode(_ gravity: AVLayerVideoGravity) { ksAdapter.applyFillMode(gravity) }
+
+    func ksStartPiP() { ksAdapter.setPictureInPicture(true) }
+
+    func ksStopPiP() { ksAdapter.setPictureInPicture(false) }
 
     /// 同一播放器切源 / 重连启动前清掉上一路流的状态，避免旧画面、旧计时、旧音频格式串味。
     private func resetForNewStream() {
@@ -580,6 +668,18 @@ final class LivePlayer: NSObject {
     func stop() {
         LivePlayer.stopSeq += 1
         AppLog.shared.log("stop 第\(LivePlayer.stopSeq)次")
+        if backend == .ksme {
+            ksAdapter.stop()
+            running = false
+            unregisterActivePlayback()
+            releaseAudioSessionForInstance()
+            recordURL = nil
+            recordStartedAt = nil
+            displayView.reset()
+            setState(.idle, nil)
+            backend = .legacy
+            return
+        }
         running = false
         unregisterActivePlayback()
         releaseAudioSessionForInstance()
@@ -611,6 +711,12 @@ final class LivePlayer: NSObject {
 
     /// 暂停 = 画面停在最后一帧（帧继续解码但不显示）；继续时时间线对齐到当前时刻，下一帧立即显示
     func togglePlay() {
+        if backend == .ksme {
+            paused.toggle()
+            Task { @MainActor [weak self] in self?.ksAdapter.setPaused(self?.paused ?? false) }
+            AppLog.shared.log(paused ? "暂停" : "继续")
+            return
+        }
         paused.toggle()
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }

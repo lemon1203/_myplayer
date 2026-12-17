@@ -14,6 +14,7 @@ extension LivePlayer {
     /// 从解码当场缓存的快照生成图片（避免 VT 缓冲复用导致错乱）
     func snapshotImage() -> UIImage? {
         if let cached = lastSnapshot { return cached }
+        if isKSBackend { return nil }
         guard let pb = lastPixel else { return nil }
         return LiveCaptureSupport.image(from: pb)
     }
@@ -27,11 +28,23 @@ extension LivePlayer {
 
     // MARK: 录制
 
-    var isRecordingNow: Bool { recorder.isRecording }
+    var isRecordingNow: Bool { isKSBackend ? ksIsRecordingNow : recorder.isRecording }
 
     /// 开始录制到指定路径；尺寸取当前画面尺寸
     @discardableResult
     func startRecording(to path: URL, bitrate: Int? = nil) -> Bool {
+        if isKSBackend {
+            guard !ksIsRecordingNow else { return false }
+            recordURL = path
+            let ok = ksStartRecording(to: path)
+            if ok {
+                recordStartedAt = Date()
+                let bg = UserDefaults.standard.object(forKey: "bgRecord") == nil
+                    ? false : UserDefaults.standard.bool(forKey: "bgRecord")
+                if bg { Notifier.requestIfNeeded() }
+            }
+            return ok
+        }
         let stored = UserDefaults.standard.object(forKey: "recordBitrate") == nil
             ? 4_000_000 : UserDefaults.standard.integer(forKey: "recordBitrate")
         let bitrate = bitrate ?? stored
@@ -81,6 +94,10 @@ extension LivePlayer {
         default: gravity = .resizeAspect
         }
         currentGravity = gravity
+        if isKSBackend {
+            ksApplyFillMode(gravity)
+            return
+        }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             if let layer = self.displayView.layer as? AVSampleBufferDisplayLayer {
@@ -94,11 +111,13 @@ extension LivePlayer {
 
     /// 矩阵里非首格要静音
     func setVolume(_ v: Float) {
+        if isKSBackend { ksSetVolume(v); return }
         // 音频渲染器（AVSampleBufferAudioRenderer）的音量
         audioMixerVolume?(v)
     }
 
     func stopRecording() {
+        if isKSBackend { ksStopRecording(); return }
         recorder.stop()
     }
 
@@ -112,6 +131,7 @@ extension LivePlayer {
     /// initWithSampleBufferDisplayLayer:playbackDelegate: 是同一套）
     @discardableResult
     func preparePictureInPicture() -> Bool {
+        if isKSBackend { return pipSupported }
         guard pipSupported else {
             AppLog.shared.log("画中画不可用：系统不支持")
             return false
@@ -153,6 +173,7 @@ extension LivePlayer {
     }
 
     func startPictureInPicture() {
+        if isKSBackend { ksStartPiP(); return }
         if pipController == nil { _ = preparePictureInPicture() }
         guard let c = pipController else { return }
         if !c.isPictureInPictureActive {
@@ -175,6 +196,7 @@ extension LivePlayer {
     }
 
     func stopPictureInPicture() {
+        if isKSBackend { ksStopPiP(); return }
         pipController?.stopPictureInPicture()
     }
 
