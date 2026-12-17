@@ -55,6 +55,7 @@ final class KSMEPlayerAdapter: NSObject {
     private var lastStatsAt = Date()
     private var lastBytes: Int64 = 0
     private var lastRoute = "-"
+    private var currentStreamURL: URL?
     private var recordURL: URL?
     private var recordStartedAt: Date?
     private var recordPoll: DispatchSourceTimer?
@@ -73,6 +74,7 @@ final class KSMEPlayerAdapter: NSObject {
     private func startOnMain(url: URL, host: SBDisplayView, route: String) {
         stopOnMain()
         lastRoute = route
+        currentStreamURL = url
         startedAt = Date()
         connectedAt = nil
         firstFrameAt = nil
@@ -292,16 +294,27 @@ final class KSMEPlayerAdapter: NSObject {
 
     @MainActor
     private func stopRecordingOnMain() {
-        guard let player = layer?.player as? KSMEPlayer, isRecordingNow else { return }
-        player.stoptRecord()
+        guard isRecordingNow, let url = recordURL, let streamURL = currentStreamURL else { return }
+        let started = recordStartedAt
+        let route = lastRoute
+        let hostView = host
+        // 先翻转标志，避免 stopOnMain / 重复点击再次收尾。
+        isRecordingNow = false
         recordPoll?.cancel()
         recordPoll = nil
-        if let url = recordURL {
-            let started = recordStartedAt
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 800_000_000)
-                self?.finishRecordingOnMain(url: url, startedAt: started, failure: nil)
-            }
+        recordURL = nil
+        recordStartedAt = nil
+        // KSPlayer 的文件级录制由读线程直接写 AVFormatContext：读线程仍在跑时调用
+        // stoptRecord() 会与 av_interleaved_write_frame 并发，真机上直接崩溃。
+        // KSPlayerLayer.stop() -> player.shutdown() 先把 state 置 .closed 让读线程退出，
+        // 再由 shutdown 内部唯一一次 av_write_trailer，这是唯一安全的收尾路径。
+        stopOnMain()
+        let seconds = started.map { Date().timeIntervalSince($0) } ?? 0
+        onRecordingFinish?(url, seconds, nil)
+        AppLog.shared.log("KSMEPlayer 文件级录制结束 \(url.lastPathComponent) failure=-")
+        // 录制收尾会停掉播放，这里按原 URL 重启直播（直播从当前边缘继续）。
+        if let hostView {
+            startOnMain(url: streamURL, host: hostView, route: route)
         }
     }
 

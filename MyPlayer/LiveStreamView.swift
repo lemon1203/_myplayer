@@ -25,7 +25,8 @@ final class LivePlayerController: ObservableObject {
     @Published var isPlaying: Bool = false
     @Published var metrics = PlaybackMetrics()
     @Published var pipExitRequested = false
-    var dismissAction: DismissAction?
+    /// 首次 onAppear 才真正 start；PiP 恢复重新 appear 时不能重复拉流。
+    var didStartPlayback = false
 
     init(player: LivePlayer = LivePlayer()) {
         self.player = player
@@ -49,9 +50,6 @@ final class LivePlayerController: ObservableObject {
         }
         player.onMetrics = { [weak self] m in
             DispatchQueue.main.async { self?.metrics = m }
-        }
-        player.onPictureInPictureStarted = { [weak self] in
-            DispatchQueue.main.async { self?.dismissAction?() }
         }
         player.onPictureInPictureFailed = { [weak self] _ in
             DispatchQueue.main.async { self?.pipExitRequested = false }
@@ -326,7 +324,6 @@ struct LiveStreamView: View {
         }
 
         .onAppear {
-            ctl.dismissAction = dismiss
             // 通过播放页抓首帧封面的规则：
             // · 有自定义封面：永远不自动覆盖；
             // · 显示封面开启、自动更新开启：保留播放时刷新封面的行为；
@@ -340,8 +337,14 @@ struct LiveStreamView: View {
             let hasLocalCover = current.localCoverURL != nil
             ctl.player.allowCoverCapture = showCover && !hasCustom && (auto || !hasLocalCover)
 
-            if !adopted { ctl.start(current.url) }
-            else {
+            if !adopted {
+                // PiP 恢复时 KSPlayer 会重新 present 同一个 hosting controller，触发二次 onAppear；
+                // 播放器实例还在且正在播，不能重复 start 造成双路拉流。
+                if !ctl.didStartPlayback {
+                    ctl.didStartPlayback = true
+                    ctl.start(current.url)
+                }
+            } else {
                 ctl.isPlaying = !ctl.player.paused
                 recording = ctl.player.isRecordingNow      // 矩阵格子若已在录，按钮要显示红点
             }
@@ -361,6 +364,8 @@ struct LiveStreamView: View {
             toastClearTask?.cancel()
             toastClearTask = nil
             PlayerChrome.restoreOrientationAfterFullscreen()
+            // PiP 退出由 KSPlayer 用 UIKit 管理页面进出，SwiftUI 侧不重复处理。
+            // pipExitRequested 表示本次消失是因为启动画中画，播放器要留给 PiP，不能 stop。
             if ctl.pipExitRequested {
                 ctl.pipExitRequested = false
                 return
@@ -406,8 +411,9 @@ struct LiveStreamView: View {
         }
     }
 
-    /// 统一 PiP 出口：先标记页面退出意图，再保留播放器启动画中画。
-    /// 启动成功后 controller 会调用 SwiftUI dismiss，确保 fullScreenCover 的 binding 一起清掉。
+    /// 统一 PiP 出口：标记退出意图（onDisappear 不 stop 播放器），再启动画中画。
+    /// 页面的 dismiss/present 完全交给 KSPlayer 的 UIKit 逻辑处理，SwiftUI 不参与，
+    /// 否则两层状态不同步会导致 PiP 恢复后返回按钮失效。
     private func requestPictureInPictureAndExit() {
         guard ctl.player.pipSupported else { return }
         ctl.pipExitRequested = true
