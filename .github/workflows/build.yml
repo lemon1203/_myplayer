@@ -40,16 +40,6 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      - name: Resolve packages and patch KSPlayer recording
-        run: |
-          set -e
-          # SPM checkout 在第一次 xcodebuild 才生成，先显式 resolve 再打 patch。
-          xcodebuild -resolvePackageDependencies \
-            -workspace MyPlayer.xcworkspace \
-            -scheme MyPlayer \
-            -derivedDataPath build
-          python3 scripts/patch_ksplayer_record.py
-
       - name: Pod install (with retries)
         run: |
           set -o pipefail
@@ -82,6 +72,17 @@ jobs:
 
           echo "重试 5 次仍失败"
           exit 1
+
+      - name: Resolve packages and patch KSPlayer recording
+        run: |
+          set -e
+          # MyPlayer.xcworkspace 由 pod install 生成，必须放在 Pod install 之后。
+          # SPM checkout 在第一次 xcodebuild 才生成，先显式 resolve 再打 patch。
+          xcodebuild -resolvePackageDependencies \
+            -workspace MyPlayer.xcworkspace \
+            -scheme MyPlayer \
+            -derivedDataPath build
+          python3 scripts/patch_ksplayer_record.py
 
       - name: Build
         run: |
