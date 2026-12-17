@@ -40,6 +40,16 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
+      - name: Resolve packages and patch KSPlayer recording
+        run: |
+          set -e
+          # SPM checkout 在第一次 xcodebuild 才生成，先显式 resolve 再打 patch。
+          xcodebuild -resolvePackageDependencies \
+            -workspace MyPlayer.xcworkspace \
+            -scheme MyPlayer \
+            -derivedDataPath build
+          python3 scripts/patch_ksplayer_record.py
+
       - name: Pod install (with retries)
         run: |
           set -o pipefail

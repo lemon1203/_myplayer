@@ -18,8 +18,8 @@ packages:
     url: https://github.com/kingslay/FFmpegKit.git
     revision: b80cde8f476bbc374310e9a34e2cf17104705030
   KSPlayer:
-    # Local fork of 08d3150: 修复文件级录制收尾（avio_closep + free context），生成有效 mp4。
-    path: LocalPackages/KSPlayer
+    url: https://github.com/kingslay/KSPlayer.git
+    revision: 08d31506c58b6e566d5648f52e9d0c7e32f6f883
 
 targets:
   MyPlayer:
