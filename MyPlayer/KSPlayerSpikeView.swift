@@ -1,6 +1,5 @@
 import Foundation
 import AVFoundation
-import KSPlayer
 import SwiftUI
 
 /// 仅供路线 A spike 使用的独立请求；不进入资料库，不改播放路由。

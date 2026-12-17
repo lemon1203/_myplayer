@@ -17,9 +17,6 @@ packages:
   FFmpegKit:
     url: https://github.com/kingslay/FFmpegKit.git
     revision: b80cde8f476bbc374310e9a34e2cf17104705030
-  KSPlayer:
-    url: https://github.com/kingslay/KSPlayer.git
-    revision: 08d31506c58b6e566d5648f52e9d0c7e32f6f883
 
 targets:
   MyPlayer:
@@ -48,7 +45,7 @@ targets:
       - sdk: UserNotifications.framework
       - package: FFmpegKit
         product: FFmpegKit
-      # 路线 B spike：直接 import libav* 模块（解封装/解码/PCM/像素转换）；参考 KSPlayer Package.swift 的 product 划分。
+      # 完整移植 KSPlayer 08d3150 核心源码（MyPlayer/KSPlayerCore）后，直接链接它 import 的 libav* 模块。
       - package: FFmpegKit
         product: Libavformat
       - package: FFmpegKit
@@ -56,6 +53,8 @@ targets:
       - package: FFmpegKit
         product: Libavutil
       - package: FFmpegKit
+        product: Libavfilter
+      - package: FFmpegKit
+        product: Libswresample
+      - package: FFmpegKit
         product: Libswscale
-      - package: KSPlayer
-        product: KSPlayer
