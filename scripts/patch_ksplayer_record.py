@@ -39,12 +39,7 @@ def main():
             "    private var outputPacket: UnsafeMutablePointer<AVPacket>?\n",
             "    private var outputPacket: UnsafeMutablePointer<AVPacket>?\n"
             "    // Local CI patch: avoid double finalize of the record output context.\n"
-            "    private var recordFinalized = true\n"
-            "    // Local CI patch: per-stream PTS base so recorded mp4 starts at 0.\n"
-            "    // Game streams often start at a non-zero timestamp; without rebasing,\n"
-            "    // the mp4 gets a long leading black segment (observed ~8s) or is rejected.\n"
-            "    private var recordVideoBase: Int64?\n"
-            "    private var recordAudioBase: Int64?\n",
+            "    private var recordFinalized = true\n",
         ),
         (
             "    func startRecord(url: URL) {\n        stopRecord()\n",
@@ -60,38 +55,19 @@ def main():
             "            return\n"
             "        }\n"
             "        // Local CI patch: alloc succeeded, mark pending so write-header failure cleans up.\n"
-            "        recordFinalized = false\n"
-            "        recordVideoBase = nil\n"
-            "        recordAudioBase = nil\n",
+            "        recordFinalized = false\n",
         ),
         (
-            "                    av_packet_ref(outputPacket, corePacket)\n"
-            "                    outputPacket.pointee.stream_index = Int32(outputIndex)\n"
-            "                    av_packet_rescale_ts(outputPacket, inputTb, outputTb)\n"
-            "                    outputPacket.pointee.pos = -1\n",
-            "                    av_packet_ref(outputPacket, corePacket)\n"
-            "                    outputPacket.pointee.stream_index = Int32(outputIndex)\n"
-            "                    av_packet_rescale_ts(outputPacket, inputTb, outputTb)\n"
-            "                    // Local CI patch: rebase per-stream timestamps to 0. Game streams often\n"
-            "                    // start at non-zero PTS; without this the mp4 has a long leading black\n"
-            "                    // segment (~8s observed) and some players reject the file entirely.\n"
-            "                    let outStream = outputFormatCtx.pointee.streams[outputIndex]\n"
-            "                    let isVideoOut = outStream?.pointee.codecpar.pointee.codec_type == AVMEDIA_TYPE_VIDEO\n"
-            "                    if outputPacket.pointee.pts != Int64.min {\n"
-            "                        let base: Int64\n"
-            "                        if isVideoOut {\n"
-            "                            if self.recordVideoBase == nil { self.recordVideoBase = outputPacket.pointee.pts }\n"
-            "                            base = self.recordVideoBase!\n"
-            "                        } else {\n"
-            "                            if self.recordAudioBase == nil { self.recordAudioBase = outputPacket.pointee.pts }\n"
-            "                            base = self.recordAudioBase!\n"
-            "                        }\n"
-            "                        outputPacket.pointee.pts -= base\n"
-            "                        if outputPacket.pointee.dts != Int64.min {\n"
-            "                            outputPacket.pointee.dts -= base\n"
-            "                        }\n"
-            "                    }\n"
-            "                    outputPacket.pointee.pos = -1\n",
+            "        avio_open(&(outputFormatCtx.pointee.pb), filename, AVIO_FLAG_WRITE)\n"
+            "        ret = avformat_write_header(outputFormatCtx, nil)\n",
+            "        avio_open(&(outputFormatCtx.pointee.pb), filename, AVIO_FLAG_WRITE)\n"
+            "        // Local CI patch: FFmpeg official `avoid_negative_ts=make_zero` (ffmpeg-formats.html)\n"
+            "        // shifts all streams by one shared offset so the mp4 starts at 0. Fixes leading\n"
+            "        // black (~8s on non-zero-PTS streams) and wrong duration.\n"
+            "        // Uses the same [String:Any].avOptions helper KSPlayer uses at MEPlayerItem L199.\n"
+            "        var recordHeaderOpts = [\"avoid_negative_ts\": \"make_zero\"].avOptions\n"
+            "        ret = avformat_write_header(outputFormatCtx, &recordHeaderOpts)\n"
+            "        av_dict_free(&recordHeaderOpts)\n",
         ),
         (
             "            avformat_close_input(&self.outputFormatCtx)\n"

@@ -94,8 +94,9 @@ final class KSMEPlayerAdapter: NSObject {
         options.display = .plane
         options.hardwareDecode = true
         options.registerRemoteControll = false
-        // 直播首屏：KSPlayer 默认缓冲 3 秒才起播，点进去转圈明显偏慢；直播降到 0.5 秒。
-        options.preferredForwardBufferDuration = 0.5
+        // 参考 KSPlayer KSOptions.swift L24/L190-195：isSecondOpen 是它内置的直播秒开开关，
+        // playable() 首包即可播；用官方开关，不自己改 preferredForwardBufferDuration。
+        options.isSecondOpen = true
 
         let delegate = KSAdapterLayerDelegate()
         delegate.adapter = self
