@@ -1,4 +1,5 @@
 import AVFoundation
+import AVKit
 import Foundation
 import KSPlayer
 import UIKit
@@ -36,6 +37,8 @@ final class KSMEPlayerAdapter: NSObject {
     var onPlaying: ((Bool) -> Void)?
     var onThumbnail: ((UIImage) -> Void)?
     var onRecordingFinish: ((URL?, Double, String?) -> Void)?
+    var onPictureInPictureStopped: (() -> Void)?
+    var onPictureInPictureFailed: ((String) -> Void)?
 
     private(set) var paused = false
     private(set) var isRecordingNow = false
@@ -55,6 +58,9 @@ final class KSMEPlayerAdapter: NSObject {
     private var recordStartedAt: Date?
     private var recordPoll: DispatchSourceTimer?
     private var lastThumbnailAt = Date.distantPast
+    private var pipObservers: [NSObjectProtocol] = []
+    private var pipActive = false
+    private var pipStarting = false
 
     func start(url: URL, host: SBDisplayView, route: String) {
         Task { @MainActor [weak self] in self?.startOnMain(url: url, host: host, route: route) }
@@ -75,6 +81,9 @@ final class KSMEPlayerAdapter: NSObject {
 
         KSOptions.firstPlayerType = KSMEPlayer.self
         KSOptions.secondPlayerType = nil
+        // KSPlayer 默认 isPipPopViewController=false，会在启动 PiP 时直接 suspend App。
+        // 这里改成走 KSPlayer 的 dismiss/pop 行为：点击 PiP 后回 media library 主页。
+        KSOptions.isPipPopViewController = true
 
         let options = KSOptions()
         options.display = .plane
@@ -87,6 +96,7 @@ final class KSMEPlayerAdapter: NSObject {
         let playerLayer = KSPlayerLayer(url: url, options: options, delegate: delegate)
         layer = playerLayer
         attachOnMain(playerView: playerLayer.player.view, to: host)
+        installPictureInPictureObserversOnMain()
         onState?(.connecting, nil)
         onPlaying?(true)
         AppLog.shared.log("KSMEPlayer 内核开播 \(String(url.absoluteString.stableHash.prefix(16)))")
@@ -98,6 +108,12 @@ final class KSMEPlayerAdapter: NSObject {
 
     @MainActor
     private func stopOnMain() {
+        removePictureInPictureObserversOnMain()
+        if layer?.isPipActive == true {
+            layer?.isPipActive = false
+        }
+        pipActive = false
+        pipStarting = false
         recordPoll?.cancel()
         recordPoll = nil
         if isRecordingNow, let url = recordURL { finishRecordingOnMain(url: url, startedAt: recordStartedAt, failure: "播放停止，录制提前结束") }
@@ -178,9 +194,83 @@ final class KSMEPlayerAdapter: NSObject {
 
     @MainActor
     private func setPictureInPictureOnMain(_ active: Bool) {
-        guard layer != nil else { return }
-        layer?.isPipActive = active
+        guard let layer, pipActive != active else { return }
+        if active {
+            if layer.isPipActive {
+                pipActive = true
+                pipStarting = false
+                return
+            }
+            guard !pipStarting else { return }
+            pipStarting = true
+            layer.isPipActive = true
+            AppLog.shared.log("KSMEPlayer PiP 请求启动")
+        } else {
+            pipStarting = false
+            layer.isPipActive = false
+            pipActive = false
+            AppLog.shared.log("KSMEPlayer PiP 关闭")
+        }
         AppLog.shared.log("KSMEPlayer PiP \(active ? "开启" : "关闭")")
+    }
+
+    @MainActor
+    private func installPictureInPictureObserversOnMain() {
+        removePictureInPictureObserversOnMain()
+        let center = NotificationCenter.default
+        pipObservers.append(center.addObserver(
+            forName: AVPictureInPictureControllerDidStartPictureInPictureNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.handlePictureInPictureStartOnMain() }
+        })
+        pipObservers.append(center.addObserver(
+            forName: AVPictureInPictureControllerDidStopPictureInPictureNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.handlePictureInPictureStopOnMain() }
+        })
+        pipObservers.append(center.addObserver(
+            forName: AVPictureInPictureControllerFailedToStartPictureInPictureNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.handlePictureInPictureFailureOnMain() }
+        })
+    }
+
+    @MainActor
+    private func removePictureInPictureObserversOnMain() {
+        for token in pipObservers {
+            NotificationCenter.default.removeObserver(token)
+        }
+        pipObservers.removeAll()
+    }
+
+    @MainActor
+    private func handlePictureInPictureStartOnMain() {
+        guard layer != nil else { return }
+        pipActive = true
+        pipStarting = false
+        AppLog.shared.log("KSMEPlayer PiP 已启动")
+    }
+
+    @MainActor
+    private func handlePictureInPictureStopOnMain() {
+        guard pipActive || pipStarting else { return }
+        pipActive = false
+        pipStarting = false
+        AppLog.shared.log("KSMEPlayer PiP 已结束")
+        onPictureInPictureStopped?()
+    }
+
+    @MainActor
+    private func handlePictureInPictureFailureOnMain() {
+        guard pipStarting || pipActive else { return }
+        pipActive = false
+        pipStarting = false
+        let message = "画中画启动失败：请确认系统画中画权限后重试"
+        AppLog.shared.log("KSMEPlayer \(message)")
+        onPictureInPictureFailed?(message)
     }
 
     func startRecording(to url: URL) -> Bool {

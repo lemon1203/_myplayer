@@ -500,8 +500,8 @@ struct LiveStreamView: View {
                     showToast("设备不支持画中画：请换用支持画中画的系统版本或设备", seconds: 3)
                     return
                 }
-                showToast("正在请求画中画…")
-                ctl.player.startPictureInPicture()
+                // 点按即启动画中画，并由播放器保留实例；KS backend 会直接 dismiss/pop 回媒体库主页。
+                ctl.player.startPictureInPictureOnExit()
             }
             PlayerIconButton(symbol: "iphone.landscape", label: "全屏") {
                 PlayerChrome.toggleFullscreen()
