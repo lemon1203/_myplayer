@@ -14,6 +14,7 @@ and makes stopRecord() a no-op so finalize happens exactly once.
 Idempotent: if the marker is already present, exits 0 without touching the file.
 """
 import sys
+import os
 from pathlib import Path
 
 CHECKOUT = Path("build/SourcePackages/checkouts/KSPlayer/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift")
@@ -117,6 +118,8 @@ def main():
             fail("anchor not found:\n---\n%s\n---" % old)
         text = text.replace(old, new, 1)
 
+    # SPM checkout files are read-only; grant write permission before patching.
+    os.chmod(CHECKOUT, 0o644)
     CHECKOUT.write_text(text, encoding="utf-8")
     print("patch_ksplayer_record: patched %d anchors" % len(replacements))
 
