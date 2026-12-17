@@ -138,7 +138,7 @@ struct MyPlayerApp: App {
                     case .ks(let req):
                         KSPlayerSpikeView(url: req.url)
                     case .ffmpeg(let req):
-                        FFmpegSpikeView(url: req.url)
+                        FFmpegSpikeView(url: req.url, useHardwareDecode: req.useHardwareDecode)
                     }
                 }
                 .onChange(of: scenePhase) { phase in

@@ -3,6 +3,7 @@ import CoreMedia
 import CoreVideo
 import Foundation
 import SwiftUI
+import VideoToolbox
 import Libavcodec
 import Libavformat
 import Libavutil
@@ -13,6 +14,8 @@ import Libswscale
 struct FFmpegSpikeRequest: Identifiable {
     let id = UUID()
     let url: URL
+    /// `iplayer2://ffmpeg-spike?url=...&hw=1` 启用 VideoToolbox 硬解；缺省/0 走 libavcodec 软解。
+    let useHardwareDecode: Bool
 }
 
 enum FFmpegSpikeRoute {
@@ -28,7 +31,8 @@ enum FFmpegSpikeRoute {
               let streamURL = URL(string: raw),
               let scheme = streamURL.scheme?.lowercased(),
               ["rtmp", "rtmps", "http", "https"].contains(scheme) else { return nil }
-        return FFmpegSpikeRequest(url: streamURL)
+        let hw = comps?.queryItems?.first(where: { $0.name == "hw" })?.value == "1"
+        return FFmpegSpikeRequest(url: streamURL, useHardwareDecode: hw)
     }
 }
 
@@ -43,12 +47,16 @@ enum FFmpegSpikeRoute {
 /// - 像素转换：KSPlayer `Resample.swift` `VideoSwresample`（`sws_getCachedContext` / `sws_scale`）。
 /// - 上屏：Apple `AVSampleBufferDisplayLayer` 文档 + KSPlayer `options.display = .plane`；
 ///   本项目 legacy `LivePlayer.drainDirectPending` 也用 `layer.enqueue(sb)`。
+/// - `hw=1` 时走 `FFmpegVideoToolboxDecoder`：参考 KSPlayer `VideoToolboxDecode.swift` +
+///   `FFmpegAssetTrack.swift`（avcC/hvcC → CMVideoFormatDescription，VTDecompressionSession 异步回调
+///   出 CVImageBuffer → `makeDisplaySampleBuffer` 上屏）；初始化失败自动回退软解。
 final class FFmpegSpikePlayer: ObservableObject {
     let displayView = SBDisplayView()
 
     @Published private(set) var status: String = "初始化"
 
     private let url: URL
+    private let useHardwareDecode: Bool
     private let workQueue = DispatchQueue(label: "myplayer.ffmpeg-spike", qos: .userInitiated)
     private let stateLock = NSLock()
     private var stopRequested = false
@@ -60,9 +68,15 @@ final class FFmpegSpikePlayer: ObservableObject {
     private var firstPts: Int64?
     /// 只在主线程读写；图层忙时丢掉已解码帧（每帧都是完整 CVPixelBuffer，可独立显示）。
     private var droppedEnqueues = 0
+    /// VT 异步回调用（多线程读写，stateLock 保护）。
+    private var vtDecodedFrames = 0
+    private var vtErrors = 0
+    private var vtReportedFirst = false
+    private var vtStartedAt = Date()
 
-    init(url: URL) {
+    init(url: URL, useHardwareDecode: Bool = false) {
         self.url = url
+        self.useHardwareDecode = useHardwareDecode
     }
 
     deinit {
@@ -172,6 +186,16 @@ final class FFmpegSpikePlayer: ObservableObject {
             return
         }
         let codecId = codecpar.pointee.codec_id
+        if useHardwareDecode {
+            if let vt = FFmpegVideoToolboxDecoder(codecpar: codecpar) {
+                let openMs = Int(Date().timeIntervalSince(startedAt) * 1000)
+                setStatus("VT 硬解已创建 \(codecpar.pointee.width)x\(codecpar.pointee.height) codec=\(codecId.rawValue) open=\(openMs)ms")
+                runVideoToolbox(ctx: ctx, videoIndex: videoIndex, vt: vt, startedAt: startedAt)
+                return
+            } else {
+                setStatus("VT 初始化失败（仅 H264/HEVC + extradata），回退软解")
+            }
+        }
         guard let codec = avcodec_find_decoder(codecId) else {
             setStatus("avcodec_find_decoder 失败 codecId=\(codecId.rawValue)")
             return
@@ -255,6 +279,93 @@ final class FFmpegSpikePlayer: ObservableObject {
         }
     }
 
+    // MARK: - VideoToolbox 硬解分支（参考 KSPlayer VideoToolboxDecode.swift）
+
+    private func runVideoToolbox(ctx: UnsafeMutablePointer<AVFormatContext>,
+                                 videoIndex: Int32,
+                                 vt: FFmpegVideoToolboxDecoder,
+                                 startedAt: Date) {
+        var packet: UnsafeMutablePointer<AVPacket>? = av_packet_alloc()
+        defer { av_packet_free(&packet) }
+        guard let packet else {
+            setStatus("VT packet 分配失败")
+            return
+        }
+        stateLock.lock()
+        vtStartedAt = startedAt
+        vtDecodedFrames = 0
+        vtErrors = 0
+        vtReportedFirst = false
+        stateLock.unlock()
+
+        var submitted = 0
+        while !isStopRequested() {
+            let readRet = av_read_frame(ctx, packet)
+            if readRet < 0 {
+                if !isStopRequested() {
+                    setStatus("VT 读取结束 code=\(readRet) 已提交=\(submitted)")
+                }
+                break
+            }
+            if packet.pointee.stream_index != videoIndex {
+                av_packet_unref(packet)
+                continue
+            }
+            let size = Int(packet.pointee.size)
+            if let data = packet.pointee.data, size > 0 {
+                submitted += 1
+                let status = vt.decode(data: data, size: size) { [weak self] status, infoFlags, imageBuffer, pts in
+                    self?.handleVTDecoded(status: status, infoFlags: infoFlags, imageBuffer: imageBuffer, pts: pts)
+                }
+                if status < 0 {
+                    stateLock.lock()
+                    vtErrors += 1
+                    let errors = vtErrors
+                    stateLock.unlock()
+                    if errors <= 3 {
+                        AppLog.shared.log("FFmpegSpike VT decode 调用失败 code=\(status) size=\(size)")
+                    }
+                }
+            }
+            av_packet_unref(packet)
+        }
+        if isStopRequested() {
+            AppLog.shared.log("FFmpegSpike VT 已停止 提交=\(submitted)")
+        }
+    }
+
+    /// VTDecompressionSessionDecodeFrame 的异步回调；可能在任意队列，计数用 stateLock 保护。
+    private func handleVTDecoded(status: OSStatus, infoFlags: VTDecodeInfoFlags,
+                                 imageBuffer: CVImageBuffer?, pts: CMTime) {
+        if status != noErr || infoFlags.contains(.frameDropped) || imageBuffer == nil {
+            stateLock.lock()
+            vtErrors += 1
+            let errors = vtErrors
+            stateLock.unlock()
+            if errors <= 3 {
+                AppLog.shared.log("FFmpegSpike VT 解码错误 status=\(status) dropped=\(infoFlags.contains(.frameDropped))")
+            }
+            return
+        }
+        guard let imageBuffer else { return }
+        if let sample = makeDisplaySampleBuffer(imageBuffer: imageBuffer, pts: pts) {
+            enqueueOnMain(sample)
+        }
+        stateLock.lock()
+        vtDecodedFrames += 1
+        let count = vtDecodedFrames
+        let first = !vtReportedFirst
+        if first { vtReportedFirst = true }
+        let elapsedMs = Int(Date().timeIntervalSince(vtStartedAt) * 1000)
+        stateLock.unlock()
+
+        if first {
+            setStatus("VT 首帧 耗时=\(elapsedMs)ms")
+        } else if count % 30 == 0 {
+            setStatus("VT 解码 \(count) 帧")
+        }
+    }
+
     // MARK: - AVFrame → BGRA CVPixelBuffer → CMSampleBuffer
 
     private func makeSampleBuffer(from frame: UnsafeMutablePointer<AVFrame>,
@@ -324,18 +435,25 @@ final class FFmpegSpikePlayer: ObservableObject {
             }
         }
 
+        return makeDisplaySampleBuffer(imageBuffer: pb, pts: pts)
+    }
+
+    /// 把 CVPixelBuffer（软解 sws 输出，或 VT 硬解输出）包成上屏用 CMSampleBuffer。
+    /// 参考 KSPlayer 的 CMSampleBufferCreateReadyWithImageBuffer 路径 + Apple AVSampleBufferDisplayLayer 文档。
+    private func makeDisplaySampleBuffer(imageBuffer: CVImageBuffer, pts: CMTime) -> CMSampleBuffer? {
         var formatDescription: CMVideoFormatDescription?
         let descRet = CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault,
-                                                                   imageBuffer: pb,
+                                                                   imageBuffer: imageBuffer,
                                                                    formatDescriptionOut: &formatDescription)
         guard descRet == noErr, let formatDescription else { return nil }
 
+        let presentation = pts.isValid ? pts : .zero
         var timing = CMSampleTimingInfo(duration: .invalid,
-                                        presentationTimeStamp: pts,
+                                        presentationTimeStamp: presentation,
                                         decodeTimeStamp: .invalid)
         var sampleBuffer: CMSampleBuffer?
         let sbRet = CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault,
-                                                             imageBuffer: pb,
+                                                             imageBuffer: imageBuffer,
                                                              formatDescription: formatDescription,
                                                              sampleTiming: &timing,
                                                              sampleBufferOut: &sampleBuffer)
@@ -377,12 +495,14 @@ final class FFmpegSpikePlayer: ObservableObject {
 /// 路线 B 最小 spike 页面（对照 KSPlayerSpikeView 的独立验证页）。
 struct FFmpegSpikeView: View {
     let url: URL
+    let useHardwareDecode: Bool
     @Environment(\.dismiss) private var dismiss
     @StateObject private var player: FFmpegSpikePlayer
 
-    init(url: URL) {
+    init(url: URL, useHardwareDecode: Bool = false) {
         self.url = url
-        _player = StateObject(wrappedValue: FFmpegSpikePlayer(url: url))
+        self.useHardwareDecode = useHardwareDecode
+        _player = StateObject(wrappedValue: FFmpegSpikePlayer(url: url, useHardwareDecode: useHardwareDecode))
     }
 
     var body: some View {
