@@ -68,7 +68,12 @@ final class FFmpegSpikePlayer: ObservableObject {
     private var firstPts: Int64?
     /// 只在主线程读写；图层忙时丢掉已解码帧（每帧都是完整 CVPixelBuffer，可独立显示）。
     private var droppedEnqueues = 0
+    /// 主线程：等候上屏的示例缓冲队列（Apple AVQueuedSampleBufferRendering 反压：图层 ready 才 enqueue，不直接丢帧）。
+    private var pendingSamples: [CMSampleBuffer] = []
+    private var layerRequesting = false
+    private var enqueuedSamples = 0
     /// VT 异步回调用（多线程读写，stateLock 保护）。
+    private var vtSubmittedFrames = 0
     private var vtDecodedFrames = 0
     private var vtErrors = 0
     private var vtReportedFirst = false
@@ -91,9 +96,7 @@ final class FFmpegSpikePlayer: ObservableObject {
         stateLock.unlock()
         setStatus("连接中 host=\(url.host ?? "-") scheme=\(url.scheme?.lowercased() ?? "-")")
         DispatchQueue.main.async { [weak self] in
-            if let layer = self?.displayView.layer as? AVSampleBufferDisplayLayer {
-                layer.flush()
-            }
+            self?.resetLayerOnMain()
         }
         workQueue.async { [weak self] in
             guard let self else { return }
@@ -107,9 +110,32 @@ final class FFmpegSpikePlayer: ObservableObject {
         stateLock.unlock()
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            if self.layerRequesting, let layer = self.displayView.layer as? AVSampleBufferDisplayLayer {
+                layer.stopRequestingMediaData()
+            }
+            self.layerRequesting = false
+            self.pendingSamples.removeAll()
             if let layer = self.displayView.layer as? AVSampleBufferDisplayLayer {
                 layer.flush()
             }
+        }
+    }
+
+    // MARK: - 上屏层反压（主线程）
+
+    /// 参考 Apple AVQueuedSampleBufferRendering 文档：`isReadyForMoreMediaData` 为 false 时不能丢帧，
+    /// 用 `requestMediaDataWhenReady(on:using:)` 等图层 ready 再 enqueue；队列空时 `stopRequestingMediaData()`。
+    /// （旧版直接丢帧，导致 VT 硬解突发时画面抽动。）
+    private func resetLayerOnMain() {
+        if layerRequesting, let layer = displayView.layer as? AVSampleBufferDisplayLayer {
+            layer.stopRequestingMediaData()
+        }
+        layerRequesting = false
+        pendingSamples.removeAll()
+        enqueuedSamples = 0
+        droppedEnqueues = 0
+        if let layer = displayView.layer as? AVSampleBufferDisplayLayer {
+            layer.flush()
         }
     }
 
@@ -293,6 +319,7 @@ final class FFmpegSpikePlayer: ObservableObject {
         }
         stateLock.lock()
         vtStartedAt = startedAt
+        vtSubmittedFrames = 0
         vtDecodedFrames = 0
         vtErrors = 0
         vtReportedFirst = false
@@ -314,6 +341,9 @@ final class FFmpegSpikePlayer: ObservableObject {
             let size = Int(packet.pointee.size)
             if let data = packet.pointee.data, size > 0 {
                 submitted += 1
+                stateLock.lock()
+                vtSubmittedFrames += 1
+                stateLock.unlock()
                 let status = vt.decode(data: data, size: size) { [weak self] status, infoFlags, imageBuffer, pts in
                     self?.handleVTDecoded(status: status, infoFlags: infoFlags, imageBuffer: imageBuffer, pts: pts)
                 }
@@ -354,6 +384,8 @@ final class FFmpegSpikePlayer: ObservableObject {
         stateLock.lock()
         vtDecodedFrames += 1
         let count = vtDecodedFrames
+        let submitted = vtSubmittedFrames
+        let errors = vtErrors
         let first = !vtReportedFirst
         if first { vtReportedFirst = true }
         let elapsedMs = Int(Date().timeIntervalSince(vtStartedAt) * 1000)
@@ -362,7 +394,10 @@ final class FFmpegSpikePlayer: ObservableObject {
         if first {
             setStatus("VT 首帧 耗时=\(elapsedMs)ms")
         } else if count % 30 == 0 {
-            setStatus("VT 解码 \(count) 帧")
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.status = "VT 提交 \(submitted) 解码 \(count) 入队 \(self.enqueuedSamples) 待排 \(self.pendingSamples.count) 错 \(errors)"
+            }
         }
     }
 
@@ -476,18 +511,38 @@ final class FFmpegSpikePlayer: ObservableObject {
 
     private func enqueueOnMain(_ sampleBuffer: CMSampleBuffer) {
         DispatchQueue.main.async { [weak self] in
-            guard let self, let layer = self.displayView.layer as? AVSampleBufferDisplayLayer else { return }
-            if layer.status == .failed || layer.requiresFlushToResumeDecoding {
-                layer.flush()
-            }
-            if layer.isReadyForMoreMediaData {
-                layer.enqueue(sampleBuffer)
-            } else {
-                self.droppedEnqueues += 1
-                if self.droppedEnqueues <= 3 || self.droppedEnqueues % 30 == 0 {
-                    AppLog.shared.log("FFmpegSpike 图层忙丢帧 \(self.droppedEnqueues)")
-                }
-            }
+            guard let self else { return }
+            self.pendingSamples.append(sampleBuffer)
+            self.startLayerRequestingIfNeeded()
+        }
+    }
+
+    private func startLayerRequestingIfNeeded() {
+        guard !layerRequesting,
+              let layer = displayView.layer as? AVSampleBufferDisplayLayer else { return }
+        layerRequesting = true
+        layer.requestMediaDataWhenReady(on: .main) { [weak self] in
+            self?.drainPendingSamples()
+        }
+    }
+
+    private func drainPendingSamples() {
+        guard let layer = displayView.layer as? AVSampleBufferDisplayLayer else {
+            pendingSamples.removeAll()
+            layerRequesting = false
+            return
+        }
+        if layer.status == .failed || layer.requiresFlushToResumeDecoding {
+            layer.flush()
+        }
+        while layer.isReadyForMoreMediaData, !pendingSamples.isEmpty {
+            let sample = pendingSamples.removeFirst()
+            layer.enqueue(sample)
+            enqueuedSamples += 1
+        }
+        if pendingSamples.isEmpty {
+            layerRequesting = false
+            layer.stopRequestingMediaData()
         }
     }
 }
