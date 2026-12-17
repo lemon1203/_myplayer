@@ -48,5 +48,14 @@ targets:
       - sdk: UserNotifications.framework
       - package: FFmpegKit
         product: FFmpegKit
+      # 路线 B spike：直接 import libav* 模块（解封装/解码/PCM/像素转换）；参考 KSPlayer Package.swift 的 product 划分。
+      - package: FFmpegKit
+        product: Libavformat
+      - package: FFmpegKit
+        product: Libavcodec
+      - package: FFmpegKit
+        product: Libavutil
+      - package: FFmpegKit
+        product: Libswscale
       - package: KSPlayer
         product: KSPlayer

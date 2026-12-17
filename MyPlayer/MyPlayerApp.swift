@@ -102,7 +102,20 @@ struct MyPlayerApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var store = StreamStore.shared
     @Environment(\.scenePhase) private var scenePhase
-    @State private var ksSpikeRequest: KSPlayerSpikeRequest?
+    @State private var spikeDestination: SpikeDestination?
+
+    /// 独立 spike 验证页统一入口；同一 view 上只保留一个 fullScreenCover，避免多个 cover 冲突。
+    private enum SpikeDestination: Identifiable {
+        case ks(KSPlayerSpikeRequest)
+        case ffmpeg(FFmpegSpikeRequest)
+
+        var id: UUID {
+            switch self {
+            case .ks(let req): return req.id
+            case .ffmpeg(let req): return req.id
+            }
+        }
+    }
 
     init() {
         // 首次启动时把「读取剪贴板」置为关闭（UserDefaults 里没有值时）
@@ -120,8 +133,13 @@ struct MyPlayerApp: App {
                 .onOpenURL { url in
                     handleIncoming(url)
                 }
-                .fullScreenCover(item: $ksSpikeRequest) { req in
-                    KSPlayerSpikeView(url: req.url)
+                .fullScreenCover(item: $spikeDestination) { dest in
+                    switch dest {
+                    case .ks(let req):
+                        KSPlayerSpikeView(url: req.url)
+                    case .ffmpeg(let req):
+                        FFmpegSpikeView(url: req.url)
+                    }
                 }
                 .onChange(of: scenePhase) { phase in
                     if phase == .active {
@@ -144,9 +162,14 @@ struct MyPlayerApp: App {
     }
 
     private func handleIncoming(_ url: URL) {
+        if let req = FFmpegSpikeRoute.request(from: url) {
+            AppLog.shared.log("FFmpeg spike route hit")
+            spikeDestination = .ffmpeg(req)
+            return
+        }
         if let req = KSPlayerSpikeRoute.request(from: url) {
             AppLog.shared.log("KSPlayer spike route hit")
-            ksSpikeRequest = req
+            spikeDestination = .ks(req)
             return
         }
         // 诊断：记录跳转原始 URL + 解析出的元数据，确认多彩 payload 里有没有房间名/主播名

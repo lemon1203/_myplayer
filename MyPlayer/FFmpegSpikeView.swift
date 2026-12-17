@@ -1,0 +1,417 @@
+import AVFoundation
+import CoreMedia
+import CoreVideo
+import Foundation
+import SwiftUI
+import Libavcodec
+import Libavformat
+import Libavutil
+import Libswscale
+
+/// iplayer2://ffmpeg-spike?url={URL-encoded stream URL}
+/// 路线 B 最小验证入口：不进入资料库、不改 StreamRouting / LivePlayer。
+struct FFmpegSpikeRequest: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+enum FFmpegSpikeRoute {
+    static func request(from url: URL) -> FFmpegSpikeRequest? {
+        guard url.scheme?.lowercased() == "iplayer2" else { return nil }
+        let host = url.host?.lowercased() ?? ""
+        let path = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+        let route = host.isEmpty ? path : host
+        guard route == "ffmpeg-spike" else { return nil }
+
+        let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        guard let raw = comps?.queryItems?.first(where: { $0.name == "url" })?.value,
+              let streamURL = URL(string: raw),
+              let scheme = streamURL.scheme?.lowercased(),
+              ["rtmp", "rtmps", "http", "https"].contains(scheme) else { return nil }
+        return FFmpegSpikeRequest(url: streamURL)
+    }
+}
+
+/// 路线 B 最小 spike：只用 FFmpegKit 的 libav* 做 解封装 → 软件解码 → BGRA CVPixelBuffer
+/// → AVSampleBufferDisplayLayer 上屏。只做视频，不含音频 / 同步 / 录制。
+///
+/// 参考出处（见 MyPlayer_DEVELOPMENT_LOG.md §6 参考台账）：
+/// - 解封装：KSPlayer `MEPlayerItem.swift` openThread/readThread（`avformat_open_input` /
+///   `avformat_find_stream_info` / `av_read_frame`）；interrupt callback 写法同 openThread L179-193。
+/// - 解码：KSPlayer `FFmpegDecode.swift` L38-63（`avcodec_send_packet` / `avcodec_receive_frame`
+///   循环，非 0 即停止收帧）。
+/// - 像素转换：KSPlayer `Resample.swift` `VideoSwresample`（`sws_getCachedContext` / `sws_scale`）。
+/// - 上屏：Apple `AVSampleBufferDisplayLayer` 文档 + KSPlayer `options.display = .plane`；
+///   本项目 legacy `LivePlayer.drainDirectPending` 也用 `layer.enqueue(sb)`。
+final class FFmpegSpikePlayer: ObservableObject {
+    let displayView = SBDisplayView()
+
+    @Published private(set) var status: String = "初始化"
+
+    private let url: URL
+    private let workQueue = DispatchQueue(label: "myplayer.ffmpeg-spike", qos: .userInitiated)
+    private let stateLock = NSLock()
+    private var stopRequested = false
+
+    private var swsCtx: OpaquePointer?
+    private var swsWidth: Int32 = 0
+    private var swsHeight: Int32 = 0
+    private var swsFormat: AVPixelFormat = AV_PIX_FMT_NONE
+    private var firstPts: Int64?
+    /// 只在主线程读写；图层忙时丢掉已解码帧（每帧都是完整 CVPixelBuffer，可独立显示）。
+    private var droppedEnqueues = 0
+
+    init(url: URL) {
+        self.url = url
+    }
+
+    deinit {
+        stateLock.lock()
+        stopRequested = true
+        stateLock.unlock()
+    }
+
+    func start() {
+        stateLock.lock()
+        stopRequested = false
+        stateLock.unlock()
+        setStatus("连接中 host=\(url.host ?? "-") scheme=\(url.scheme?.lowercased() ?? "-")")
+        DispatchQueue.main.async { [weak self] in
+            if let layer = self?.displayView.layer as? AVSampleBufferDisplayLayer {
+                layer.flush()
+            }
+        }
+        workQueue.async { [weak self] in
+            guard let self else { return }
+            self.run(url: self.url)
+        }
+    }
+
+    func stop() {
+        stateLock.lock()
+        stopRequested = true
+        stateLock.unlock()
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if let layer = self.displayView.layer as? AVSampleBufferDisplayLayer {
+                layer.flush()
+            }
+        }
+    }
+
+    private func isStopRequested() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return stopRequested
+    }
+
+    private func setStatus(_ text: String) {
+        AppLog.shared.log("FFmpegSpike \(text)")
+        DispatchQueue.main.async { [weak self] in
+            self?.status = text
+        }
+    }
+
+    // MARK: - 解封装 + 解码（只在 workQueue 上执行）
+
+    private func run(url: URL) {
+        firstPts = nil
+        swsCtx = nil
+        swsWidth = 0
+        swsHeight = 0
+        swsFormat = AV_PIX_FMT_NONE
+
+        var ctxOpt: UnsafeMutablePointer<AVFormatContext>? = avformat_alloc_context()
+        guard let allocated = ctxOpt else {
+            setStatus("avformat_alloc_context 失败")
+            return
+        }
+        // 参考 KSPlayer MEPlayerItem.openThread L179-193：中断回调让 stop 能打断阻塞的读。
+        var interruptCB = AVIOInterruptCB()
+        interruptCB.opaque = Unmanaged.passUnretained(self).toOpaque()
+        interruptCB.callback = { opaque -> Int32 in
+            guard let opaque else { return 0 }
+            let player = Unmanaged<FFmpegSpikePlayer>.fromOpaque(opaque).takeUnretainedValue()
+            return player.isStopRequested() ? 1 : 0
+        }
+        allocated.pointee.interrupt_callback = interruptCB
+
+        var codecCtxOpt: UnsafeMutablePointer<AVCodecContext>?
+        var packetOpt: UnsafeMutablePointer<AVPacket>?
+        var frameOpt: UnsafeMutablePointer<AVFrame>?
+        defer {
+            if swsCtx != nil {
+                sws_freeContext(swsCtx)
+                swsCtx = nil
+            }
+            av_frame_free(&frameOpt)
+            av_packet_free(&packetOpt)
+            avcodec_free_context(&codecCtxOpt)
+            avformat_close_input(&ctxOpt)
+        }
+
+        let startedAt = Date()
+        let openRet = avformat_open_input(&ctxOpt, url.absoluteString, nil, nil)
+        guard openRet == 0, let ctx = ctxOpt else {
+            setStatus("avformat_open_input 失败 code=\(openRet)")
+            return
+        }
+        let infoRet = avformat_find_stream_info(ctx, nil)
+        guard infoRet >= 0 else {
+            setStatus("avformat_find_stream_info 失败 code=\(infoRet)")
+            return
+        }
+        let videoIndex = av_find_best_stream(ctx, AVMEDIA_TYPE_VIDEO, -1, -1, nil, 0)
+        guard videoIndex >= 0 else {
+            setStatus("未找到视频流 streams=\(ctx.pointee.nb_streams)")
+            return
+        }
+        guard let stream = ctx.pointee.streams[Int(videoIndex)],
+              let codecpar = stream.pointee.codecpar else {
+            setStatus("视频流 codecpar 为空")
+            return
+        }
+        let codecId = codecpar.pointee.codec_id
+        guard let codec = avcodec_find_decoder(codecId) else {
+            setStatus("avcodec_find_decoder 失败 codecId=\(codecId.rawValue)")
+            return
+        }
+        codecCtxOpt = avcodec_alloc_context3(codec)
+        guard let codecCtx = codecCtxOpt else {
+            setStatus("avcodec_alloc_context3 失败")
+            return
+        }
+        let parRet = avcodec_parameters_to_context(codecCtx, codecpar)
+        guard parRet >= 0 else {
+            setStatus("avcodec_parameters_to_context 失败 code=\(parRet)")
+            return
+        }
+        let openCodecRet = avcodec_open2(codecCtx, codec, nil)
+        guard openCodecRet == 0 else {
+            setStatus("avcodec_open2 失败 code=\(openCodecRet)")
+            return
+        }
+        packetOpt = av_packet_alloc()
+        frameOpt = av_frame_alloc()
+        guard let packet = packetOpt, let frame = frameOpt else {
+            setStatus("packet / frame 分配失败")
+            return
+        }
+
+        let timeBase = stream.pointee.time_base
+        let openMs = Int(Date().timeIntervalSince(startedAt) * 1000)
+        setStatus("已打开 \(codecpar.pointee.width)x\(codecpar.pointee.height) codec=\(codecId.rawValue) tb=\(timeBase.num)/\(timeBase.den) open=\(openMs)ms")
+
+        var decodedFrames = 0
+        var lastLogAt = Date()
+
+        while !isStopRequested() {
+            let readRet = av_read_frame(ctx, packet)
+            if readRet < 0 {
+                if !isStopRequested() {
+                    setStatus("读取结束 code=\(readRet) 已解码=\(decodedFrames)")
+                }
+                break
+            }
+            if packet.pointee.stream_index != videoIndex {
+                av_packet_unref(packet)
+                continue
+            }
+            let sendRet = avcodec_send_packet(codecCtx, packet)
+            av_packet_unref(packet)
+            if sendRet < 0 {
+                setStatus("avcodec_send_packet 失败 code=\(sendRet)")
+                continue
+            }
+            while !isStopRequested() {
+                let recvRet = avcodec_receive_frame(codecCtx, frame)
+                if recvRet != 0 { break }
+                decodedFrames += 1
+                if decodedFrames == 1 {
+                    let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
+                    let text = "首帧 \(frame.pointee.width)x\(frame.pointee.height) fmt=\(frame.pointee.format) 耗时=\(ms)ms"
+                    setStatus(text)
+                }
+                if let sample = makeSampleBuffer(from: frame, timeBase: timeBase) {
+                    enqueueOnMain(sample)
+                }
+                av_frame_unref(frame)
+                if decodedFrames % 30 == 0 {
+                    let now = Date()
+                    let fps = 30.0 / max(0.001, now.timeIntervalSince(lastLogAt))
+                    lastLogAt = now
+                    let frames = decodedFrames
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self else { return }
+                        self.status = "解码 \(frames) 帧 \(String(format: "%.1f", fps))fps 丢=\(self.droppedEnqueues)"
+                    }
+                }
+            }
+        }
+        if !isStopRequested() {
+            setStatus("结束 已解码 \(decodedFrames) 帧")
+        } else {
+            AppLog.shared.log("FFmpegSpike 已停止 已解码=\(decodedFrames)")
+        }
+    }
+
+    // MARK: - AVFrame → BGRA CVPixelBuffer → CMSampleBuffer
+
+    private func makeSampleBuffer(from frame: UnsafeMutablePointer<AVFrame>,
+                                  timeBase: AVRational) -> CMSampleBuffer? {
+        let width = frame.pointee.width
+        let height = frame.pointee.height
+        guard width > 0, height > 0 else { return nil }
+        let srcFormat = AVPixelFormat(rawValue: frame.pointee.format)
+
+        // 参考 KSPlayer Resample.swift VideoSwresample.setup：缓存 sws context，按源格式/尺寸重建。
+        if swsCtx == nil || swsWidth != width || swsHeight != height || swsFormat != srcFormat {
+            swsCtx = sws_getCachedContext(swsCtx, width, height, srcFormat,
+                                          width, height, AV_PIX_FMT_BGRA,
+                                          SWS_BILINEAR, nil, nil, nil)
+            swsWidth = width
+            swsHeight = height
+            swsFormat = srcFormat
+        }
+        guard let swsCtx else { return nil }
+
+        var pixelBuffer: CVPixelBuffer?
+        let attrs: [String: Any] = [
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
+            kCVPixelBufferMetalCompatibilityKey as String: true,
+        ]
+        let createRet = CVPixelBufferCreate(kCFAllocatorDefault, Int(width), Int(height),
+                                            kCVPixelFormatType_32BGRA,
+                                            attrs as CFDictionary, &pixelBuffer)
+        guard createRet == kCVReturnSuccess, let pb = pixelBuffer else { return nil }
+
+        CVPixelBufferLockBaseAddress(pb, [])
+        defer { CVPixelBufferUnlockBaseAddress(pb, []) }
+        guard let base = CVPixelBufferGetBaseAddress(pb) else { return nil }
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(pb)
+
+        // KSPlayer Resample.swift 用 `Array(tuple: frame.data)` 取 8 个平面指针；这里直接取元组字段。
+        let srcData: [UnsafePointer<UInt8>?] = [
+            immutablePointer(frame.pointee.data.0),
+            immutablePointer(frame.pointee.data.1),
+            immutablePointer(frame.pointee.data.2),
+            immutablePointer(frame.pointee.data.3),
+            immutablePointer(frame.pointee.data.4),
+            immutablePointer(frame.pointee.data.5),
+            immutablePointer(frame.pointee.data.6),
+            immutablePointer(frame.pointee.data.7),
+        ]
+        let srcStride: [Int32] = [
+            frame.pointee.linesize.0, frame.pointee.linesize.1,
+            frame.pointee.linesize.2, frame.pointee.linesize.3,
+            frame.pointee.linesize.4, frame.pointee.linesize.5,
+            frame.pointee.linesize.6, frame.pointee.linesize.7,
+        ]
+        let dstData: [UnsafeMutablePointer<UInt8>?] = [base.assumingMemoryBound(to: UInt8.self)]
+        let dstStride: [Int32] = [Int32(bytesPerRow)]
+        let scaledLines = sws_scale(swsCtx, srcData, srcStride, 0, height, dstData, dstStride)
+        if scaledLines <= 0 { return nil }
+
+        // PTS 用 FFmpeg 流时基换算（KSPlayer VideoSwresample/MEPlayerItem 的做法），首帧起 0。
+        var pts = CMTime.zero
+        let rawPts = frame.pointee.best_effort_timestamp
+        if rawPts != Int64.min {
+            if firstPts == nil { firstPts = rawPts }
+            if let first = firstPts, timeBase.num > 0, timeBase.den > 0 {
+                var delta = rawPts - first
+                if delta < 0 { delta = 0 }
+                pts = CMTime(value: delta * Int64(timeBase.num), timescale: CMTimeScale(timeBase.den))
+            }
+        }
+
+        var formatDescription: CMVideoFormatDescription?
+        let descRet = CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault,
+                                                                   imageBuffer: pb,
+                                                                   formatDescriptionOut: &formatDescription)
+        guard descRet == noErr, let formatDescription else { return nil }
+
+        var timing = CMSampleTimingInfo(duration: .invalid,
+                                        presentationTimeStamp: pts,
+                                        decodeTimeStamp: .invalid)
+        var sampleBuffer: CMSampleBuffer?
+        let sbRet = CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault,
+                                                             imageBuffer: pb,
+                                                             formatDescription: formatDescription,
+                                                             sampleTiming: &timing,
+                                                             sampleBufferOut: &sampleBuffer)
+        guard sbRet == noErr, let sb = sampleBuffer else { return nil }
+
+        // 直播低延迟：立即显示（Apple AVSampleBufferDisplayLayer 文档 kCMSampleAttachmentKey_DisplayImmediately）。
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: true) {
+            let array = attachments as NSArray
+            if let dict = array.firstObject as? NSMutableDictionary {
+                dict[kCMSampleAttachmentKey_DisplayImmediately as String] = kCFBooleanTrue
+            }
+        }
+        return sb
+    }
+
+    private func immutablePointer(_ pointer: UnsafeMutablePointer<UInt8>?) -> UnsafePointer<UInt8>? {
+        guard let pointer else { return nil }
+        return UnsafePointer(pointer)
+    }
+
+    private func enqueueOnMain(_ sampleBuffer: CMSampleBuffer) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let layer = self.displayView.layer as? AVSampleBufferDisplayLayer else { return }
+            if layer.status == .failed || layer.requiresFlushToResumeDecoding {
+                layer.flush()
+            }
+            if layer.isReadyForMoreMediaData {
+                layer.enqueue(sampleBuffer)
+            } else {
+                self.droppedEnqueues += 1
+                if self.droppedEnqueues <= 3 || self.droppedEnqueues % 30 == 0 {
+                    AppLog.shared.log("FFmpegSpike 图层忙丢帧 \(self.droppedEnqueues)")
+                }
+            }
+        }
+    }
+}
+
+/// 路线 B 最小 spike 页面（对照 KSPlayerSpikeView 的独立验证页）。
+struct FFmpegSpikeView: View {
+    let url: URL
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var player: FFmpegSpikePlayer
+
+    init(url: URL) {
+        self.url = url
+        _player = StateObject(wrappedValue: FFmpegSpikePlayer(url: url))
+    }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Color.black.ignoresSafeArea()
+            LiveSurface(view: player.displayView)
+                .ignoresSafeArea()
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("FFmpeg spike")
+                        .font(.headline.weight(.semibold))
+                    Spacer()
+                    Button("关闭") { dismiss() }
+                        .buttonStyle(.borderedProminent)
+                }
+                Text(player.status)
+                    .font(.caption.monospaced())
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("scheme=\(url.scheme ?? "-") host=\(url.host ?? "-")")
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            .padding(12)
+            .foregroundStyle(.white)
+        }
+        .background(Color.black)
+        .onAppear { player.start() }
+        .onDisappear { player.stop() }
+    }
+}
