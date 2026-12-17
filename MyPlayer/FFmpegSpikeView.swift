@@ -2,6 +2,7 @@ import AVFoundation
 import CoreMedia
 import CoreVideo
 import Foundation
+import QuartzCore
 import SwiftUI
 import VideoToolbox
 import Libavcodec
@@ -50,7 +51,7 @@ enum FFmpegSpikeRoute {
 /// - `hw=1` 时走 `FFmpegVideoToolboxDecoder`：参考 KSPlayer `VideoToolboxDecode.swift` +
 ///   `FFmpegAssetTrack.swift`（avcC/hvcC → CMVideoFormatDescription，VTDecompressionSession 异步回调
 ///   出 CVImageBuffer → `makeDisplaySampleBuffer` 上屏）；初始化失败自动回退软解。
-final class FFmpegSpikePlayer: ObservableObject {
+final class FFmpegSpikePlayer: NSObject, ObservableObject {
     let displayView = SBDisplayView()
 
     @Published private(set) var status: String = "初始化"
@@ -66,8 +67,6 @@ final class FFmpegSpikePlayer: ObservableObject {
     private var swsHeight: Int32 = 0
     private var swsFormat: AVPixelFormat = AV_PIX_FMT_NONE
     private var firstPts: Int64?
-    /// 只在主线程读写；图层忙时丢掉已解码帧（每帧都是完整 CVPixelBuffer，可独立显示）。
-    private var droppedEnqueues = 0
     /// 主线程：等候上屏的示例缓冲队列（Apple AVQueuedSampleBufferRendering 反压：图层 ready 才 enqueue，不直接丢帧）。
     private var pendingSamples: [CMSampleBuffer] = []
     private var layerRequesting = false
@@ -78,10 +77,28 @@ final class FFmpegSpikePlayer: ObservableObject {
     private var vtErrors = 0
     private var vtReportedFirst = false
     private var vtStartedAt = Date()
+    /// 解码帧队列（VT 回调/worker 生产，主线程 CADisplayLink 按 PTS 消费）。
+    private struct PacedFrame {
+        let sample: CMSampleBuffer
+        let time: TimeInterval
+    }
+    private let frameLock = NSLock()
+    private var pacedFrames: [PacedFrame] = []
+    private var displayLink: CADisplayLink?
+    /// 参考 KSPlayer `MEPlayerItem.setVideo(time:)` + `KSClock.getTime()`：
+    /// 主时钟 = 最近显示帧 PTS + 距上次显示的主机经过时间；当前无音频，主时钟就是 videoClock。
+    private var videoClockTime: TimeInterval = 0
+    private var videoClockLastHost: CFTimeInterval = 0
+    private var videoClockValid = false
+    /// 参考 `FFmpegAssetTrack.nominalFrameRate`（流 avg_frame_rate）。
+    private var videoFPS: Double = 30
+    private var displayedFrames = 0
+    private var droppedLateFrames = 0
 
     init(url: URL, useHardwareDecode: Bool = false) {
         self.url = url
         self.useHardwareDecode = useHardwareDecode
+        super.init()
     }
 
     deinit {
@@ -96,7 +113,7 @@ final class FFmpegSpikePlayer: ObservableObject {
         stateLock.unlock()
         setStatus("连接中 host=\(url.host ?? "-") scheme=\(url.scheme?.lowercased() ?? "-")")
         DispatchQueue.main.async { [weak self] in
-            self?.resetLayerOnMain()
+            self?.resetPlaybackOnMain()
         }
         workQueue.async { [weak self] in
             guard let self else { return }
@@ -110,6 +127,7 @@ final class FFmpegSpikePlayer: ObservableObject {
         stateLock.unlock()
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            self.stopDisplayOnMain()
             if self.layerRequesting, let layer = self.displayView.layer as? AVSampleBufferDisplayLayer {
                 layer.stopRequestingMediaData()
             }
@@ -133,10 +151,38 @@ final class FFmpegSpikePlayer: ObservableObject {
         layerRequesting = false
         pendingSamples.removeAll()
         enqueuedSamples = 0
-        droppedEnqueues = 0
         if let layer = displayView.layer as? AVSampleBufferDisplayLayer {
             layer.flush()
         }
+    }
+
+    /// 参考 KSPlayer MetalPlayView：CADisplayLink 驱动拉帧，显示层 controlTimebase 用 host 时钟。
+    /// 本 spike 直接用 CADisplayLink 按 PTS 从解码队列取帧，不再“解码一出来立刻上屏”。
+    private func resetPlaybackOnMain() {
+        resetLayerOnMain()
+        frameLock.lock()
+        pacedFrames.removeAll()
+        frameLock.unlock()
+        videoClockValid = false
+        videoClockTime = 0
+        videoClockLastHost = 0
+        displayedFrames = 0
+        droppedLateFrames = 0
+        if displayLink == nil {
+            let link = CADisplayLink(target: self, selector: #selector(displayTick(_:)))
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        }
+        displayLink?.isPaused = false
+    }
+
+    private func stopDisplayOnMain() {
+        displayLink?.isPaused = true
+        displayLink?.invalidate()
+        displayLink = nil
+        frameLock.lock()
+        pacedFrames.removeAll()
+        frameLock.unlock()
     }
 
     private func isStopRequested() -> Bool {
@@ -212,11 +258,18 @@ final class FFmpegSpikePlayer: ObservableObject {
             return
         }
         let codecId = codecpar.pointee.codec_id
+        let timeBase = stream.pointee.time_base
+        // 参考 KSPlayer FFmpegAssetTrack：nominalFrameRate 取流 avg_frame_rate；用于视频时钟半帧阈值。
+        let avg = stream.pointee.avg_frame_rate
+        let streamFPS: Double = (avg.num > 0 && avg.den > 0) ? Double(avg.num) / Double(avg.den) : 30.0
+        DispatchQueue.main.async { [weak self] in
+            self?.videoFPS = max(1.0, min(240.0, streamFPS))
+        }
         if useHardwareDecode {
             if let vt = FFmpegVideoToolboxDecoder(codecpar: codecpar) {
                 let openMs = Int(Date().timeIntervalSince(startedAt) * 1000)
                 setStatus("VT 硬解已创建 \(codecpar.pointee.width)x\(codecpar.pointee.height) codec=\(codecId.rawValue) open=\(openMs)ms")
-                runVideoToolbox(ctx: ctx, videoIndex: videoIndex, vt: vt, startedAt: startedAt)
+                runVideoToolbox(ctx: ctx, videoIndex: videoIndex, vt: vt, startedAt: startedAt, timeBase: timeBase)
                 return
             } else {
                 setStatus("VT 初始化失败（仅 H264/HEVC + extradata），回退软解")
@@ -248,7 +301,6 @@ final class FFmpegSpikePlayer: ObservableObject {
             return
         }
 
-        let timeBase = stream.pointee.time_base
         let openMs = Int(Date().timeIntervalSince(startedAt) * 1000)
         setStatus("已打开 \(codecpar.pointee.width)x\(codecpar.pointee.height) codec=\(codecId.rawValue) tb=\(timeBase.num)/\(timeBase.den) open=\(openMs)ms")
 
@@ -282,8 +334,8 @@ final class FFmpegSpikePlayer: ObservableObject {
                     let text = "首帧 \(frame.pointee.width)x\(frame.pointee.height) fmt=\(frame.pointee.format) 耗时=\(ms)ms"
                     setStatus(text)
                 }
-                if let sample = makeSampleBuffer(from: frame, timeBase: timeBase) {
-                    enqueueOnMain(sample)
+                if let made = makeSampleBuffer(from: frame, timeBase: timeBase) {
+                    pushDecodedFrame(made.sample, time: made.time)
                 }
                 av_frame_unref(frame)
                 if decodedFrames % 30 == 0 {
@@ -293,7 +345,7 @@ final class FFmpegSpikePlayer: ObservableObject {
                     let frames = decodedFrames
                     DispatchQueue.main.async { [weak self] in
                         guard let self else { return }
-                        self.status = "解码 \(frames) 帧 \(String(format: "%.1f", fps))fps 丢=\(self.droppedEnqueues)"
+                        self.status = "解码 \(frames) 帧 \(String(format: "%.1f", fps))fps 待排 \(self.pendingSamples.count)"
                     }
                 }
             }
@@ -310,7 +362,8 @@ final class FFmpegSpikePlayer: ObservableObject {
     private func runVideoToolbox(ctx: UnsafeMutablePointer<AVFormatContext>,
                                  videoIndex: Int32,
                                  vt: FFmpegVideoToolboxDecoder,
-                                 startedAt: Date) {
+                                 startedAt: Date,
+                                 timeBase: AVRational) {
         var packet: UnsafeMutablePointer<AVPacket>? = av_packet_alloc()
         defer { av_packet_free(&packet) }
         guard let packet else {
@@ -326,6 +379,7 @@ final class FFmpegSpikePlayer: ObservableObject {
         stateLock.unlock()
 
         var submitted = 0
+        var firstPts: Int64?
         while !isStopRequested() {
             let readRet = av_read_frame(ctx, packet)
             if readRet < 0 {
@@ -344,7 +398,15 @@ final class FFmpegSpikePlayer: ObservableObject {
                 stateLock.lock()
                 vtSubmittedFrames += 1
                 stateLock.unlock()
-                let status = vt.decode(data: data, size: size) { [weak self] status, infoFlags, imageBuffer, pts in
+                var videoPts = CMTime.zero
+                let rawPts = packet.pointee.pts != Int64.min ? packet.pointee.pts : packet.pointee.dts
+                if rawPts != Int64.min, timeBase.num > 0, timeBase.den > 0 {
+                    if firstPts == nil { firstPts = rawPts }
+                    var delta = rawPts - (firstPts ?? rawPts)
+                    if delta < 0 { delta = 0 }
+                    videoPts = CMTime(value: delta * Int64(timeBase.num), timescale: CMTimeScale(timeBase.den))
+                }
+                let status = vt.decode(data: data, size: size, pts: videoPts) { [weak self] status, infoFlags, imageBuffer, pts in
                     self?.handleVTDecoded(status: status, infoFlags: infoFlags, imageBuffer: imageBuffer, pts: pts)
                 }
                 if status < 0 {
@@ -379,7 +441,7 @@ final class FFmpegSpikePlayer: ObservableObject {
         }
         guard let imageBuffer else { return }
         if let sample = makeDisplaySampleBuffer(imageBuffer: imageBuffer, pts: pts) {
-            enqueueOnMain(sample)
+            pushDecodedFrame(sample, time: pts.isValid ? pts.seconds : 0)
         }
         stateLock.lock()
         vtDecodedFrames += 1
@@ -404,7 +466,7 @@ final class FFmpegSpikePlayer: ObservableObject {
     // MARK: - AVFrame → BGRA CVPixelBuffer → CMSampleBuffer
 
     private func makeSampleBuffer(from frame: UnsafeMutablePointer<AVFrame>,
-                                  timeBase: AVRational) -> CMSampleBuffer? {
+                                  timeBase: AVRational) -> (sample: CMSampleBuffer, time: TimeInterval)? {
         let width = frame.pointee.width
         let height = frame.pointee.height
         guard width > 0, height > 0 else { return nil }
@@ -470,7 +532,8 @@ final class FFmpegSpikePlayer: ObservableObject {
             }
         }
 
-        return makeDisplaySampleBuffer(imageBuffer: pb, pts: pts)
+        guard let sample = makeDisplaySampleBuffer(imageBuffer: pb, pts: pts) else { return nil }
+        return (sample, pts.seconds)
     }
 
     /// 把 CVPixelBuffer（软解 sws 输出，或 VT 硬解输出）包成上屏用 CMSampleBuffer。
@@ -509,11 +572,80 @@ final class FFmpegSpikePlayer: ObservableObject {
         return UnsafePointer(pointer)
     }
 
-    private func enqueueOnMain(_ sampleBuffer: CMSampleBuffer) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.pendingSamples.append(sampleBuffer)
-            self.startLayerRequestingIfNeeded()
+    // MARK: - 解码帧队列 → CADisplayLink 按 PTS 拉帧上屏
+
+    /// 解码线程生产：只入队，不直接上屏（避免硬解回调突发直接把画面冲乱）。
+    private func pushDecodedFrame(_ sampleBuffer: CMSampleBuffer, time: TimeInterval) {
+        frameLock.lock()
+        pacedFrames.append(PacedFrame(sample: sampleBuffer, time: time))
+        frameLock.unlock()
+    }
+
+    /// 参考 KSPlayer `MetalPlayView` 的 `CADisplayLink` + `MEPlayerItem.setVideo(time:)`
+    /// 与 `KSOptions.videoClockSync`：
+    /// - 主时钟（当前无音频，isAudioStalled 同 KSPlayer `mainClock()` 取 videoClock）
+    ///   = 上一张上屏帧 PTS + 距该帧上屏的主机经过时间；
+    /// - 下一帧 PTS 比主时钟晚 >= 半帧 → 等下一次 display link；
+    /// - 晚 > 4 帧 → 按 KSPlayer `.dropNextFrame` 多丢一帧追进度；
+    /// - 其余按 `.next` 上屏并更新 videoClock。
+    @objc private func displayTick(_ link: CADisplayLink) {
+        _ = link
+        let nowHost = CACurrentMediaTime()
+        let fps = max(1.0, videoFPS)
+        let frameDuration = 1.0 / fps
+
+        var frameToPresent: PacedFrame?
+        var droppedNow = 0
+        frameLock.lock()
+        guard !pacedFrames.isEmpty else {
+            frameLock.unlock()
+            return
+        }
+        if !videoClockValid {
+            frameToPresent = pacedFrames.removeFirst()
+        } else {
+            let desire = videoClockTime + (nowHost - videoClockLastHost)
+            let next = pacedFrames[0]
+            let diff = next.time - desire
+            if diff >= frameDuration / 2 {
+                frameLock.unlock()
+                return
+            }
+            frameToPresent = pacedFrames.removeFirst()
+            if diff < -4 * frameDuration {
+                if !pacedFrames.isEmpty {
+                    pacedFrames.removeFirst()
+                    droppedNow = 1
+                }
+            }
+        }
+        let queueDepth = pacedFrames.count
+        frameLock.unlock()
+
+        guard let frame = frameToPresent else { return }
+        presentOnMain(frame.sample)
+        videoClockTime = frame.time
+        videoClockLastHost = nowHost
+        videoClockValid = true
+        displayedFrames += 1
+        droppedLateFrames += droppedNow
+        if displayedFrames % 30 == 0 {
+            status = "显示 \(displayedFrames) 帧 队列 \(queueDepth) 晚丢 \(droppedLateFrames) 入队 \(enqueuedSamples)"
+        }
+    }
+
+    /// 主线程：把到点的帧交给图层；图层忙则进 pending 队列，由 AVQueuedSampleBufferRendering 回调再喂。
+    private func presentOnMain(_ sampleBuffer: CMSampleBuffer) {
+        guard let layer = displayView.layer as? AVSampleBufferDisplayLayer else { return }
+        if layer.status == .failed || layer.requiresFlushToResumeDecoding {
+            layer.flush()
+        }
+        if layer.isReadyForMoreMediaData {
+            layer.enqueue(sampleBuffer)
+            enqueuedSamples += 1
+        } else {
+            pendingSamples.append(sampleBuffer)
+            startLayerRequestingIfNeeded()
         }
     }
 
