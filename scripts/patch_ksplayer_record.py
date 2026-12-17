@@ -39,7 +39,12 @@ def main():
             "    private var outputPacket: UnsafeMutablePointer<AVPacket>?\n",
             "    private var outputPacket: UnsafeMutablePointer<AVPacket>?\n"
             "    // Local CI patch: avoid double finalize of the record output context.\n"
-            "    private var recordFinalized = true\n",
+            "    private var recordFinalized = true\n"
+            "    // Local CI patch: per-stream PTS base so recorded mp4 starts at 0.\n"
+            "    // Game streams often start at a non-zero timestamp; without rebasing,\n"
+            "    // the mp4 gets a long leading black segment (observed ~8s) or is rejected.\n"
+            "    private var recordVideoBase: Int64?\n"
+            "    private var recordAudioBase: Int64?\n",
         ),
         (
             "    func startRecord(url: URL) {\n        stopRecord()\n",
@@ -55,7 +60,38 @@ def main():
             "            return\n"
             "        }\n"
             "        // Local CI patch: alloc succeeded, mark pending so write-header failure cleans up.\n"
-            "        recordFinalized = false\n",
+            "        recordFinalized = false\n"
+            "        recordVideoBase = nil\n"
+            "        recordAudioBase = nil\n",
+        ),
+        (
+            "                    av_packet_ref(outputPacket, corePacket)\n"
+            "                    outputPacket.pointee.stream_index = Int32(outputIndex)\n"
+            "                    av_packet_rescale_ts(outputPacket, inputTb, outputTb)\n"
+            "                    outputPacket.pointee.pos = -1\n",
+            "                    av_packet_ref(outputPacket, corePacket)\n"
+            "                    outputPacket.pointee.stream_index = Int32(outputIndex)\n"
+            "                    av_packet_rescale_ts(outputPacket, inputTb, outputTb)\n"
+            "                    // Local CI patch: rebase per-stream timestamps to 0. Game streams often\n"
+            "                    // start at non-zero PTS; without this the mp4 has a long leading black\n"
+            "                    // segment (~8s observed) and some players reject the file entirely.\n"
+            "                    let outStream = outputFormatCtx.pointee.streams[outputIndex]\n"
+            "                    let isVideoOut = outStream?.pointee.codecpar.pointee.codec_type == AVMEDIA_TYPE_VIDEO\n"
+            "                    if outputPacket.pointee.pts != Int64.min {\n"
+            "                        let base: Int64\n"
+            "                        if isVideoOut {\n"
+            "                            if self.recordVideoBase == nil { self.recordVideoBase = outputPacket.pointee.pts }\n"
+            "                            base = self.recordVideoBase!\n"
+            "                        } else {\n"
+            "                            if self.recordAudioBase == nil { self.recordAudioBase = outputPacket.pointee.pts }\n"
+            "                            base = self.recordAudioBase!\n"
+            "                        }\n"
+            "                        outputPacket.pointee.pts -= base\n"
+            "                        if outputPacket.pointee.dts != Int64.min {\n"
+            "                            outputPacket.pointee.dts -= base\n"
+            "                        }\n"
+            "                    }\n"
+            "                    outputPacket.pointee.pos = -1\n",
         ),
         (
             "            avformat_close_input(&self.outputFormatCtx)\n"
@@ -113,15 +149,22 @@ def main():
         ),
     ]
 
+    applied = 0
     for old, new in replacements:
         if old not in text:
+            # Timestamp rebase is an enhancement; if upstream changed that block,
+            # skip it rather than failing the whole build (finalize fix still applies).
+            if "av_packet_ref(outputPacket" in old:
+                print("patch_ksplayer_record: WARNING rebase anchor not found, skipping timestamp rebase")
+                continue
             fail("anchor not found:\n---\n%s\n---" % old)
         text = text.replace(old, new, 1)
+        applied += 1
 
     # SPM checkout files are read-only; grant write permission before patching.
     os.chmod(CHECKOUT, 0o644)
     CHECKOUT.write_text(text, encoding="utf-8")
-    print("patch_ksplayer_record: patched %d anchors" % len(replacements))
+    print("patch_ksplayer_record: patched %d anchors" % applied)
 
 
 if __name__ == "__main__":

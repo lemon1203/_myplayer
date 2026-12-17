@@ -94,6 +94,8 @@ final class KSMEPlayerAdapter: NSObject {
         options.display = .plane
         options.hardwareDecode = true
         options.registerRemoteControll = false
+        // 直播首屏：KSPlayer 默认缓冲 3 秒才起播，点进去转圈明显偏慢；直播降到 0.5 秒。
+        options.preferredForwardBufferDuration = 0.5
 
         let delegate = KSAdapterLayerDelegate()
         delegate.adapter = self
