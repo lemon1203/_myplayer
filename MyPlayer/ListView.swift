@@ -216,6 +216,8 @@ struct MediaView: View {
             LiveStreamView(item: item, onSwitchToAV: { avItem in
                 playingNative = nil
                 playingAV = avItem
+            }, onRequestClose: {
+                playingNative = nil
             }).environmentObject(store)
         }
         .fullScreenCover(item: $playingAV) { item in

@@ -485,7 +485,14 @@ final class LivePlayer: NSObject {
             pipStarted?()
         }
         ksAdapter.onPictureInPictureStopped = { [weak self] in
-            self?.finishPictureInPictureIfNeeded()
+            guard let self else { return }
+            // PiP 结束不要 stop 播放器：KSPlayer 恢复播放页时也是 active true→false，
+            // 此时 stop 会让刚恢复的页面黑屏且状态错乱。
+            // 只释放额外的强引用：若页面已被 KSPlayer 恢复，ctl 持有播放器继续播；
+            // 若页面没恢复，失去强引用后播放器 deinit 会自行 stop。
+            if LivePlayer.pipRetainedPlayer === self {
+                LivePlayer.pipRetainedPlayer = nil
+            }
         }
         ksAdapter.onPictureInPictureFailed = { [weak self] message in
             DispatchQueue.main.async {

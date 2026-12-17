@@ -87,6 +87,9 @@ struct LiveStreamView: View {
     private let adopted: Bool
     private let onSwitchToAV: ((StreamItem) -> Void)?
     private let onItemChanged: ((StreamItem) -> Void)?
+    /// 显式关闭回调：PiP 恢复出来的播放页是 KSPlayer 用 UIKit present 的，
+    /// SwiftUI 的 dismiss() 对它无效，必须由上层把 fullScreenCover 的 binding 置 nil。
+    private let onRequestClose: (() -> Void)?
 
     @State private var gesturesOn = true      // 锁图标控制的是"手势是否生效"
     @State private var gestureActive = false
@@ -122,11 +125,13 @@ struct LiveStreamView: View {
     init(item: StreamItem, adopting player: LivePlayer? = nil,
          displayOverride: UIView? = nil,
          onSwitchToAV: ((StreamItem) -> Void)? = nil,
-         onItemChanged: ((StreamItem) -> Void)? = nil) {
+         onItemChanged: ((StreamItem) -> Void)? = nil,
+         onRequestClose: (() -> Void)? = nil) {
         self.item = item
         self.adopted = (player != nil)
         self.onSwitchToAV = onSwitchToAV
         self.onItemChanged = onItemChanged
+        self.onRequestClose = onRequestClose
         _current = State(initialValue: item)
         let controller = LivePlayerController(player: player ?? LivePlayer())
         controller.displayOverride = displayOverride
@@ -420,6 +425,15 @@ struct LiveStreamView: View {
         ctl.player.startPictureInPictureOnExit()
     }
 
+    /// 返回：优先用上层回调直接清 fullScreenCover binding；PiP 恢复的 UIKit 页面靠 dismiss() 关不掉。
+    private func requestClose() {
+        if let onRequestClose {
+            onRequestClose()
+        } else {
+            dismiss()
+        }
+    }
+
     // MARK: 顶栏
 
     private var topBar: some View {
@@ -428,7 +442,7 @@ struct LiveStreamView: View {
                 if exitAutoPiP && ctl.player.pipSupported {
                     requestPictureInPictureAndExit()
                 } else {
-                    dismiss()
+                    requestClose()
                 }
             }
 
@@ -857,7 +871,7 @@ struct LiveStreamView: View {
                         ctl.player.switchTo(current.url)
                         scheduleControlsHide()
                     }
-                    errorButton("返回") { dismiss() }
+                    errorButton("返回") { requestClose() }
                 }
             }
             .padding(28)
