@@ -59,7 +59,9 @@ final class KSMEPlayerAdapter: NSObject {
     private var recordStartedAt: Date?
     private var recordPoll: DispatchSourceTimer?
     private var lastThumbnailAt = Date.distantPast
-    private var pipObservers: [NSObjectProtocol] = []
+    private var pipPollTimer: Timer?
+    private var pipPollLastActive = false
+    private var pipStartDeadline: Date?
     private var pipActive = false
     private var pipStarting = false
 
@@ -97,7 +99,7 @@ final class KSMEPlayerAdapter: NSObject {
         let playerLayer = KSPlayerLayer(url: url, options: options, delegate: delegate)
         layer = playerLayer
         attachOnMain(playerView: playerLayer.player.view, to: host)
-        installPictureInPictureObserversOnMain()
+        installPictureInPicturePollingOnMain()
         onState?(.connecting, nil)
         onPlaying?(true)
         AppLog.shared.log("KSMEPlayer 内核开播 \(String(url.absoluteString.stableHash.prefix(16)))")
@@ -109,7 +111,7 @@ final class KSMEPlayerAdapter: NSObject {
 
     @MainActor
     private func stopOnMain() {
-        removePictureInPictureObserversOnMain()
+        stopPictureInPicturePollingOnMain()
         if layer?.isPipActive == true {
             layer?.isPipActive = false
         }
@@ -204,10 +206,12 @@ final class KSMEPlayerAdapter: NSObject {
             }
             guard !pipStarting else { return }
             pipStarting = true
+            pipStartDeadline = Date().addingTimeInterval(5)
             layer.isPipActive = true
             AppLog.shared.log("KSMEPlayer PiP 请求启动")
         } else {
             pipStarting = false
+            pipStartDeadline = nil
             layer.isPipActive = false
             pipActive = false
             AppLog.shared.log("KSMEPlayer PiP 关闭")
@@ -215,80 +219,54 @@ final class KSMEPlayerAdapter: NSObject {
         AppLog.shared.log("KSMEPlayer PiP \(active ? "开启" : "关闭")")
     }
 
+    /// 不依赖 AVPictureInPictureController 的通知常量（iOS 26 SDK 下不可用）。
+    /// 直接轮询 KSPlayer 自己的 pipController.isPictureInPictureActive，这是真正的系统 PiP 状态。
     @MainActor
-    private func installPictureInPictureObserversOnMain() {
-        removePictureInPictureObserversOnMain()
-        let center = NotificationCenter.default
-        pipObservers.append(center.addObserver(
-            forName: AVPictureInPictureController.didStartPictureInPictureNotification,
-            object: nil, queue: .main
-        ) { [weak self] notification in
-            Task { @MainActor [weak self] in
-                guard let self, Self.isOwnedPictureInPicture(notification, layer: self.layer) else { return }
-                self.handlePictureInPictureStartOnMain()
-            }
-        })
-        pipObservers.append(center.addObserver(
-            forName: AVPictureInPictureController.didStopPictureInPictureNotification,
-            object: nil, queue: .main
-        ) { [weak self] notification in
-            Task { @MainActor [weak self] in
-                guard let self, Self.isOwnedPictureInPicture(notification, layer: self.layer) else { return }
-                self.handlePictureInPictureStopOnMain()
-            }
-        })
-        pipObservers.append(center.addObserver(
-            forName: AVPictureInPictureController.failedToStartPictureInPictureNotification,
-            object: nil, queue: .main
-        ) { [weak self] notification in
-            Task { @MainActor [weak self] in
-                guard let self, Self.isOwnedPictureInPicture(notification, layer: self.layer) else { return }
-                self.handlePictureInPictureFailureOnMain()
-            }
-        })
-    }
-
-    @MainActor
-    private static func isOwnedPictureInPicture(_ notification: Notification, layer: KSPlayerLayer?) -> Bool {
-        guard let controller = notification.object as? AVPictureInPictureController,
-              let owned = layer?.player.pipController else { return false }
-        return controller === owned
-    }
-
-    @MainActor
-    private func removePictureInPictureObserversOnMain() {
-        for token in pipObservers {
-            NotificationCenter.default.removeObserver(token)
+    private func installPictureInPicturePollingOnMain() {
+        stopPictureInPicturePollingOnMain()
+        pipPollLastActive = layer?.player.pipController?.isPictureInPictureActive ?? false
+        pipPollTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.pollPictureInPictureStateOnMain() }
         }
-        pipObservers.removeAll()
     }
 
     @MainActor
-    private func handlePictureInPictureStartOnMain() {
-        guard layer != nil else { return }
-        pipActive = true
-        pipStarting = false
-        AppLog.shared.log("KSMEPlayer PiP 已启动")
-        onPictureInPictureStarted?()
+    private func stopPictureInPicturePollingOnMain() {
+        pipPollTimer?.invalidate()
+        pipPollTimer = nil
+        pipStartDeadline = nil
     }
 
     @MainActor
-    private func handlePictureInPictureStopOnMain() {
-        guard pipActive || pipStarting else { return }
-        pipActive = false
-        pipStarting = false
-        AppLog.shared.log("KSMEPlayer PiP 已结束")
-        onPictureInPictureStopped?()
-    }
-
-    @MainActor
-    private func handlePictureInPictureFailureOnMain() {
-        guard pipStarting || pipActive else { return }
-        pipActive = false
-        pipStarting = false
-        let message = "画中画启动失败：请确认系统画中画权限后重试"
-        AppLog.shared.log("KSMEPlayer \(message)")
-        onPictureInPictureFailed?(message)
+    private func pollPictureInPictureStateOnMain() {
+        guard let layer else { return }
+        let active = layer.player.pipController?.isPictureInPictureActive ?? false
+        if active != pipPollLastActive {
+            pipPollLastActive = active
+            if active {
+                pipActive = true
+                pipStarting = false
+                pipStartDeadline = nil
+                AppLog.shared.log("KSMEPlayer PiP 已启动")
+                onPictureInPictureStarted?()
+            } else if pipActive || pipStarting {
+                pipActive = false
+                pipStarting = false
+                pipStartDeadline = nil
+                AppLog.shared.log("KSMEPlayer PiP 已结束")
+                onPictureInPictureStopped?()
+            }
+            return
+        }
+        // 请求启动后 5 秒仍未真正进入 PiP，视为失败，避免 pipStarting 卡住后续重试。
+        if pipStarting, let deadline = pipStartDeadline, Date() > deadline {
+            pipActive = false
+            pipStarting = false
+            pipStartDeadline = nil
+            let message = "画中画启动失败：请确认系统画中画权限后重试"
+            AppLog.shared.log("KSMEPlayer \(message)")
+            onPictureInPictureFailed?(message)
+        }
     }
 
     func startRecording(to url: URL) -> Bool {
