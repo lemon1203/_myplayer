@@ -86,16 +86,31 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             ONLY_ACTIVE_ARCH=NO \
-            build 2>&1 | tee /tmp/myplayer-xcodebuild.log
-          status=${PIPESTATUS[0]}
+            build > /tmp/myplayer-xcodebuild.log 2>&1
+          status=$?
 
-          echo "===== BUILD ERRORS ====="
-          grep -n -A 8 -B 8 "error:" /tmp/myplayer-xcodebuild.log || true
-
-          echo "===== BUILD LOG TAIL ====="
-          tail -150 /tmp/myplayer-xcodebuild.log
+          # 控制台只输出精简结果，完整日志见同一次 run 的 build-log artifact。
+          echo "===== BUILD RESULT: exit=$status ====="
+          if [ "$status" -ne 0 ]; then
+            echo "===== ERROR LINES (deduped) ====="
+            grep -E "error:" /tmp/myplayer-xcodebuild.log | sort -u | head -40 || true
+            echo "===== ERROR CONTEXT (2 lines around) ====="
+            grep -n -A 2 -B 2 "error:" /tmp/myplayer-xcodebuild.log | head -160 || true
+            echo "===== FAILED SUMMARY ====="
+            grep -E "^\*\* BUILD FAILED|The following build commands failed" /tmp/myplayer-xcodebuild.log | head -10 || true
+          else
+            echo "BUILD SUCCEEDED"
+          fi
 
           exit $status
+
+      - name: Upload full build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: /tmp/myplayer-xcodebuild.log
+          if-no-files-found: ignore
 
       - name: Package ipa
         run: |
