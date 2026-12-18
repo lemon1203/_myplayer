@@ -234,6 +234,14 @@ struct MediaView: View {
             restoredPiPPlayer = (note.object as? LivePlayer) ?? LivePlayer.pipRetainedPlayer
             playingNative = item
         }
+        .onReceive(NotificationCenter.default.publisher(for: .livePlayerPiPDidStart)) { note in
+            // 任何入口进入 PiP 成功：关闭全屏播放页回媒体库，不把系统“此视频正以画中画播放”占位页留在全屏。
+            guard let player = note.object as? LivePlayer,
+                  let current = playingNative, current.url == player.currentURL else { return }
+            AppLog.shared.log("PiP 已启动：关闭全屏播放页回媒体库")
+            restoredPiPPlayer = nil
+            playingNative = nil
+        }
         .sheet(item: $editingItem) { it in
             AddStreamView(initial: it) { url, name, anchor, cover, platform, remark in
                 var v = it

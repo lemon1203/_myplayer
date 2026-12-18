@@ -326,11 +326,23 @@ final class KSMEPlayerAdapter: NSObject {
             self.pipStarting = false
             self.pipRestoring = false
             self.restoreBackgroundPlayIfNeeded()
+            self.flushDisplayLayerAfterPiP()
             if wasActive {
                 AppLog.shared.log("自研 PiP 已结束")
                 self.onPictureInPictureStopped?()
             }
         }
+    }
+
+    /// PiP 结束后清理 AVSampleBufferDisplayLayer 的 PiP 占位/停顿状态，并立即拉一帧恢复内联渲染。
+    /// （真机现象：带“此视频正以画中画播放。”占位恢复后，时间和网速继续走但画面冻结；flush 后由原 CADisplayLink 重新喂帧。）
+    @MainActor
+    private func flushDisplayLayerAfterPiP() {
+        guard let player = layer?.player as? KSMEPlayer,
+              let videoOutput = player.videoOutput else { return }
+        videoOutput.displayLayer.flush()
+        videoOutput.readNextFrame()
+        AppLog.shared.log("自研 PiP 结束：flush 显示层并请求下一帧")
     }
 
     func pipFailedToStart(_ error: Error) {

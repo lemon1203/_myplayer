@@ -386,7 +386,7 @@ struct LiveStreamView: View {
             PlayerChrome.restoreOrientationAfterFullscreen()
             // PiP 退出由 KSPlayer 用 UIKit 管理页面进出，SwiftUI 侧不重复处理。
             // pipExitRequested 表示本次消失是因为启动画中画，播放器要留给 PiP，不能 stop。
-            if ctl.pipExitRequested {
+            if ctl.pipExitRequested || ctl.player.isSelfPiPActive {
                 ctl.pipExitRequested = false
                 return
             }

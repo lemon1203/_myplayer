@@ -10,6 +10,8 @@ import AudioToolbox
 extension Notification.Name {
     /// 自研 PiP：系统要求恢复播放界面时，由 KSMEPlayerAdapter 发出，ListView 重新打开对应直播页。
     static let livePlayerPiPRestore = Notification.Name("MyPlayer.livePlayerPiPRestore")
+    /// 自研 PiP 真正启动成功时由 LivePlayer 发出，ListView 关闭全屏页回媒体库（不依赖 SwiftUI 回调闭包）。
+    static let livePlayerPiPDidStart = Notification.Name("MyPlayer.livePlayerPiPDidStart")
 }
 
 /// 播放质量快照：只用于 AppLog 与调试面板，不参与播放控制。
@@ -58,6 +60,8 @@ final class LivePlayer: NSObject {
     var onMetrics: ((PlaybackMetrics) -> Void)?
     var onPictureInPictureStarted: (() -> Void)?
     var onPictureInPictureFailed: ((String) -> Void)?
+    /// 自研 PiP 是否正处于活动状态（由系统 delegate 回调维护）。
+    private(set) var isSelfPiPActive = false
 
     /// 原生内核只做直播
     private(set) var isLive = true
@@ -488,11 +492,16 @@ final class LivePlayer: NSObject {
             guard let self else { return }
             // 任何入口（手动按钮/返回自动/系统后台自动）启动 PiP 后都必须强持有播放器，
             // 否则 SwiftUI fullScreenCover 关闭后 LivePlayer 释放，PiP 会立刻结束。
+            self.isSelfPiPActive = true
             LivePlayer.pipRetainedPlayer = self
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .livePlayerPiPDidStart, object: self)
+            }
             self.onPictureInPictureStarted?()
         }
         ksAdapter.onPictureInPictureStopped = { [weak self] in
             guard let self else { return }
+            self.isSelfPiPActive = false
             // PiP 结束不要 stop 播放器：KSPlayer 恢复播放页时也是 active true→false，
             // 此时 stop 会让刚恢复的页面黑屏且状态错乱。
             // 只释放额外的强引用：若页面已被 KSPlayer 恢复，ctl 持有播放器继续播；
@@ -504,6 +513,7 @@ final class LivePlayer: NSObject {
         ksAdapter.onPictureInPictureFailed = { [weak self] message in
             guard let self else { return }
             DispatchQueue.main.async {
+                self.isSelfPiPActive = false
                 if LivePlayer.pipRetainedPlayer === self {
                     LivePlayer.pipRetainedPlayer = nil
                 }
@@ -714,6 +724,7 @@ final class LivePlayer: NSObject {
         AppLog.shared.log("stop 第\(LivePlayer.stopSeq)次")
         if backend == .ksme {
             if LivePlayer.pipRetainedPlayer === self { LivePlayer.pipRetainedPlayer = nil }
+            isSelfPiPActive = false
             ksAdapter.stop()
             running = false
             unregisterActivePlayback()
