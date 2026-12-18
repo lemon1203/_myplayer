@@ -231,7 +231,7 @@ struct MediaView: View {
             guard let raw = note.userInfo?["url"] as? String,
                   let item = store.items.first(where: { $0.url == raw }) else { return }
             AppLog.shared.log("PiP 恢复界面：重新打开直播 \(String(item.url.stableHash.prefix(8)))")
-            restoredPiPPlayer = LivePlayer.pipRetainedPlayer
+            restoredPiPPlayer = (note.object as? LivePlayer) ?? LivePlayer.pipRetainedPlayer
             playingNative = item
         }
         .sheet(item: $editingItem) { it in

@@ -65,6 +65,8 @@ final class KSMEPlayerAdapter: NSObject {
     private var pipDelegate: KSAdapterPictureInPictureDelegate?
     private var pipActive = false
     private var pipStarting = false
+    /// 系统从 PiP 恢复内联播放时，会先发 setPlaying(false)；这不是用户点暂停，不能把播放器暂停。
+    private var pipRestoring = false
     private var backgroundPlayOverridden = false
     private var previousCanBackgroundPlay = false
 
@@ -131,6 +133,7 @@ final class KSMEPlayerAdapter: NSObject {
         pipDelegate = nil
         pipActive = false
         pipStarting = false
+        pipRestoring = false
         restoreBackgroundPlayIfNeeded()
         if recorder.isRecording { recorder.stop() }
         isRecordingNow = false
@@ -285,6 +288,10 @@ final class KSMEPlayerAdapter: NSObject {
     }
 
     func pipSetPlaying(_ playing: Bool) {
+        if !playing, pipRestoring {
+            // PiP 恢复界面过程中系统可能发暂停，忽略；否则内联恢复后画面会停住/黑屏。
+            return
+        }
         Task { @MainActor [weak self] in
             guard let self else { return }
             let paused = !playing
@@ -304,6 +311,7 @@ final class KSMEPlayerAdapter: NSObject {
             guard let self else { return }
             self.pipActive = true
             self.pipStarting = false
+            self.pipRestoring = false
             self.enableBackgroundPlayForPiP()
             AppLog.shared.log("自研 PiP 已启动")
             self.onPictureInPictureStarted?()
@@ -316,6 +324,7 @@ final class KSMEPlayerAdapter: NSObject {
             let wasActive = self.pipActive || self.pipStarting
             self.pipActive = false
             self.pipStarting = false
+            self.pipRestoring = false
             self.restoreBackgroundPlayIfNeeded()
             if wasActive {
                 AppLog.shared.log("自研 PiP 已结束")
@@ -329,6 +338,7 @@ final class KSMEPlayerAdapter: NSObject {
             guard let self else { return }
             self.pipActive = false
             self.pipStarting = false
+            self.pipRestoring = false
             self.restoreBackgroundPlayIfNeeded()
             let message = "画中画启动失败：\(error.localizedDescription)"
             AppLog.shared.log("自研 PiP \(message)")
@@ -353,6 +363,8 @@ final class KSMEPlayerAdapter: NSObject {
     }
 
     func pipRestoreUserInterface(completionHandler: @escaping (Bool) -> Void) {
+        // 同步置位（delegate 回调可能在系统随后调用 setPlaying(false) 之前到达）。
+        pipRestoring = true
         Task { @MainActor [weak self] in
             guard let self else {
                 completionHandler(false)

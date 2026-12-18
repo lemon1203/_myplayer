@@ -513,10 +513,12 @@ final class LivePlayer: NSObject {
                 self.onPictureInPictureFailed?(message)
             }
         }
-        ksAdapter.onPictureInPictureRestore = { url in
-            guard let raw = url?.absoluteString else { return }
+        ksAdapter.onPictureInPictureRestore = { [weak self] url in
+            guard let self, let raw = url?.absoluteString else { return }
             DispatchQueue.main.async {
-                NotificationCenter.default.post(name: .livePlayerPiPRestore, object: nil, userInfo: ["url": raw])
+                // object 传 self：即使系统在通知送达前已触发 pipDidStop 清空 pipRetainedPlayer，
+                // ListView 仍能拿到要 adopt 的原播放器，避免又新建 LivePlayer 重新拉流。
+                NotificationCenter.default.post(name: .livePlayerPiPRestore, object: self, userInfo: ["url": raw])
             }
         }
     }
