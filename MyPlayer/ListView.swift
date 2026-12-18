@@ -223,6 +223,12 @@ struct MediaView: View {
         .fullScreenCover(item: $playingAV) { item in
             AVStreamView(item: item).environmentObject(store)
         }
+        .onReceive(NotificationCenter.default.publisher(for: .livePlayerPiPRestore)) { note in
+            guard let raw = note.userInfo?["url"] as? String,
+                  let item = store.items.first(where: { $0.url == raw }) else { return }
+            AppLog.shared.log("PiP 恢复界面：重新打开直播 \(String(item.url.stableHash.prefix(8)))")
+            playingNative = item
+        }
         .sheet(item: $editingItem) { it in
             AddStreamView(initial: it) { url, name, anchor, cover, platform, remark in
                 var v = it

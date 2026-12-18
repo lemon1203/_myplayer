@@ -7,6 +7,11 @@ import AVKit
 import QuartzCore
 import AudioToolbox
 
+extension Notification.Name {
+    /// 自研 PiP：系统要求恢复播放界面时，由 KSMEPlayerAdapter 发出，ListView 重新打开对应直播页。
+    static let livePlayerPiPRestore = Notification.Name("MyPlayer.livePlayerPiPRestore")
+}
+
 /// 播放质量快照：只用于 AppLog 与调试面板，不参与播放控制。
 struct PlaybackMetrics {
     var route: String = "-"
@@ -503,6 +508,12 @@ final class LivePlayer: NSObject {
                 StreamStore.shared.presentFeedback(message)
                 HUD.shared.show(message, seconds: 3)
                 pipFailed?(message)
+            }
+        }
+        ksAdapter.onPictureInPictureRestore = { url in
+            guard let raw = url?.absoluteString else { return }
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .livePlayerPiPRestore, object: nil, userInfo: ["url": raw])
             }
         }
     }

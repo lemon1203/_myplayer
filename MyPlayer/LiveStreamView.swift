@@ -25,11 +25,19 @@ final class LivePlayerController: ObservableObject {
     @Published var isPlaying: Bool = false
     @Published var metrics = PlaybackMetrics()
     @Published var pipExitRequested = false
+    /// 自研 PiP 真正启动后，若本次是“PiP 并退出播放页”，由页面关闭 fullScreenCover 回媒体库。
+    var onPiPExitStarted: (() -> Void)?
     /// 首次 onAppear 才真正 start；PiP 恢复重新 appear 时不能重复拉流。
     var didStartPlayback = false
 
     init(player: LivePlayer = LivePlayer()) {
         self.player = player
+        player.onPictureInPictureStarted = { [weak self] in
+            DispatchQueue.main.async {
+                guard let self, self.pipExitRequested else { return }
+                self.onPiPExitStarted?()
+            }
+        }
         player.onState = { [weak self] s, d in
             DispatchQueue.main.async {
                 self?.stateName = s.rawValue
@@ -135,6 +143,7 @@ struct LiveStreamView: View {
         _current = State(initialValue: item)
         let controller = LivePlayerController(player: player ?? LivePlayer())
         controller.displayOverride = displayOverride
+        controller.onPiPExitStarted = { onRequestClose?() }
         _ctl = StateObject(wrappedValue: controller)
     }
 
