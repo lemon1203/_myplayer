@@ -12,13 +12,19 @@ final class NativeLivePresenter {
     static let shared = NativeLivePresenter()
 
     private weak var presentedController: UIViewController?
+    /// UIKit 宿主路径下由 presenter 强持有 controller，LiveStreamView 通过 @ObservedObject 订阅它；
+    /// 避免手工 UIHostingController 里 @StateObject 生命周期与更新异常。
+    private var activeController: LivePlayerController?
     private init() {}
 
     func present(item: StreamItem, store: StreamStore,
                  onSwitchToAV: @escaping (StreamItem) -> Void) {
         guard let top = Self.topViewController() else { return }
+        let controller = LivePlayerController(player: LivePlayer())
+        activeController = controller
         let root = LiveStreamView(
             item: item,
+            controller: controller,
             onSwitchToAV: { [weak self] avItem in
                 self?.dismiss(animated: false) {
                     onSwitchToAV(avItem)

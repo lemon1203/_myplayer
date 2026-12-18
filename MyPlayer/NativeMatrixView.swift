@@ -782,6 +782,13 @@ struct SlotIndex: Identifiable {
 /// 矩阵格子点进去的单播页包装：
 /// 进入时把 player 的渲染目标切到本页专用 view，
 /// 退出时切回矩阵的格子 view —— 两者互不转移，返回后矩阵格不空白。
+final class LivePlayerControllerBox: ObservableObject {
+    let controller: LivePlayerController
+    init(player: LivePlayer) {
+        controller = LivePlayerController(player: player)
+    }
+}
+
 struct MatrixDetailView: View {
     let item: StreamItem
     let player: LivePlayer
@@ -790,9 +797,21 @@ struct MatrixDetailView: View {
     let onItemChanged: (StreamItem) -> Void
 
     @State private var detailView = SBDisplayView()
+    @StateObject private var controllerBox: LivePlayerControllerBox
+
+    init(item: StreamItem, player: LivePlayer, board: NativeMatrixBoard, slot: Int,
+         onItemChanged: @escaping (StreamItem) -> Void) {
+        self.item = item
+        self.player = player
+        self.board = board
+        self.slot = slot
+        self.onItemChanged = onItemChanged
+        _controllerBox = StateObject(wrappedValue: LivePlayerControllerBox(player: player))
+    }
 
     var body: some View {
         LiveStreamView(item: item, adopting: player, displayOverride: detailView,
+                       controller: controllerBox.controller,
                        onItemChanged: onItemChanged)
             .onAppear { player.bindDisplayView(detailView) }
             .onDisappear {
