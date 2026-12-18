@@ -62,6 +62,7 @@ final class LivePlayer: NSObject {
     /// 未减 FFmpeg start_time 的原始主时钟，以及该 start_time 起点（秒）；用于胶囊“开播时间”候选与诊断。
     private(set) var rawMediaClockTime: TimeInterval = 0
     private(set) var playbackTimeOrigin: TimeInterval = 0
+    private var requestedPlaybackRate: Float = 1
     private var startedAt: Date?
     var isLiveStream: Bool { isLive }
     var elapsedSeconds: Double { elapsed }
@@ -475,6 +476,7 @@ final class LivePlayer: NSObject {
 
     private func configureKSAdapter() {
         ksAdapter.usesNavigationPiP = pipPopsPlayerPage
+        ksAdapter.playbackRate = requestedPlaybackRate
         ksAdapter.onState = { [weak self] s, d in self?.setState(s, d) }
         ksAdapter.onStats = { [weak self] fps, bytes in
             guard let self else { return }
@@ -788,9 +790,16 @@ final class LivePlayer: NSObject {
         AppLog.shared.log("直播不支持进度调节（\(seconds) 秒）")
     }
 
-    /// 倍速对直播无意义（按到达渲染），这里只记录，界面会把它置灰
     func setRate(_ r: Float) {
-        AppLog.shared.log("直播流不支持倍速（\(r)x）")
+        let clamped = min(2.0, max(0.5, r))
+        requestedPlaybackRate = clamped
+        guard backend == .ksme else {
+            // 起播前先记住，startKSME 配置时交给 KSMEPlayer/音频输出；legacy 内核不支持。
+            AppLog.shared.log("已记录直播倍速 \(clamped)x（KSME 后端生效）")
+            return
+        }
+        ksAdapter.setPlaybackRate(clamped)
+        AppLog.shared.log("直播倍速 \(clamped)x")
     }
 
     // MARK: 事件

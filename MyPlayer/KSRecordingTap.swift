@@ -14,11 +14,26 @@ import Foundation
 final class KSRecordingRenderSourceProxy: OutputRenderSourceDelegate {
     weak var audioUpstream: OutputRenderSourceDelegate?
     weak var videoUpstream: OutputRenderSourceDelegate?
-    weak var recorder: NativeRecorder?
 
     private let formatLock = NSLock()
+    private let recorderLock = NSLock()
+    private var storedRecorder: NativeRecorder?
     private var storedAudioFormat: AVAudioFormat?
     private var storedVideoSize: CGSize = .zero
+
+    /// 录制器按分段替换；读写加锁，保证视频/音频回调不会读到正在替换的半个引用。
+    var recorder: NativeRecorder? {
+        get {
+            recorderLock.lock()
+            defer { recorderLock.unlock() }
+            return storedRecorder
+        }
+        set {
+            recorderLock.lock()
+            storedRecorder = newValue
+            recorderLock.unlock()
+        }
+    }
 
     var latestAudioFormat: AVAudioFormat? {
         formatLock.lock()

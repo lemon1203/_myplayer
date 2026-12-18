@@ -62,13 +62,24 @@ final class KSMEPlayerAdapter: NSObject {
     private var currentStreamURL: URL?
     private var recordURL: URL?
     private var recordStartedAt: Date?
-    private let recorder = NativeRecorder()
+    /// 当前正在写入的分段录制器；分段切换时替换，旧实例留在 finishingRecorders 直到落盘回调。
+    private var recorder: NativeRecorder?
+    private var finishingRecorders: [NativeRecorder] = []
+    private var activeRecorderID: ObjectIdentifier?
+    private var recordingBaseURL: URL?
+    private var nextSegmentNumber = 2
+    private var segmentStartedAt: Date?
+    private var segmentTimer: DispatchSourceTimer?
+    private let segmentTimerQueue = DispatchQueue(label: "myplayer.ks.recording.segment")
     private var renderTap: KSRecordingRenderSourceProxy?
     private var lastThumbnailAt = Date.distantPast
     private var pipCancellable: AnyCancellable?
     private var pipWasActive = false
     /// true：播放页由真实 UIKit 导航/模态承载，使用 KSPlayer 原生 isPipPopViewController=true 的 pop/dismiss/present。
     var usesNavigationPiP = false
+    /// 直播播放倍速；新建 KSMEPlayer 或切换播放源后由 startOnMain 重新落值。
+    var playbackRate: Float = 1
+    private var backgroundAutoPiPEnabled = false
     private var lastClockDiagLogAt = Date.distantPast
 
     func start(url: URL, host: SBDisplayView, route: String) {
@@ -107,6 +118,7 @@ final class KSMEPlayerAdapter: NSObject {
         let d = UserDefaults.standard
         let autoBg = d.object(forKey: "backgroundAutoPiP") == nil
             ? false : d.bool(forKey: "backgroundAutoPiP")
+        backgroundAutoPiPEnabled = autoBg
         // 完整使用 KSPlayer 既有 PiP 开关（KSPlayerLayer.readyToPlay 会把它转给 player.pipController）。
         options.canStartPictureInPictureAutomaticallyFromInline = autoBg
         // 与 iPlayer 对齐：系统“自动开启画中画”只是全局能力，App 自己的后台自动画中画关闭时
@@ -121,6 +133,9 @@ final class KSMEPlayerAdapter: NSObject {
         // 保证 canStartPictureInPictureAutomaticallyFromInline 在播放开始前已设置（Apple PiP 文档）。
         let playerLayer = KSPlayerLayer(url: url, isAutoPlay: false, options: options, delegate: delegate)
         layer = playerLayer
+        NotificationCenter.default.removeObserver(self, name: UIApplication.willResignActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(appWillResignActive),
+                                               name: UIApplication.willResignActiveNotification, object: nil)
         installRecordingTapOnMain(playerLayer)
         pipWasActive = playerLayer.isPipActive
         pipCancellable = playerLayer.$isPipActive
@@ -147,6 +162,7 @@ final class KSMEPlayerAdapter: NSObject {
         if let mePlayer = playerLayer.player as? KSMEPlayer {
             let pip = mePlayer.pipController
             pip?.canStartPictureInPictureAutomaticallyFromInline = autoBg
+            mePlayer.playbackRate = playbackRate
             let effective = pip?.canStartPictureInPictureAutomaticallyFromInline == true
             AppLog.shared.log("PiP 自动启动配置 backgroundAutoPiP=\(autoBg) controller=\(pip == nil ? "nil" : (effective ? "true" : "false"))")
         } else {
@@ -164,13 +180,16 @@ final class KSMEPlayerAdapter: NSObject {
 
     @MainActor
     private func stopOnMain() {
+        NotificationCenter.default.removeObserver(self, name: UIApplication.willResignActiveNotification, object: nil)
         pipCancellable?.cancel()
         pipCancellable = nil
         pipWasActive = false
-        if recorder.isRecording { recorder.stop() }
+        stopSegmentTimer()
+        if recorder?.isRecording == true { recorder?.stop() }
         isRecordingNow = false
         recordURL = nil
         recordStartedAt = nil
+        segmentStartedAt = nil
         renderTap = nil
 
         layer?.delegate = nil
@@ -184,6 +203,12 @@ final class KSMEPlayerAdapter: NSObject {
         paused = false
     }
 
+    @objc private func appWillResignActive() {
+        guard let mePlayer = layer?.player as? KSMEPlayer else { return }
+        let effective = mePlayer.synchronizeAutomaticPictureInPicturePreference()
+        AppLog.shared.log("PiP 后台检查 backgroundAutoPiP=\(backgroundAutoPiPEnabled) effective=\(effective.map { $0 ? "true" : "false" } ?? "nil")")
+    }
+
     func bindDisplayView(_ view: SBDisplayView) {
         Task { @MainActor [weak self] in self?.bindOnMain(view) }
     }
@@ -195,6 +220,15 @@ final class KSMEPlayerAdapter: NSObject {
     }
 
     func togglePlay() { setPaused(!paused) }
+
+    func setPlaybackRate(_ rate: Float) {
+        let clamped = min(2.0, max(0.5, rate))
+        playbackRate = clamped
+        Task { @MainActor [weak self] in
+            guard let self, let player = self.layer?.player as? KSMEPlayer else { return }
+            player.playbackRate = clamped
+        }
+    }
 
     func setPaused(_ value: Bool) {
         Task { @MainActor [weak self] in self?.setPausedOnMain(value) }
@@ -268,18 +302,51 @@ final class KSMEPlayerAdapter: NSObject {
         player.audioOutput.renderSource = tap
         player.videoOutput?.renderSource = tap
         renderTap = tap
-        recorder.onFinish = { [weak self] url, seconds, failure in
+    }
+
+    @MainActor
+    private func configureRecorderCallbacks(_ target: NativeRecorder) {
+        target.onFinish = { [weak self, weak target] url, seconds, failure in
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                self.isRecordingNow = false
-                self.recordURL = nil
-                self.recordStartedAt = nil
-                self.onRecordingFinish?(url, seconds, failure)
-                AppLog.shared.log("自研录制结束 \(url?.lastPathComponent ?? "-") failure=\(failure ?? "-")")
+                self.handleRecorderFinish(target, url: url, seconds: seconds, failure: failure)
             }
         }
-        recorder.onError = { message in
+        target.onError = { message in
             AppLog.shared.log("自研录制错误 \(message)")
+        }
+    }
+
+    @MainActor
+    private func handleRecorderFinish(_ target: NativeRecorder?, url: URL?, seconds: Double, failure: String?) {
+        if let target {
+            finishingRecorders.removeAll { $0 === target }
+        }
+        let completedID = target.map { ObjectIdentifier($0) }
+        let wasActive = completedID != nil && completedID == activeRecorderID
+        let name = url?.lastPathComponent ?? "-"
+        if wasActive {
+            stopSegmentTimer()
+            isRecordingNow = false
+            recordURL = nil
+            recordStartedAt = nil
+            recordingBaseURL = nil
+            segmentStartedAt = nil
+            activeRecorderID = nil
+            if let target, recorder === target {
+                recorder = nil
+                renderTap?.recorder = nil
+            }
+            AppLog.shared.log("自研录制结束 \(name) failure=\(failure ?? "-")")
+            onRecordingFinish?(url, seconds, failure)
+        } else {
+            // 分段切换后的旧写入器异步落盘完成：只清理/记录，不改变“正在录制”的 UI 与状态。
+            if let failure {
+                AppLog.shared.log("自研录制分段结束 \(name) failure=\(failure)")
+                onRecordingFinish?(nil, 0, "分段录像保存失败：\(failure)")
+            } else {
+                AppLog.shared.log(String(format: "自研录制分段结束 %@ %.1f秒", name, seconds))
+            }
         }
     }
 
@@ -291,7 +358,7 @@ final class KSMEPlayerAdapter: NSObject {
 
     @MainActor
     private func startRecordingOnMain(_ url: URL) {
-        guard !recorder.isRecording, let player = layer?.player as? KSMEPlayer else { return }
+        guard recorder?.isRecording != true, let player = layer?.player as? KSMEPlayer else { return }
         let size = player.videoOutput?.pixelBuffer?.size ?? renderTap?.latestVideoSize ?? .zero
         guard size.width >= 16, size.height >= 16 else {
             let message = "画面尺寸无效：还没收到可录制的视频帧，请等画面出现后重试"
@@ -302,16 +369,103 @@ final class KSMEPlayerAdapter: NSObject {
         let audioFormat = renderTap?.latestAudioFormat
         let bitrate = UserDefaults.standard.object(forKey: "recordBitrate") == nil
             ? 4_000_000 : UserDefaults.standard.integer(forKey: "recordBitrate")
-        guard recorder.start(path: url, size: size, audioFormat: audioFormat, bitrate: bitrate) else { return }
+        let segmentRecorder = NativeRecorder()
+        configureRecorderCallbacks(segmentRecorder)
+        guard segmentRecorder.start(path: url, size: size, audioFormat: audioFormat, bitrate: bitrate) else {
+            onRecordingFinish?(nil, 0, "录制写入器启动失败，请检查存储空间或重启 App 后重试")
+            return
+        }
+        recorder = segmentRecorder
+        activeRecorderID = ObjectIdentifier(segmentRecorder)
+        renderTap?.recorder = segmentRecorder
+        recordingBaseURL = url
+        nextSegmentNumber = 2
         recordURL = url
         recordStartedAt = Date()
+        segmentStartedAt = Date()
         isRecordingNow = true
+        startSegmentTimer()
         AppLog.shared.log("自研录制开始 \(url.lastPathComponent) \(Int(size.width))x\(Int(size.height)) audio=\(audioFormat != nil)")
     }
 
     func stopRecording() {
-        recorder.stop()
+        Task { @MainActor [weak self] in self?.stopRecordingOnMain() }
+    }
+
+    @MainActor
+    private func stopRecordingOnMain() {
+        stopSegmentTimer()
+        segmentStartedAt = nil
+        if recorder?.isRecording == true {
+            recorder?.stop()
+        }
+        isRecordingNow = false
         AppLog.shared.log("自研录制停止请求")
+    }
+
+    private func startSegmentTimer() {
+        stopSegmentTimer()
+        let timer = DispatchSource.makeTimerSource(queue: segmentTimerQueue)
+        timer.schedule(deadline: .now() + 0.25, repeating: 0.25)
+        timer.setEventHandler { [weak self] in
+            Task { @MainActor [weak self] in self?.checkSegmentLimitOnMain() }
+        }
+        segmentTimer = timer
+        timer.resume()
+    }
+
+    private func stopSegmentTimer() {
+        segmentTimer?.cancel()
+        segmentTimer = nil
+    }
+
+    @MainActor
+    private func checkSegmentLimitOnMain() {
+        guard isRecordingNow, let startedAt = segmentStartedAt,
+              let current = recorder, current.isRecording else { return }
+        let defaults = UserDefaults.standard
+        let limit = defaults.object(forKey: "maxRecordSeconds") == nil ? 0 : defaults.integer(forKey: "maxRecordSeconds")
+        guard limit > 0, Date().timeIntervalSince(startedAt) >= Double(limit) else { return }
+        rotateRecordingSegmentOnMain()
+    }
+
+    private func nextSegmentURL() -> URL? {
+        guard let base = recordingBaseURL else { return nil }
+        let stem = base.deletingPathExtension().lastPathComponent
+        let ext = base.pathExtension.isEmpty ? "mp4" : base.pathExtension
+        return base.deletingLastPathComponent().appendingPathComponent("\(stem)_\(nextSegmentNumber).\(ext)")
+    }
+
+    @MainActor
+    private func rotateRecordingSegmentOnMain() {
+        guard isRecordingNow, let old = recorder, old.isRecording,
+              let nextURL = nextSegmentURL(), let player = layer?.player as? KSMEPlayer else { return }
+        let size = player.videoOutput?.pixelBuffer?.size ?? renderTap?.latestVideoSize ?? .zero
+        guard size.width >= 16, size.height >= 16 else {
+            segmentStartedAt = Date()
+            AppLog.shared.log("自研录制分段失败：画面尺寸暂不可用")
+            return
+        }
+        let audioFormat = renderTap?.latestAudioFormat
+        let bitrate = UserDefaults.standard.object(forKey: "recordBitrate") == nil
+            ? 4_000_000 : UserDefaults.standard.integer(forKey: "recordBitrate")
+        let nextRecorder = NativeRecorder()
+        configureRecorderCallbacks(nextRecorder)
+        guard nextRecorder.start(path: nextURL, size: size, audioFormat: audioFormat, bitrate: bitrate) else {
+            // 旧段继续写；等待一个周期再重试，不打断当前录制。
+            segmentStartedAt = Date()
+            AppLog.shared.log("自研录制分段切换失败：新写入器未启动")
+            return
+        }
+        finishingRecorders.append(old)
+        recorder = nextRecorder
+        activeRecorderID = ObjectIdentifier(nextRecorder)
+        renderTap?.recorder = nextRecorder
+        old.stop()
+        recordURL = nextURL
+        segmentStartedAt = Date()
+        AppLog.shared.log("自研录制分段切换 第\(nextSegmentNumber)段 \(nextURL.lastPathComponent)")
+        nextSegmentNumber += 1
     }
 
     @MainActor
@@ -395,6 +549,10 @@ final class KSMEPlayerAdapter: NSObject {
             let raw = mePlayer.rawMediaClockTime
             let origin = mePlayer.playbackTimeOrigin
             onClockDiagnostics?(raw, origin, current)
+            let autoPiPEffective = mePlayer.synchronizeAutomaticPictureInPicturePreference()
+            if autoPiPEffective == true, !backgroundAutoPiPEnabled {
+                AppLog.shared.log("PiP 自动启动设置偏离 App 关闭状态，已强制写回 false")
+            }
             if raw.isFinite, origin.isFinite, now.timeIntervalSince(lastClockDiagLogAt) >= 5 {
                 lastClockDiagLogAt = now
                 AppLog.shared.log(String(format: "直播时钟诊断 raw=%.3f origin=%.3f relative=%.3f", raw, origin, current))

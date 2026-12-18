@@ -1,6 +1,7 @@
 import AVFoundation
 import AVKit
 import Combine
+import Darwin
 import UIKit
 
 /// 纯 UIKit 模态播放页承载的直播界面。
@@ -46,9 +47,16 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
     private var recordStartedAt: Date?
     private var controlsVisible = true
     private var lockOnlyVisible = false
+    private enum MoreMenuPage {
+        case root
+        case fill
+        case speed
+    }
+    private var moreMenuPage: MoreMenuPage = .root
     private var showMoreMenu = false
     private var showPlaylist = false
     private var showDebug = false
+    private var playbackRate: Float = 1
 
     private var hideControlsTask: DispatchWorkItem?
     private var hideLockOnlyTask: DispatchWorkItem?
@@ -58,17 +66,27 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
     private var uiTimer: Timer?
     private var feedbackCancellable: AnyCancellable?
 
+    private static let debugDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        return formatter
+    }()
+
     // MARK: 视图
     private let gestureLayer = UIView()
     private let spinner = UIActivityIndicatorView(style: .large)
     private let topBar = UIView()
     private let backButton = UIButton(type: .system)
     private let moreButton = UIButton(type: .system)
+    private let timeCapsule = UIView()
+    private let capsuleGlass = LiveGlassSurfaceView(radiusRule: .capsule)
     private let capsuleLabel = LivePaddedLabel(insets: UIEdgeInsets(top: 8, left: 16, bottom: 8, right: 16))
     private let leftStack = UIStackView()
     private let lockButton = UIButton(type: .system)
     private let playlistButton = UIButton(type: .system)
     private let bottomDock = UIView()
+    private let dockGlass = LiveGlassSurfaceView(radiusRule: .capsule)
     private let screenshotButton = UIButton(type: .system)
     private let recordButton = UIButton(type: .system)
     private let playPauseButton = UIButton(type: .system)
@@ -83,15 +101,22 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
     private let errorBackButton = UIButton(type: .system)
     private let menuScrim = UIControl()
     private let menuPanel = UIView()
+    private let menuGlass = LiveGlassSurfaceView(radiusRule: .fixed(28))
     private let menuScroll = UIScrollView()
     private let menuContentView = UIView()
     private var menuContentHeight: CGFloat = 0
     private let debugPanel = UIView()
+    private let debugGlass = LiveGlassSurfaceView(radiusRule: .fixed(24))
+    private let debugTitleIcon = UIImageView()
+    private let debugTitleLabel = UILabel()
     private let debugLabel = UILabel()
     private let debugCopyButton = UIButton(type: .system)
     private let debugCloseButton = UIButton(type: .system)
     private let hintLabel = LivePaddedLabel(insets: UIEdgeInsets(top: 11, left: 18, bottom: 11, right: 18))
-    private let toastLabel = LivePaddedLabel(insets: UIEdgeInsets(top: 10, left: 16, bottom: 10, right: 16))
+    private let toastContainer = UIView()
+    private let toastGlass = LiveGlassSurfaceView(radiusRule: .capsule)
+    private let toastIcon = UIImageView()
+    private let toastLabel = UILabel()
     private var chromeViews: [UIView] = []
     private var dockButtons: [UIButton] = []
 
@@ -175,6 +200,10 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
         didStartPlayback = true
         configureCoverCaptureRule()
         startUITimer()
+        let defaults = UserDefaults.standard
+        let savedRate = defaults.object(forKey: "livePlaybackRate") == nil
+            ? Float(1) : defaults.float(forKey: "livePlaybackRate")
+        playbackRate = min(2.0, max(0.5, savedRate))
         if !ownsPlayer {
             isPlaying = !player.paused
             recording = player.isRecordingNow
@@ -186,6 +215,7 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
         AppLog.shared.log("直播开播 \(current.url.stableHash)")
         setControlsVisible(true, animated: false)
         player.setFillMode(fillMode)
+        player.setRate(playbackRate)
         scheduleControlsHide()
         if ownsPlayer {
             // 只有真实 UIViewController 模态页才启用 KSPlayer 的 UIKit 导航型 PiP。
@@ -335,16 +365,6 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
         if recording {
             if let started = recordStartedAt {
                 let elapsed = Date().timeIntervalSince(started)
-                let limit = maxRecordSeconds
-                if limit > 0, elapsed >= Double(limit) {
-                    player.stopRecording()
-                    recording = false
-                    recordStartedAt = nil
-                    updateRecordButton()
-                    view.setNeedsLayout()
-                    showToast("已达录制时长上限（\(limit / 60) 分钟），正在保存录制…", seconds: 3)
-                    return
-                }
                 if !player.isRecordingNow, elapsed > 0.75 {
                     recording = false
                     recordStartedAt = nil
@@ -477,7 +497,9 @@ extension LiveUIKitPlayerController {
         moreButton.frame = CGRect(x: max(0, topBar.bounds.width - 44), y: 0, width: 44, height: 44)
         let capsuleFit = capsuleLabel.sizeThatFits(CGSize(width: 230, height: 40))
         let capsuleWidth = min(230, max(150, ceil(capsuleFit.width)))
-        capsuleLabel.frame = CGRect(x: (topBar.bounds.width - capsuleWidth) / 2, y: 4, width: capsuleWidth, height: 36)
+        timeCapsule.frame = CGRect(x: (topBar.bounds.width - capsuleWidth) / 2, y: 4, width: capsuleWidth, height: 36)
+        capsuleGlass.frame = timeCapsule.bounds
+        capsuleLabel.frame = timeCapsule.bounds
 
         let spacing: CGFloat = 6
         let padding: CGFloat = 8
@@ -491,6 +513,7 @@ extension LiveUIKitPlayerController {
         let dockX = (bounds.width - dockWidth) / 2
         let dockY = bounds.height - safeBottom - 10 - dockHeight
         bottomDock.frame = CGRect(x: dockX, y: dockY, width: dockWidth, height: dockHeight)
+        dockGlass.frame = bottomDock.bounds
         var buttonX = padding
         let buttonY = (dockHeight - 44) / 2
         for (index, button) in dockButtons.enumerated() {
@@ -520,15 +543,34 @@ extension LiveUIKitPlayerController {
         layoutMoreMenuIfNeeded()
 
         if showDebug {
-            let maxWidth = min(max(240, bounds.width - 28), 390)
-            let textWidth = max(80, maxWidth - 24)
-            let fitted = debugLabel.sizeThatFits(CGSize(width: textWidth, height: CGFloat.greatestFiniteMagnitude))
-            let maxHeight = max(120, bounds.height - safeTop - safeBottom - 74)
-            let panelHeight = min(maxHeight, 48 + ceil(fitted.height) + 12)
-            debugPanel.frame = CGRect(x: 14, y: safeTop + 56, width: maxWidth, height: panelHeight)
-            debugCopyButton.frame = CGRect(x: 12, y: 10, width: 82, height: 28)
-            debugCloseButton.frame = CGRect(x: maxWidth - 44, y: 8, width: 32, height: 32)
-            debugLabel.frame = CGRect(x: 12, y: 48, width: textWidth, height: max(0, panelHeight - 56))
+            let maxPanelWidth = min(max(260, bounds.width - 32), 440)
+            let text = debugLabel.attributedText
+            let natural = text?.boundingRect(with: CGSize(width: CGFloat.greatestFiniteMagnitude,
+                                                          height: CGFloat.greatestFiniteMagnitude),
+                                             options: [.usesLineFragmentOrigin, .usesFontLeading],
+                                             context: nil).width ?? 300
+            let panelWidth = min(maxPanelWidth, max(260, ceil(natural) + 30))
+            let textWidth = max(80, panelWidth - 28)
+            let fittedHeight = text?.boundingRect(with: CGSize(width: textWidth,
+                                                                height: CGFloat.greatestFiniteMagnitude),
+                                                  options: [.usesLineFragmentOrigin, .usesFontLeading],
+                                                  context: nil).height ?? 150
+            let topRowHeight: CGFloat = 46
+            let panelTop = controlsVisible ? safeTop + 56 : safeTop + 8
+            let maxHeight = max(120, bounds.height - panelTop - safeBottom - 12)
+            let panelHeight = min(maxHeight, topRowHeight + ceil(fittedHeight) + 14)
+            debugPanel.frame = CGRect(x: (bounds.width - panelWidth) / 2,
+                                      y: panelTop, width: panelWidth, height: panelHeight)
+            debugGlass.frame = debugPanel.bounds
+            debugTitleIcon.frame = CGRect(x: 14, y: 10, width: 20, height: 26)
+            debugTitleLabel.frame = CGRect(x: 38, y: 8, width: 68, height: 30)
+            let closeX = panelWidth - 40
+            let copyWidth: CGFloat = 92
+            let copyX = max(112, (panelWidth - copyWidth) / 2)
+            debugCopyButton.frame = CGRect(x: copyX, y: 8, width: copyWidth, height: 32)
+            debugCloseButton.frame = CGRect(x: closeX, y: 8, width: 32, height: 32)
+            debugLabel.frame = CGRect(x: 14, y: 44, width: textWidth,
+                                      height: max(0, panelHeight - topRowHeight - 4))
         }
 
         if !hintLabel.isHidden {
@@ -540,16 +582,25 @@ extension LiveUIKitPlayerController {
             hintLabel.layer.cornerRadius = min(20, height / 2)
         }
 
-        if !toastLabel.isHidden {
+        if !toastContainer.isHidden {
             let maxWidth = max(80, bounds.width - 40)
-            let fitted = toastLabel.sizeThatFits(CGSize(width: maxWidth, height: CGFloat.greatestFiniteMagnitude))
-            let width = min(maxWidth, ceil(fitted.width))
-            let height = max(40, ceil(fitted.height))
+            let iconWidth: CGFloat = 18
+            let spacing: CGFloat = 8
+            let horizontalPadding: CGFloat = 16
+            let textMax = max(40, maxWidth - horizontalPadding * 2 - iconWidth - spacing)
+            let fitted = toastLabel.sizeThatFits(CGSize(width: textMax, height: CGFloat.greatestFiniteMagnitude))
+            let textWidth = min(textMax, ceil(fitted.width))
+            let width = min(maxWidth, horizontalPadding * 2 + iconWidth + spacing + textWidth)
+            let height: CGFloat = 42
             let bottom = dockY - 14
-            toastLabel.frame = CGRect(x: (bounds.width - width) / 2,
-                                      y: max(safeTop + 64, bottom - height),
-                                      width: width, height: height)
-            toastLabel.layer.cornerRadius = min(20, height / 2)
+            toastContainer.frame = CGRect(x: (bounds.width - width) / 2,
+                                          y: max(safeTop + 64, bottom - height),
+                                          width: width, height: height)
+            toastGlass.frame = toastContainer.bounds
+            toastIcon.frame = CGRect(x: horizontalPadding, y: (height - 18) / 2, width: iconWidth, height: 18)
+            toastLabel.frame = CGRect(x: horizontalPadding + iconWidth + spacing, y: 0,
+                                      width: max(0, width - horizontalPadding * 2 - iconWidth - spacing),
+                                      height: height)
         }
     }
 }
@@ -574,12 +625,17 @@ private extension LiveUIKitPlayerController {
         backButton.addTarget(self, action: #selector(toggleBack), for: .touchUpInside)
         moreButton.addTarget(self, action: #selector(toggleMoreMenu), for: .touchUpInside)
         capsuleLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
-        capsuleLabel.layer.cornerRadius = 18
+        capsuleLabel.backgroundColor = .clear
+        capsuleLabel.layer.cornerRadius = 0
         capsuleLabel.isUserInteractionEnabled = false
         capsuleLabel.accessibilityLabel = "时间和网速"
+        timeCapsule.backgroundColor = .clear
+        timeCapsule.isUserInteractionEnabled = false
+        timeCapsule.addSubview(capsuleGlass)
+        timeCapsule.addSubview(capsuleLabel)
         topBar.addSubview(backButton)
         topBar.addSubview(moreButton)
-        topBar.addSubview(capsuleLabel)
+        topBar.addSubview(timeCapsule)
         view.addSubview(topBar)
 
         styleCircleButton(lockButton, symbol: "lock.open", label: "锁定手势")
@@ -598,9 +654,9 @@ private extension LiveUIKitPlayerController {
         playlistButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
         view.addSubview(leftStack)
 
-        bottomDock.backgroundColor = UIColor.black.withAlphaComponent(0.44)
-        bottomDock.layer.cornerRadius = 28
-        bottomDock.clipsToBounds = true
+        bottomDock.backgroundColor = .clear
+        bottomDock.clipsToBounds = false
+        bottomDock.addSubview(dockGlass)
         styleDockButton(screenshotButton, symbol: "camera", label: "截图")
         styleDockButton(recordButton, symbol: "record.circle", label: "录制")
         recordButton.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
@@ -660,20 +716,30 @@ private extension LiveUIKitPlayerController {
         menuScrim.addTarget(self, action: #selector(dismissMoreMenu), for: .touchUpInside)
         menuScrim.isHidden = true
         view.addSubview(menuScrim)
-        menuPanel.backgroundColor = UIColor(white: 0.09, alpha: 0.97)
-        menuPanel.layer.cornerRadius = 14
-        menuPanel.clipsToBounds = true
+        menuPanel.backgroundColor = .clear
+        menuPanel.clipsToBounds = false
+        menuPanel.addSubview(menuGlass)
         menuScroll.showsVerticalScrollIndicator = true
         menuScroll.alwaysBounceVertical = false
+        menuScroll.clipsToBounds = true
+        menuScroll.layer.cornerRadius = 28
+        menuScroll.layer.cornerCurve = .continuous
         menuPanel.addSubview(menuScroll)
         menuScroll.addSubview(menuContentView)
         menuPanel.isHidden = true
         view.addSubview(menuPanel)
 
-        debugPanel.backgroundColor = UIColor(white: 0.06, alpha: 0.92)
-        debugPanel.layer.cornerRadius = 12
-        debugPanel.clipsToBounds = true
+        debugPanel.backgroundColor = .clear
+        debugPanel.clipsToBounds = false
+        debugPanel.addSubview(debugGlass)
         debugPanel.isHidden = true
+        debugTitleIcon.image = UIImage(systemName: "waveform.path.ecg",
+                                      withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold))
+        debugTitleIcon.tintColor = UIColor(red: 1.0, green: 0.30, blue: 0.40, alpha: 1)
+        debugTitleIcon.contentMode = .scaleAspectFit
+        debugTitleLabel.text = "调试信息"
+        debugTitleLabel.font = .systemFont(ofSize: 16, weight: .semibold)
+        debugTitleLabel.textColor = .white
         debugCopyButton.setTitle("复制日志", for: .normal)
         debugCopyButton.setTitleColor(.white, for: .normal)
         debugCopyButton.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
@@ -688,6 +754,8 @@ private extension LiveUIKitPlayerController {
         debugLabel.textColor = UIColor.white.withAlphaComponent(0.82)
         debugLabel.numberOfLines = 0
         debugLabel.lineBreakMode = .byWordWrapping
+        debugPanel.addSubview(debugTitleIcon)
+        debugPanel.addSubview(debugTitleLabel)
         debugPanel.addSubview(debugCopyButton)
         debugPanel.addSubview(debugCloseButton)
         debugPanel.addSubview(debugLabel)
@@ -699,14 +767,20 @@ private extension LiveUIKitPlayerController {
         hintLabel.isHidden = true
         hintLabel.alpha = 0
         view.addSubview(hintLabel)
-        toastLabel.font = .systemFont(ofSize: 15, weight: .medium)
-        toastLabel.layer.cornerRadius = 19
-        toastLabel.isUserInteractionEnabled = false
-        toastLabel.isHidden = true
-        toastLabel.alpha = 0
+        toastContainer.backgroundColor = .clear
+        toastContainer.isUserInteractionEnabled = false
+        toastContainer.isHidden = true
+        toastContainer.addSubview(toastGlass)
+        toastIcon.tintColor = .white
+        toastIcon.contentMode = .center
+        toastContainer.addSubview(toastIcon)
+        toastLabel.font = .systemFont(ofSize: 13.5, weight: .medium)
+        toastLabel.textColor = .white
+        toastLabel.backgroundColor = .clear
         toastLabel.numberOfLines = 1
         toastLabel.lineBreakMode = .byTruncatingTail
-        view.addSubview(toastLabel)
+        toastContainer.addSubview(toastLabel)
+        view.addSubview(toastContainer)
 
         chromeViews = [topBar, leftStack, bottomDock]
         updateLockButton()
@@ -717,19 +791,16 @@ private extension LiveUIKitPlayerController {
 
     func styleCircleButton(_ button: UIButton, symbol: String, label: String) {
         button.tintColor = .white
-        button.backgroundColor = UIColor.black.withAlphaComponent(0.46)
-        button.layer.cornerRadius = 22
-        button.clipsToBounds = true
-        button.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)), for: .normal)
+        LiveGlassSurfaceView.install(on: button, radiusRule: .capsule)
+        button.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)), for: .normal)
         button.accessibilityLabel = label
     }
 
     func styleDockButton(_ button: UIButton, symbol: String, label: String) {
         button.tintColor = .white
-        button.backgroundColor = UIColor.white.withAlphaComponent(0.07)
-        button.layer.cornerRadius = 22
-        button.clipsToBounds = true
-        button.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)), for: .normal)
+        button.backgroundColor = .clear
+        button.clipsToBounds = false
+        button.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)), for: .normal)
         button.accessibilityLabel = label
     }
 
@@ -737,9 +808,7 @@ private extension LiveUIKitPlayerController {
         button.setTitle(title, for: .normal)
         button.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
         button.setTitleColor(prominent ? UIColor(red: 0.25, green: 0.88, blue: 0.58, alpha: 1) : .white, for: .normal)
-        button.backgroundColor = UIColor.white.withAlphaComponent(prominent ? 0.09 : 0.13)
-        button.layer.cornerRadius = 22
-        button.clipsToBounds = true
+        LiveGlassSurfaceView.install(on: button, radiusRule: .capsule)
         button.accessibilityLabel = title
     }
 }
@@ -766,9 +835,12 @@ extension LiveUIKitPlayerController {
         // 真机已证实 currentPlaybackTime 从打开链接起算；胶囊改取同一主时钟未减 start_time 的原始值，
         // 其是否等于 iPlayer 的“开播时间”由同一份日志/调试面板中的 raw、origin、relative 对照确认。
         let raw = player.isKSBackend ? player.rawMediaClockTime : player.elapsedSeconds
-        guard raw.isFinite else { return "00:00" }
+        guard raw.isFinite else { return "0:00:00" }
         let n = max(0, Int(raw))
-        return String(format: "%02d:%02d", n / 60, n % 60)
+        let hours = n / 3600
+        let minutes = (n % 3600) / 60
+        let seconds = n % 60
+        return String(format: "%d:%02d:%02d", hours, minutes, seconds)
     }
 
     private func refreshCapsule() {
@@ -777,13 +849,13 @@ extension LiveUIKitPlayerController {
 
     private func updateLockButton() {
         let symbol = gesturesEnabled ? "lock.open" : "lock.fill"
-        lockButton.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)), for: .normal)
+        lockButton.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)), for: .normal)
         lockButton.accessibilityLabel = gesturesEnabled ? "锁定手势" : "解锁手势"
     }
 
     private func updatePlayPauseButton() {
         let symbol = isPlaying ? "pause.fill" : "play.fill"
-        playPauseButton.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)), for: .normal)
+        playPauseButton.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)), for: .normal)
         playPauseButton.accessibilityLabel = isPlaying ? "暂停" : "播放"
     }
 
@@ -793,7 +865,8 @@ extension LiveUIKitPlayerController {
             let elapsed = Date().timeIntervalSince(start)
             recordButton.setImage(nil, for: .normal)
             recordButton.setTitle("REC \(recTimeText(elapsed))", for: .normal)
-            recordButton.tintColor = UIColor(red: 0.25, green: 0.90, blue: 0.58, alpha: 1)
+            recordButton.setTitleColor(.white, for: .normal)
+            recordButton.tintColor = UIColor(red: 48.0 / 255.0, green: 209.0 / 255.0, blue: 88.0 / 255.0, alpha: 1)
             if UIAccessibility.isReduceMotionEnabled {
                 recordButton.alpha = 1
             } else {
@@ -804,7 +877,7 @@ extension LiveUIKitPlayerController {
             recordButton.alpha = 1
             recordButton.tintColor = .white
             recordButton.setTitle(nil, for: .normal)
-            recordButton.setImage(UIImage(systemName: "record.circle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)), for: .normal)
+            recordButton.setImage(UIImage(systemName: "record.circle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)), for: .normal)
             recordButton.accessibilityLabel = "录制"
         }
     }
@@ -877,35 +950,31 @@ extension LiveUIKitPlayerController {
 extension LiveUIKitPlayerController {
     private func setControlsVisible(_ visible: Bool, animated: Bool) {
         controlsVisible = visible
-        let apply: () -> Void = {
-            for view in self.chromeViews {
-                view.alpha = visible ? 1 : 0
-                view.isUserInteractionEnabled = visible
-            }
+        // UIVisualEffectView 不能靠父视图 alpha<1 淡出（Apple 文档说明会破坏玻璃合成）；
+        // 控件显隐直接切换 hidden，功能语义不变且保证玻璃材质正确。
+        for chrome in chromeViews {
+            chrome.alpha = 1
+            chrome.isHidden = !visible
+            chrome.isUserInteractionEnabled = visible
         }
-        if animated {
-            UIView.animate(withDuration: 0.2, animations: apply)
-        } else {
-            apply()
+        if showDebug {
+            // 调试面板跟随控件显隐：有按钮时位于顶栏下方居中，按钮隐藏后平滑上移到顶部。
+            view.setNeedsLayout()
+            if animated, view.window != nil {
+                UIView.animate(withDuration: 0.2) {
+                    self.view.layoutIfNeeded()
+                }
+            } else {
+                view.layoutIfNeeded()
+            }
         }
     }
 
-    private func setLockOnlyVisible(_ visible: Bool, animated: Bool) {
+    private func setLockOnlyVisible(_ visible: Bool, animated _: Bool) {
         lockOnlyVisible = visible
-        if visible { lockOnlyButton.isHidden = false }
-        let apply: () -> Void = {
-            self.lockOnlyButton.alpha = visible ? 1 : 0
-            self.lockOnlyButton.isUserInteractionEnabled = visible
-        }
-        let completion: (Bool) -> Void = { _ in
-            if !self.lockOnlyVisible { self.lockOnlyButton.isHidden = true }
-        }
-        if animated {
-            UIView.animate(withDuration: 0.2, animations: apply, completion: completion)
-        } else {
-            apply()
-            completion(true)
-        }
+        lockOnlyButton.alpha = 1
+        lockOnlyButton.isHidden = !visible
+        lockOnlyButton.isUserInteractionEnabled = visible
     }
 
     @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
@@ -975,7 +1044,7 @@ extension LiveUIKitPlayerController {
         let task = DispatchWorkItem { [weak self] in
             guard let self else { return }
             guard self.controlsVisible, self.gesturesEnabled, !self.showMoreMenu,
-                  !self.showPlaylist, !self.showDebug else { return }
+                  !self.showPlaylist else { return }
             self.setControlsVisible(false, animated: true)
         }
         hideControlsTask = task
@@ -992,22 +1061,21 @@ extension LiveUIKitPlayerController {
         DispatchQueue.main.asyncAfter(deadline: .now() + PlayerChrome.controlsAutoHideDelay, execute: task)
     }
 
-    private func showToast(_ text: String, seconds: TimeInterval = 1.8) {
+    private func showToast(_ text: String, seconds: TimeInterval = 1.8, symbol: String? = nil) {
         toastClearTask?.cancel()
         toastToken &+= 1
         let token = toastToken
+        let iconName = symbol ?? FeedbackTone(text).symbol
+        toastIcon.image = UIImage(systemName: iconName,
+                                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold))
         toastLabel.text = text
-        toastLabel.isHidden = false
-        toastLabel.alpha = 1
+        toastContainer.isHidden = false
         view.setNeedsLayout()
         view.layoutIfNeeded()
         let task = DispatchWorkItem { [weak self] in
             guard let self, self.toastToken == token else { return }
-            UIView.animate(withDuration: 0.18, animations: {
-                self.toastLabel.alpha = 0
-            }, completion: { _ in
-                if self.toastToken == token { self.toastLabel.isHidden = true }
-            })
+            // 毛玻璃 UIVisualEffectView 不能通过父视图 alpha 淡出；到点直接隐藏。
+            self.toastContainer.isHidden = true
         }
         toastClearTask = task
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: task)
@@ -1107,6 +1175,7 @@ extension LiveUIKitPlayerController {
         guard gesturesEnabled else { return }
         hideControlsTask?.cancel()
         hideControlsTask = nil
+        moreMenuPage = .root
         rebuildMoreMenu()
         showMoreMenu = true
         menuScrim.isHidden = false
@@ -1123,6 +1192,7 @@ extension LiveUIKitPlayerController {
 
     private func hideMoreMenu() {
         showMoreMenu = false
+        moreMenuPage = .root
         menuScrim.isHidden = true
         menuPanel.isHidden = true
     }
@@ -1134,12 +1204,62 @@ extension LiveUIKitPlayerController {
         if controlsVisible { scheduleControlsHide() }
     }
 
-    private func chooseMaxRecord(_ seconds: Int) {
-        maxRecordSeconds = seconds
+    private func chooseRate(_ rate: Float) {
+        playbackRate = min(2.0, max(0.5, rate))
+        UserDefaults.standard.set(playbackRate, forKey: "livePlaybackRate")
+        player.setRate(playbackRate)
         hideMoreMenu()
         if controlsVisible { scheduleControlsHide() }
-        let text = seconds == 0 ? "最大录制时长：不限" : "最大录制时长：\(seconds / 60) 分钟"
-        showToast(text)
+        showToast("播放倍速：\(rateText)")
+    }
+
+    private var rateText: String {
+        String(format: "%g", Double(playbackRate)) + "x"
+    }
+
+    private var fillName: String {
+        fillMode == 0 ? "适应" : (fillMode == 1 ? "填充" : "拉伸")
+    }
+
+    private func switchMoreMenuPage(_ page: MoreMenuPage) {
+        moreMenuPage = page
+        rebuildMoreMenu()
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
+    }
+
+    private func openMaximumRecordDialog() {
+        hideMoreMenu()
+        let alert = UIAlertController(title: "设置最大录像时间",
+                                      message: "每隔设定秒数开启新的录像段直到停止，这会增加文件数量。\n由于视频流的复杂性，不能保证 100% 精确，并对点播视频无效。",
+                                      preferredStyle: .alert)
+        alert.addTextField { [weak self] field in
+            field.keyboardType = .numberPad
+            field.placeholder = "输入秒数（0 表示不限制）"
+            field.text = "\(self?.maxRecordSeconds ?? 0)"
+            field.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel) { [weak self] _ in
+            if self?.controlsVisible == true { self?.scheduleControlsHide() }
+        })
+        alert.addAction(UIAlertAction(title: "确定", style: .default) { [weak self, weak alert] _ in
+            guard let self else { return }
+            let raw = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let value = Int(raw), value >= 0 else {
+                self.showToast("请输入有效的秒数（0 表示不限制）", seconds: 3)
+                if self.controlsVisible { self.scheduleControlsHide() }
+                return
+            }
+            self.maxRecordSeconds = value
+            AppLog.shared.log("最大录像时间设为 \(value) 秒（0=不限制）")
+            if value > 0 {
+                self.showToast("录像每 \(value) 秒截断并重新开始", seconds: 3, symbol: "checkmark.circle.fill")
+            } else {
+                self.showToast("已关闭分段录像，持续录制到手动停止", seconds: 3, symbol: "checkmark.circle.fill")
+            }
+            if self.controlsVisible { self.scheduleControlsHide() }
+        })
+        present(alert, animated: true)
     }
 
     private func chooseDebugFromMenu() {
@@ -1155,48 +1275,103 @@ extension LiveUIKitPlayerController {
         let width: CGFloat = 260
         var y: CGFloat = 6
 
-        func addHeader(_ title: String) {
-            let label = UILabel(frame: CGRect(x: 12, y: y, width: width - 24, height: 26))
-            label.text = title
-            label.font = .systemFont(ofSize: 12, weight: .medium)
-            label.textColor = UIColor.white.withAlphaComponent(0.52)
-            menuContentView.addSubview(label)
-            y += 26
-        }
-
-        func addRow(_ title: String, selected: Bool, handler: @escaping () -> Void) {
+        func addRow(_ icon: String, _ title: String, checked: Bool? = nil,
+                    chevron: String? = nil, handler: @escaping () -> Void) {
             let button = UIButton(type: .system)
-            button.frame = CGRect(x: 8, y: y, width: width - 16, height: 40)
-            button.contentHorizontalAlignment = .leading
-            button.setTitle((selected ? "✓  " : "    ") + title, for: .normal)
-            button.setTitleColor(selected ? UIColor(red: 0.25, green: 0.88, blue: 0.58, alpha: 1) : .white, for: .normal)
-            button.titleLabel?.font = .systemFont(ofSize: 15, weight: selected ? .semibold : .regular)
+            button.frame = CGRect(x: 0, y: y, width: width, height: 52)
+            button.backgroundColor = .clear
+            button.accessibilityLabel = title
             button.addAction(UIAction { _ in handler() }, for: .touchUpInside)
             menuContentView.addSubview(button)
-            y += 40
+
+            var iconX: CGFloat = 18
+            var titleX: CGFloat = 56
+            if let checked {
+                let check = UIImageView(image: checked ? UIImage(systemName: "checkmark",
+                                                                  withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)) : nil)
+                check.tintColor = .white
+                check.contentMode = .center
+                check.frame = CGRect(x: 10, y: 12, width: 24, height: 28)
+                button.addSubview(check)
+                iconX = 42
+                titleX = 80
+            }
+
+            let iconView = UIImageView(image: UIImage(systemName: icon,
+                                                      withConfiguration: UIImage.SymbolConfiguration(pointSize: 21, weight: .medium)))
+            iconView.tintColor = UIColor.white.withAlphaComponent(0.96)
+            iconView.contentMode = .scaleAspectFit
+            iconView.frame = CGRect(x: iconX, y: 14, width: 24, height: 24)
+            button.addSubview(iconView)
+
+            let trailing: CGFloat = chevron == nil ? 14 : 42
+            let label = UILabel(frame: CGRect(x: titleX, y: 0, width: width - titleX - trailing, height: 52))
+            label.text = title
+            label.font = .systemFont(ofSize: 17, weight: .regular)
+            label.textColor = .white
+            label.lineBreakMode = .byTruncatingTail
+            button.addSubview(label)
+
+            if let chevron {
+                let arrow = UIImageView(image: UIImage(systemName: chevron,
+                                                       withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)))
+                arrow.tintColor = UIColor.white.withAlphaComponent(0.88)
+                arrow.contentMode = .center
+                arrow.frame = CGRect(x: width - 34, y: 17, width: 18, height: 18)
+                button.addSubview(arrow)
+            }
+            y += 52
         }
 
         func addSeparator() {
             y += 4
-            let line = UIView(frame: CGRect(x: 12, y: y, width: width - 24, height: 1))
-            line.backgroundColor = UIColor.white.withAlphaComponent(0.12)
+            let line = UIView(frame: CGRect(x: 16, y: y, width: width - 32, height: 1))
+            line.backgroundColor = UIColor.white.withAlphaComponent(0.16)
             menuContentView.addSubview(line)
             y += 5
         }
 
-        addHeader("画面填充")
-        for (idx, title) in ["适应", "填充", "拉伸"].enumerated() {
-            addRow(title, selected: fillMode == idx) { [weak self] in self?.chooseFill(idx) }
+        switch moreMenuPage {
+        case .root:
+            addRow("gauge.with.dots.needle.67percent", "播放倍速 (\(rateText))", chevron: "chevron.right") { [weak self] in
+                self?.switchMoreMenuPage(.speed)
+            }
+            addRow("rectangle.inset.filled", "画面填充（\(fillName)）", chevron: "chevron.right") { [weak self] in
+                self?.switchMoreMenuPage(.fill)
+            }
+            let maxTitle = maxRecordSeconds > 0 ? "最大录像时间 (\(maxRecordSeconds)s)" : "最大录像时间"
+            addRow("clock.arrow.circlepath", maxTitle) { [weak self] in
+                self?.openMaximumRecordDialog()
+            }
+            addRow("waveform.path.ecg", "调试信息") { [weak self] in
+                self?.chooseDebugFromMenu()
+            }
+        case .fill:
+            addRow("rectangle.inset.filled", "画面填充（\(fillName)）", checked: false, chevron: "chevron.down") { [weak self] in
+                self?.switchMoreMenuPage(.root)
+            }
+            addSeparator()
+            let options: [(String, String)] = [
+                ("rectangle.inset.filled", "适应"),
+                ("rectangle.fill", "填充"),
+                ("arrow.up.left.and.arrow.down.right", "拉伸"),
+            ]
+            for (idx, option) in options.enumerated() {
+                addRow(option.0, option.1, checked: fillMode == idx) { [weak self] in self?.chooseFill(idx) }
+            }
+        case .speed:
+            addRow("gauge.with.dots.needle.67percent", "播放倍速 (\(rateText))", checked: false, chevron: "chevron.down") { [weak self] in
+                self?.switchMoreMenuPage(.root)
+            }
+            addSeparator()
+            for rate in [Float(0.5), 0.75, 1.0, 1.25, 1.5, 2.0] {
+                let title = String(format: "%g", Double(rate)) + "x"
+                addRow("gauge.with.dots.needle.67percent", title, checked: abs(playbackRate - rate) < 0.001) { [weak self] in
+                    self?.chooseRate(rate)
+                }
+            }
         }
-        addSeparator()
-        addHeader("最大录制时长")
-        let limits: [(String, Int)] = [("不限", 0), ("5 分钟", 300), ("10 分钟", 600), ("30 分钟", 1800), ("60 分钟", 3600)]
-        for entry in limits {
-            addRow(entry.0, selected: maxRecordSeconds == entry.1) { [weak self] in self?.chooseMaxRecord(entry.1) }
-        }
-        addSeparator()
-        addRow("调试信息", selected: showDebug) { [weak self] in self?.chooseDebugFromMenu() }
-        y += 6
+        y += 8
         menuContentHeight = y
         menuContentView.frame = CGRect(x: 0, y: 0, width: width, height: menuContentHeight)
         menuScroll.contentSize = menuContentView.bounds.size
@@ -1209,34 +1384,68 @@ extension LiveUIKitPlayerController {
         let available = max(160, view.bounds.height - top - view.safeAreaInsets.bottom - 12)
         let height = min(menuContentHeight, available)
         menuPanel.frame = CGRect(x: view.bounds.width - 14 - width, y: top, width: width, height: height)
+        menuGlass.frame = menuPanel.bounds
         menuScroll.frame = menuPanel.bounds
     }
 
     private func refreshDebugPanel() {
         let m = metrics
-        let viewport = "\(Int(player.pictureSize.width))×\(Int(player.pictureSize.height))"
-        var lines: [String] = []
-        lines.append("Viewport / Frames   \(viewport) / \(String(format: "%.1f", fps)) fps")
-        lines.append("Network Activity    \(bytes / 1024) KB")
-        lines.append("Connection Speed    \(String(format: "%.0f", speed)) KB/s")
-        lines.append("Current / Source    \(stateName)")
-        lines.append("Route / Elapsed     \(m.route) / \(Int(m.elapsed))s")
-        lines.append("Connect / First     \(m.connectMs)ms / \(m.firstFrameMs)ms")
-        lines.append("Recv / Present      \(m.framesReceived) / \(m.framesPresented)")
-        lines.append(String(format: "FPS / Bitrate       %.1f / %.0f KB/s", m.fps, m.kbps))
-        lines.append("Drop / DecErr / AudErr  \(m.droppedFrames) / \(m.decodeErrors) / \(m.audioDecodeFails)")
-        lines.append("BadData / WaitKey / Rebuild  \(m.decodeBadData) / \(m.waitingKeyframeSkips) / \(m.sessionRebuilds)")
-        lines.append("Retry / Direct      \(m.retries) / \(m.directDisplay ? "on" : "off")")
+        let width = Int(player.pictureSize.width)
+        let height = Int(player.pictureSize.height)
+        let viewport = width > 0 && height > 0 ? "\(width)x\(height)" : "未知"
+        var rows: [(String, String)] = []
+        rows.append(("条目 ID", current.id.uuidString.lowercased()))
+        rows.append(("视口 / 丢帧", "\(viewport) / \(m.droppedFrames) 丢帧"))
+        rows.append(("当前 / 来源", "\(liveTimeText) / \(m.route)"))
+        rows.append(("连接速度", String(format: "%.0f KB/s", speed)))
+        rows.append(("首帧 / 重连", "\(m.firstFrameMs) ms / \(m.retries) 次"))
+        rows.append(("帧率 / 码率", String(format: "%.1f fps / %.0f KB/s", fps, m.kbps)))
+        rows.append(("解码 / 音频错误", "\(m.decodeErrors) / \(m.audioDecodeFails)"))
         if player.isKSBackend {
-            lines.append(String(format: "Clock raw / origin / relative  %.3f / %.3f / %.3f",
-                                player.rawMediaClockTime, player.playbackTimeOrigin, player.playbackTime))
+            rows.append(("原始 / 相对时钟", String(format: "%.3f s / %.3f s", player.rawMediaClockTime, player.playbackTime)))
         }
-        if let detail { lines.append("说明：\(detail)") }
-        debugLabel.text = lines.joined(separator: "\n")
+        if let memory = debugMemoryMB() {
+            rows.append(("内存占用", "\(memory.used) MB 已用 · \(memory.available) MB 可用"))
+        }
+        if let detail { rows.append(("状态说明", detail)) }
+        rows.append(("日期", Self.debugDateFormatter.string(from: Date())))
+        debugLabel.attributedText = debugAttributedText(rows)
         if showDebug {
             view.setNeedsLayout()
             view.layoutIfNeeded()
         }
+    }
+
+    private func debugAttributedText(_ rows: [(String, String)]) -> NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.tabStops = [NSTextTab(textAlignment: .right, location: 92, options: [:])]
+        paragraph.defaultTabInterval = 92
+        paragraph.lineSpacing = 4
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: UIFont.monospacedSystemFont(ofSize: 11, weight: .regular),
+            .foregroundColor: UIColor.white.withAlphaComponent(0.88),
+            .paragraphStyle: paragraph,
+        ]
+        let output = NSMutableAttributedString()
+        for (index, row) in rows.enumerated() {
+            let line = row.0 + "\t" + row.1 + (index == rows.count - 1 ? "" : "\n")
+            output.append(NSAttributedString(string: line, attributes: attributes))
+        }
+        return output
+    }
+
+    private func debugMemoryMB() -> (used: Int, available: Int)? {
+        var info = mach_task_basic_info()
+        var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) { pointer -> kern_return_t in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { rebound in
+                task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), rebound, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return nil }
+        let total = Int(ProcessInfo.processInfo.physicalMemory / 1024 / 1024)
+        let used = Int(info.resident_size / 1024 / 1024)
+        return (used, max(0, total - used))
     }
 
     @objc private func copyDebugLog() {

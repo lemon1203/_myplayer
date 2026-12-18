@@ -373,9 +373,9 @@ extension KSPlayerLayer: MediaPlayerDelegate {
         #endif
         #if !os(macOS) && !os(tvOS)
         if #available(iOS 14.2, *) {
-            if options.canStartPictureInPictureAutomaticallyFromInline {
-                player.pipController?.canStartPictureInPictureAutomaticallyFromInline = true
-            }
+            // 不只处理 true：App 关闭时必须把最终控制器明确写回 false，
+            // 不能依赖 AVKit 新实例默认值或系统全局“自动画中画”开关。
+            player.pipController?.canStartPictureInPictureAutomaticallyFromInline = options.canStartPictureInPictureAutomaticallyFromInline
         }
         #endif
         updateNowPlayingInfo()

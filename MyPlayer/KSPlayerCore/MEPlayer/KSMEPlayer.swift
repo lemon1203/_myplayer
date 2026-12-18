@@ -405,6 +405,9 @@ extension KSMEPlayer: MediaPlayerProtocol {
         KSOptions.activateAudioSession()
         playbackState = .playing
         if #available(iOS 15.0, tvOS 15.0, macOS 12.0, *) {
+            // 后台自动 PiP 始终以当前播放器 options（App 设置）为准，播放开始时再落一次，
+            // 防止控制器生命周期中的任何默认值覆盖 App 关闭选择。
+            pipController?.canStartPictureInPictureAutomaticallyFromInline = options.canStartPictureInPictureAutomaticallyFromInline
             pipController?.invalidatePlaybackState()
         }
     }
@@ -413,8 +416,21 @@ extension KSMEPlayer: MediaPlayerProtocol {
         KSLog("pause \(self)")
         playbackState = .paused
         if #available(iOS 15.0, tvOS 15.0, macOS 12.0, *) {
+            pipController?.canStartPictureInPictureAutomaticallyFromInline = options.canStartPictureInPictureAutomaticallyFromInline
             pipController?.invalidatePlaybackState()
         }
+    }
+
+    /// 将当前播放器的 App 级自动画中画开关同步到最终 AVPictureInPictureController。
+    /// 返回实际控制器当前值；未创建控制器时返回 nil。
+    @discardableResult
+    public func synchronizeAutomaticPictureInPicturePreference() -> Bool? {
+        if #available(iOS 15.0, tvOS 15.0, macOS 12.0, *) {
+            let controller = pipController
+            controller?.canStartPictureInPictureAutomaticallyFromInline = options.canStartPictureInPictureAutomaticallyFromInline
+            return controller?.canStartPictureInPictureAutomaticallyFromInline
+        }
+        return nil
     }
 
     public func shutdown() {
