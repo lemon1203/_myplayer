@@ -14,6 +14,7 @@ struct PlatformGroup: Identifiable {
 struct MediaView: View {
     @EnvironmentObject var store: StreamStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Binding var nativePath: [StreamItem]
 
     @State private var showAdd = false
     @State private var editingItem: StreamItem?
@@ -641,7 +642,7 @@ struct MediaView: View {
                     StreamProbe.probe(item.url) { ok in
                         if !ok { flash("地址暂时连不上，仍尝试播放") }
                         if route.isNativeLive {
-                            NativeLiveRouter.shared.push(item: item)
+                            nativePath.append(item)
                         } else {
                             playingAV = item
                         }

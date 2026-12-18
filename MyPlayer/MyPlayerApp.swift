@@ -115,10 +115,8 @@ struct MyPlayerApp: App {
 
     var body: some Scene {
         WindowGroup {
-            UIKitNavigationRoot {
-                RootView()
-                    .environmentObject(store)
-            }
+            RootView()
+                .environmentObject(store)
                 .onOpenURL { url in
                     handleIncoming(url)
                 }
