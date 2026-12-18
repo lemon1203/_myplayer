@@ -2,7 +2,7 @@ import Foundation
 
 /// 播放列表 JSON 文件导入 / 导出。
 ///
-/// 格式与 iplayer2:// payload、本地存档 streams.json 一致：StreamItem 字段直接编解码，
+/// 格式与 myplayer:// payload、本地存档 streams.json 一致：StreamItem 字段直接编解码，
 /// 既能作为文件分享，也能把同一份内容塞进 URL-SCHEME 的 payload。
 enum StreamJSONError: LocalizedError {
     case emptyFile

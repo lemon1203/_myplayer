@@ -1,6 +1,6 @@
 import Foundation
 
-/// 一条播放流。字段名与 iplayer2:// 载荷规范一一对应，
+/// 一条播放流。字段名与 myplayer:// 载荷规范一一对应，
 /// 字段名与导入链接的 JSON 一致，可直接解码。
 extension StreamItem {
     /// 手写解码：默认值对自动合成的 Decodable 不起作用，

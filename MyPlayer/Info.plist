@@ -79,7 +79,7 @@
 			<string>com.mu.myplayer</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>iplayer2</string>
+				<string>myplayer</string>
 			</array>
 		</dict>
 	</array>

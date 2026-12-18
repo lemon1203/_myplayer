@@ -25,7 +25,7 @@ iOS 直播流播放器。播放内核 **MobileVLCKit**（内置 ffmpeg，软解�
   ✅ 截图 → 截图册，长按/预览页可导出相册
 
 导入
-  ✅ iplayer2://import?payload=… 自动添加（单条与批量）
+  ✅ myplayer://import?payload=… 自动添加（单条与批量）
   ✅ 读取剪贴板默认关闭，关闭时完全不触碰剪贴板
 ```
 
@@ -80,7 +80,7 @@ SideStore / Sideloadly 签名安装。
 
 ```
 Bundle ID：com.mu.myplayer
-URL Scheme：iplayer2
+URL Scheme：myplayer
 ```
 
 ## 录制实现说明

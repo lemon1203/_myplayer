@@ -527,7 +527,7 @@ struct MediaView: View {
         let items = store.items.filter { selected.contains($0.id) }
         guard !items.isEmpty else { return }
         if items.count == 1 {
-            // 单选：仍走原来的 iplayer2:// 链接分享。
+            // 单选：仍走原来的 myplayer:// 链接分享。
             let link = URLImport.makeLink(for: items[0]) ?? items[0].url
             sharePayload = SharePayload(items: [link])
         } else {

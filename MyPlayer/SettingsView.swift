@@ -218,7 +218,7 @@ struct SettingsView: View {
     private var urlSchemeSheet: some View {
         sheetScaffold("URL-SCHEME") {
             VStack(alignment: .leading, spacing: 16) {
-                Text("iplayer2://import?payload={Base64_URLEncode}")
+                Text("myplayer://import?payload={Base64_URLEncode}")
                     .font(.system(.footnote, design: .monospaced))
                     .foregroundStyle(tm.accent)
                     .padding(12)

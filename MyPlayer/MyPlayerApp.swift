@@ -178,7 +178,7 @@ struct MyPlayerApp: App {
             }
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
-            let guidance = "请复制完整的 iplayer2:// 链接后重试，或用“添加地址”手动录入"
+            let guidance = "请复制完整的 myplayer:// 链接后重试，或用“添加地址”手动录入"
             let message = "导入失败：\(error.localizedDescription)。\(guidance)"
             // 前台也要在界面内看到失败原因和下一步；后台仍发系统通知。
             store.importMessage = message
@@ -206,7 +206,7 @@ struct MyPlayerApp: App {
         if d.string(forKey: "lastHandledClipboard") == fingerprint { return }
         d.set(fingerprint, forKey: "lastHandledClipboard")
 
-        if s.hasPrefix("iplayer2://") {
+        if s.hasPrefix("myplayer://") {
             if let u = URL(string: s) {
                 handleIncoming(u)
             }

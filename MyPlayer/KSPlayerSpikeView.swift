@@ -8,10 +8,10 @@ struct KSPlayerSpikeRequest: Identifiable {
     let url: URL
 }
 
-/// iplayer2://ks-spike?url={URL-encoded stream URL}
+/// myplayer://ks-spike?url={URL-encoded stream URL}
 enum KSPlayerSpikeRoute {
     static func request(from url: URL) -> KSPlayerSpikeRequest? {
-        guard url.scheme?.lowercased() == "iplayer2" else { return nil }
+        guard url.scheme?.lowercased() == "myplayer" else { return nil }
         let host = url.host?.lowercased() ?? ""
         let path = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
         let route = host.isEmpty ? path : host
