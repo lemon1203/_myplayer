@@ -34,7 +34,8 @@ final class KSRecordingRenderSourceProxy: OutputRenderSourceDelegate {
 
     func getVideoOutputRender(force: Bool) -> VideoVTBFrame? {
         guard let frame = videoUpstream?.getVideoOutputRender(force: force) else { return nil }
-        if let pixelBuffer = frame.corePixelBuffer as? CVPixelBuffer {
+        if let corePixelBuffer = frame.corePixelBuffer,
+           let pixelBuffer = corePixelBuffer.cvPixelBuffer {
             let size = CGSize(width: CVPixelBufferGetWidth(pixelBuffer),
                               height: CVPixelBufferGetHeight(pixelBuffer))
             formatLock.lock()
