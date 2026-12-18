@@ -19,8 +19,6 @@ public final class MEPlayerItem: Sendable {
     private var formatCtx: UnsafeMutablePointer<AVFormatContext>?
     private var outputFormatCtx: UnsafeMutablePointer<AVFormatContext>?
     private var outputPacket: UnsafeMutablePointer<AVPacket>?
-    // Local CI patch: avoid double finalize of the record output context.
-    private var recordFinalized = true
     private var streamMapping = [Int: Int]()
     private var openOperation: BlockOperation?
     private var readOperation: BlockOperation?
@@ -279,15 +277,13 @@ extension MEPlayerItem {
     }
 
     func startRecord(url: URL) {
-        finalizeRecord()
+        stopRecord()
         let filename = url.isFileURL ? url.path : url.absoluteString
         var ret = avformat_alloc_output_context2(&outputFormatCtx, nil, nil, filename)
         guard let outputFormatCtx, let formatCtx else {
             KSLog(NSError(errorCode: .formatOutputCreate, avErrorCode: ret))
             return
         }
-        // Local CI patch: alloc succeeded, mark pending so write-header failure cleans up.
-        recordFinalized = false
         var index = 0
         var audioIndex: Int?
         var videoIndex: Int?
@@ -331,16 +327,10 @@ extension MEPlayerItem {
             }
         }
         avio_open(&(outputFormatCtx.pointee.pb), filename, AVIO_FLAG_WRITE)
-        // Local CI patch: FFmpeg official `avoid_negative_ts=make_zero` (ffmpeg-formats.html)
-        // shifts all streams by one shared offset so the mp4 starts at 0. Fixes leading
-        // black (~8s on non-zero-PTS streams) and wrong duration.
-        // Uses the same [String:Any].avOptions helper KSPlayer uses at MEPlayerItem L199.
-        var recordHeaderOpts = ["avoid_negative_ts": "make_zero"].avOptions
-        ret = avformat_write_header(outputFormatCtx, &recordHeaderOpts)
-        av_dict_free(&recordHeaderOpts)
+        ret = avformat_write_header(outputFormatCtx, nil)
         guard ret >= 0 else {
             KSLog(NSError(errorCode: .formatWriteHeader, avErrorCode: ret))
-            finalizeRecord()
+            avformat_close_input(&self.outputFormatCtx)
             return
         }
         outputPacket = av_packet_alloc()
@@ -674,11 +664,11 @@ extension MEPlayerItem: MediaPlayback {
     public func shutdown() {
         guard state != .closed else { return }
         state = .closed
+        av_packet_free(&outputPacket)
+        stopRecord()
         // 故意循环引用。等结束了。才释放
         let closeOperation = BlockOperation {
             Thread.current.name = (self.operationQueue.name ?? "") + "_close"
-            // Local CI patch: wait until the read thread exits before finalizing recording.
-            self.finalizeRecord()
             self.allPlayerItemTracks.forEach { $0.shutdown() }
             KSLog("清空formatCtx")
             // 自定义的协议才会av_class为空
@@ -691,7 +681,7 @@ extension MEPlayerItem: MediaPlayback {
             self.formatCtx?.pointee.interrupt_callback.opaque = nil
             self.formatCtx?.pointee.interrupt_callback.callback = nil
             avformat_close_input(&self.formatCtx)
-            // Local CI patch: output context finalized by finalizeRecord() in closeOperation.
+            avformat_close_input(&self.outputFormatCtx)
             self.duration = 0
             self.closeOperation = nil
             self.operationQueue.cancelAllOperations()
@@ -716,25 +706,9 @@ extension MEPlayerItem: MediaPlayback {
     }
 
     func stopRecord() {
-        // Local CI patch: finalize is deferred to shutdown's closeOperation.
-    }
-
-    // Local CI patch: flush moov atom and release the output context correctly.
-    private func finalizeRecord() {
-        guard !recordFinalized else { return }
-        recordFinalized = true
         if let outputFormatCtx {
             av_write_trailer(outputFormatCtx)
-            if outputFormatCtx.pointee.pb != nil {
-                avio_closep(&outputFormatCtx.pointee.pb)
-            }
-            avformat_free_context(outputFormatCtx)
-            self.outputFormatCtx = nil
         }
-        if outputPacket != nil {
-            av_packet_free(&outputPacket)
-        }
-        streamMapping.removeAll()
     }
 
     public func seek(time: TimeInterval, completion: @escaping ((Bool) -> Void)) {

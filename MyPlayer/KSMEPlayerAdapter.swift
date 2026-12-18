@@ -57,7 +57,8 @@ final class KSMEPlayerAdapter: NSObject {
     private var currentStreamURL: URL?
     private var recordURL: URL?
     private var recordStartedAt: Date?
-    private var recordPoll: DispatchSourceTimer?
+    private let recorder = NativeRecorder()
+    private var renderTap: KSRecordingRenderSourceProxy?
     private var lastThumbnailAt = Date.distantPast
     private var pipPollTimer: Timer?
     private var pipPollLastActive = false
@@ -102,6 +103,7 @@ final class KSMEPlayerAdapter: NSObject {
         layerDelegate = delegate
         let playerLayer = KSPlayerLayer(url: url, options: options, delegate: delegate)
         layer = playerLayer
+        installRecordingTapOnMain(playerLayer)
         attachOnMain(playerView: playerLayer.player.view, to: host)
         installPictureInPicturePollingOnMain()
         onState?(.connecting, nil)
@@ -121,12 +123,11 @@ final class KSMEPlayerAdapter: NSObject {
         }
         pipActive = false
         pipStarting = false
-        recordPoll?.cancel()
-        recordPoll = nil
-        if isRecordingNow, let url = recordURL { finishRecordingOnMain(url: url, startedAt: recordStartedAt, failure: "播放停止，录制提前结束") }
+        if recorder.isRecording { recorder.stop() }
         isRecordingNow = false
         recordURL = nil
         recordStartedAt = nil
+        renderTap = nil
 
         layer?.delegate = nil
         layer?.stop()
@@ -273,6 +274,34 @@ final class KSMEPlayerAdapter: NSObject {
         }
     }
 
+    // MARK: - 自研录制（tap KSPlayer 的播放输出；不改 KSPlayerCore，不调用 startRecord/stopRecord）
+
+    @MainActor
+    private func installRecordingTapOnMain(_ playerLayer: KSPlayerLayer) {
+        guard let player = playerLayer.player as? KSMEPlayer else { return }
+        let tap = KSRecordingRenderSourceProxy()
+        tap.audioUpstream = player.audioOutput.renderSource
+        tap.videoUpstream = player.videoOutput?.renderSource
+        tap.recorder = recorder
+        // 播放器后续拉帧仍先经过原 renderSource（playerItem），代理只旁路复制一份给录制器。
+        player.audioOutput.renderSource = tap
+        player.videoOutput?.renderSource = tap
+        renderTap = tap
+        recorder.onFinish = { [weak self] url, seconds, failure in
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isRecordingNow = false
+                self.recordURL = nil
+                self.recordStartedAt = nil
+                self.onRecordingFinish?(url, seconds, failure)
+                AppLog.shared.log("自研录制结束 \(url?.lastPathComponent ?? "-") failure=\(failure ?? "-")")
+            }
+        }
+        recorder.onError = { message in
+            AppLog.shared.log("自研录制错误 \(message)")
+        }
+    }
+
     func startRecording(to url: URL) -> Bool {
         guard !isRecordingNow, layer?.player is KSMEPlayer else { return false }
         Task { @MainActor [weak self] in self?.startRecordingOnMain(url) }
@@ -281,43 +310,27 @@ final class KSMEPlayerAdapter: NSObject {
 
     @MainActor
     private func startRecordingOnMain(_ url: URL) {
-        guard let player = layer?.player as? KSMEPlayer else { return }
-        player.startRecord(url: url)
+        guard !recorder.isRecording, let player = layer?.player as? KSMEPlayer else { return }
+        let size = player.videoOutput?.pixelBuffer?.size ?? renderTap?.latestVideoSize ?? .zero
+        guard size.width >= 16, size.height >= 16 else {
+            let message = "画面尺寸无效：还没收到可录制的视频帧，请等画面出现后重试"
+            AppLog.shared.log("自研录制错误 \(message)")
+            onRecordingFinish?(nil, 0, message)
+            return
+        }
+        let audioFormat = renderTap?.latestAudioFormat
+        let bitrate = UserDefaults.standard.object(forKey: "recordBitrate") == nil
+            ? 4_000_000 : UserDefaults.standard.integer(forKey: "recordBitrate")
+        guard recorder.start(path: url, size: size, audioFormat: audioFormat, bitrate: bitrate) else { return }
         recordURL = url
         recordStartedAt = Date()
         isRecordingNow = true
-        AppLog.shared.log("KSMEPlayer 文件级录制开始 \(url.lastPathComponent)")
-        startRecordPollingOnMain()
+        AppLog.shared.log("自研录制开始 \(url.lastPathComponent) \(Int(size.width))x\(Int(size.height)) audio=\(audioFormat != nil)")
     }
 
     func stopRecording() {
-        Task { @MainActor [weak self] in self?.stopRecordingOnMain() }
-    }
-
-    @MainActor
-    private func stopRecordingOnMain() {
-        guard isRecordingNow, let url = recordURL, let streamURL = currentStreamURL else { return }
-        let started = recordStartedAt
-        let route = lastRoute
-        let hostView = host
-        // 先翻转标志，避免 stopOnMain / 重复点击再次收尾。
-        isRecordingNow = false
-        recordPoll?.cancel()
-        recordPoll = nil
-        recordURL = nil
-        recordStartedAt = nil
-        // KSPlayer 的文件级录制由读线程直接写 AVFormatContext：读线程仍在跑时调用
-        // stoptRecord() 会与 av_interleaved_write_frame 并发，真机上直接崩溃。
-        // KSPlayerLayer.stop() -> player.shutdown() 先把 state 置 .closed 让读线程退出，
-        // 再由 shutdown 内部唯一一次 av_write_trailer，这是唯一安全的收尾路径。
-        stopOnMain()
-        let seconds = started.map { Date().timeIntervalSince($0) } ?? 0
-        onRecordingFinish?(url, seconds, nil)
-        AppLog.shared.log("KSMEPlayer 文件级录制结束 \(url.lastPathComponent) failure=-")
-        // 录制收尾会停掉播放，这里按原 URL 重启直播（直播从当前边缘继续）。
-        if let hostView {
-            startOnMain(url: streamURL, host: hostView, route: route)
-        }
+        recorder.stop()
+        AppLog.shared.log("自研录制停止请求")
     }
 
     @MainActor
@@ -335,30 +348,6 @@ final class KSMEPlayerAdapter: NSObject {
             view.trailingAnchor.constraint(equalTo: host.trailingAnchor),
             view.bottomAnchor.constraint(equalTo: host.bottomAnchor),
         ])
-    }
-
-    @MainActor
-    private func startRecordPollingOnMain() {
-        let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + 1, repeating: 1)
-        timer.setEventHandler { [weak self] in
-            guard let self, self.isRecordingNow, let url = self.recordURL else { return }
-            let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue ?? 0
-            if size > 0 { AppLog.shared.log("KSMEPlayer 录制文件 \(size) bytes") }
-        }
-        timer.resume()
-        recordPoll = timer
-    }
-
-    @MainActor
-    private func finishRecordingOnMain(url: URL, startedAt: Date?, failure: String?) {
-        guard isRecordingNow else { return }
-        isRecordingNow = false
-        recordPoll?.cancel()
-        recordPoll = nil
-        let seconds = startedAt.map { Date().timeIntervalSince($0) } ?? 0
-        onRecordingFinish?(url, seconds, failure)
-        AppLog.shared.log("KSMEPlayer 文件级录制结束 \(url.lastPathComponent) failure=\(failure ?? "-")")
     }
 
     @MainActor

@@ -33,6 +33,8 @@ final class NativeRecorder {
     private let queue = DispatchQueue(label: "nativerecorder")
     private var sessionStarted = false
     private var baseTime: CMTime = .zero
+    /// 显式媒体时间戳（KSPlayer 输出帧的流时基 PTS）用的公共起点；与旧内核的主机时间路径互不影响。
+    private var mediaBaseTime: CMTime = .invalid
     private var lastVideoTime: CMTime = .zero
     private var lastAudioTime: CMTime = .zero
 
@@ -129,6 +131,7 @@ final class NativeRecorder {
                 frameCount = 0
                 sessionStarted = true
                 baseTime = CMTime(value: Int64(CACurrentMediaTime() * 1000), timescale: 1000)
+                mediaBaseTime = .invalid
                 lastVideoTime = .zero
                 lastAudioTime = .zero
                 isRecording = true
@@ -197,6 +200,54 @@ final class NativeRecorder {
                 self.lastAudioTime = CMTimeAdd(t, dur)
             }
         }
+    }
+
+    // MARK: 写入（显式媒体 PTS：供 KSPlayer 输出 tap 使用）
+
+    /// 送一帧画面，按媒体 PTS（音视频同一流时间轴）排期；录制器把首个收到的媒体 PTS 归一化为 0。
+    func append(pixelBuffer: CVPixelBuffer, at mediaTime: CMTime) {
+        guard isRecording else { return }
+        queue.async { [weak self] in
+            guard let self = self, self.isRecording, let adaptor = self.adaptor,
+                  let input = self.videoInput, input.isReadyForMoreMediaData else { return }
+
+            let t = self.normalizedMediaTime(mediaTime, previous: self.lastVideoTime)
+            self.lastVideoTime = t
+            guard let pb = self.normalizedPixelBuffer(pixelBuffer) else { return }
+            if adaptor.append(pb, withPresentationTime: t) {
+                self.frameCount += 1
+            }
+        }
+    }
+
+    /// 送一段 PCM，按媒体 PTS 排期（AudioFrame 的流时间基换算后的时间）。
+    func append(audio buffer: AVAudioPCMBuffer, at mediaTime: CMTime) {
+        guard isRecording else { return }
+        queue.async { [weak self] in
+            guard let self = self, self.isRecording, let input = self.audioInput,
+                  input.isReadyForMoreMediaData else { return }
+
+            let t = self.normalizedMediaTime(mediaTime, previous: self.lastAudioTime)
+            guard let sb = Self.makeSampleBuffer(from: buffer, at: t) else { return }
+            if input.append(sb) {
+                let dur = CMTime(value: CMTimeValue(buffer.frameLength),
+                                 timescale: CMTimeScale(buffer.format.sampleRate))
+                self.lastAudioTime = CMTimeAdd(t, dur)
+            }
+        }
+    }
+
+    /// 首帧媒体 PTS 作为 0 点；之后按 PTS 差值排期，并保证同一轨单调递增（重复/回退只补 1ms，不改内容顺序）。
+    private func normalizedMediaTime(_ mediaTime: CMTime, previous: CMTime) -> CMTime {
+        if !mediaBaseTime.isValid {
+            mediaBaseTime = mediaTime.isValid ? mediaTime : .zero
+        }
+        var t = mediaTime.isValid ? CMTimeSubtract(mediaTime, mediaBaseTime) : previous
+        if t < .zero { t = .zero }
+        if t <= previous {
+            t = CMTimeAdd(previous, CMTime(value: 1, timescale: 1000))
+        }
+        return t
     }
 
     // MARK: 结束
