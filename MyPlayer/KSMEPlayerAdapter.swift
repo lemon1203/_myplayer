@@ -65,6 +65,8 @@ final class KSMEPlayerAdapter: NSObject {
     private var pipDelegate: KSAdapterPictureInPictureDelegate?
     private var pipActive = false
     private var pipStarting = false
+    private var backgroundPlayOverridden = false
+    private var previousCanBackgroundPlay = false
 
     func start(url: URL, host: SBDisplayView, route: String) {
         Task { @MainActor [weak self] in self?.startOnMain(url: url, host: host, route: route) }
@@ -101,11 +103,14 @@ final class KSMEPlayerAdapter: NSObject {
         let delegate = KSAdapterLayerDelegate()
         delegate.adapter = self
         layerDelegate = delegate
-        let playerLayer = KSPlayerLayer(url: url, options: options, delegate: delegate)
+        // 先不自动播放：等录制 tap、自研 PiP 控制器都安装好后再 play()，
+        // 保证 canStartPictureInPictureAutomaticallyFromInline 在播放开始前已设置（Apple PiP 文档）。
+        let playerLayer = KSPlayerLayer(url: url, isAutoPlay: false, options: options, delegate: delegate)
         layer = playerLayer
         installRecordingTapOnMain(playerLayer)
         installPictureInPictureOnMain(playerLayer)
         attachOnMain(playerView: playerLayer.player.view, to: host)
+        playerLayer.play()
         onState?(.connecting, nil)
         onPlaying?(true)
         AppLog.shared.log("KSMEPlayer 内核开播 \(String(url.absoluteString.stableHash.prefix(16)))")
@@ -126,6 +131,7 @@ final class KSMEPlayerAdapter: NSObject {
         pipDelegate = nil
         pipActive = false
         pipStarting = false
+        restoreBackgroundPlayIfNeeded()
         if recorder.isRecording { recorder.stop() }
         isRecordingNow = false
         recordURL = nil
@@ -231,6 +237,11 @@ final class KSMEPlayerAdapter: NSObject {
         controller.canStartPictureInPictureAutomaticallyFromInline = autoBg
         pipController = controller
         pipDelegate = delegate
+        if autoBg {
+            // 后台自动 PiP 由系统接管；KSPlayerLayer.enterBackground 看不到我们的 AVPictureInPictureController，
+            // 会误判为未开 PiP 而 pause()；用 KSPlayer 既有开关让它走空的 enterBackground()，PiP 结束后恢复。
+            enableBackgroundPlayForPiP()
+        }
         AppLog.shared.log("自研 PiP 控制器已绑定 displayLayer")
     }
 
@@ -290,6 +301,7 @@ final class KSMEPlayerAdapter: NSObject {
             guard let self else { return }
             self.pipActive = true
             self.pipStarting = false
+            self.enableBackgroundPlayForPiP()
             AppLog.shared.log("自研 PiP 已启动")
             self.onPictureInPictureStarted?()
         }
@@ -301,6 +313,7 @@ final class KSMEPlayerAdapter: NSObject {
             let wasActive = self.pipActive || self.pipStarting
             self.pipActive = false
             self.pipStarting = false
+            self.restoreBackgroundPlayIfNeeded()
             if wasActive {
                 AppLog.shared.log("自研 PiP 已结束")
                 self.onPictureInPictureStopped?()
@@ -313,10 +326,27 @@ final class KSMEPlayerAdapter: NSObject {
             guard let self else { return }
             self.pipActive = false
             self.pipStarting = false
-            let message = "画中画启动失败：\(error.localizedDescription)。请确认系统画中画权限开启后重试"
+            self.restoreBackgroundPlayIfNeeded()
+            let message = "画中画启动失败：\(error.localizedDescription)"
             AppLog.shared.log("自研 PiP \(message)")
             self.onPictureInPictureFailed?(message)
         }
+    }
+
+    @MainActor
+    private func enableBackgroundPlayForPiP() {
+        if !backgroundPlayOverridden {
+            previousCanBackgroundPlay = KSOptions.canBackgroundPlay
+            backgroundPlayOverridden = true
+        }
+        KSOptions.canBackgroundPlay = true
+    }
+
+    @MainActor
+    private func restoreBackgroundPlayIfNeeded() {
+        guard backgroundPlayOverridden else { return }
+        KSOptions.canBackgroundPlay = previousCanBackgroundPlay
+        backgroundPlayOverridden = false
     }
 
     func pipRestoreUserInterface(completionHandler: @escaping (Bool) -> Void) {

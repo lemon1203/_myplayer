@@ -34,7 +34,9 @@ final class LivePlayerController: ObservableObject {
         self.player = player
         player.onPictureInPictureStarted = { [weak self] in
             DispatchQueue.main.async {
-                guard let self, self.pipExitRequested else { return }
+                guard let self else { return }
+                // Apple PiP 已真正开始（含系统自动 PiP）：标记本次离开是为了把播放器留给 PiP，再关闭全屏页回媒体库。
+                self.pipExitRequested = true
                 self.onPiPExitStarted?()
             }
         }
@@ -418,11 +420,8 @@ struct LiveStreamView: View {
             // 录制落盘等异步结果就在当前可见的直播页显示，不再让位于 RootView 的 HUD 抢走。
             showToast(msg, seconds: 3)
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
-            guard !adopted, backgroundAutoPiP, !ctl.pipExitRequested,
-                  ctl.player.pipSupported, ctl.isPlaying else { return }
-            requestPictureInPictureAndExit()
-        }
+        // 后台自动 PiP 交给 Apple 的 canStartPictureInPictureAutomaticallyFromInline；
+        // 不在 willResignActive 里手动 startPictureInPicture（切后台瞬间手动启动会被系统拒绝，且与系统自动 PiP 竞态）。
     }
 
     /// 统一 PiP 出口：标记退出意图（onDisappear 不 stop 播放器），再启动画中画。
