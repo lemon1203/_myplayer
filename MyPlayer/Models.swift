@@ -54,7 +54,7 @@ struct AppMessage: Identifiable, Codable, Equatable {
     var date: Date = Date()
 }
 
-struct StreamItem: Identifiable, Codable, Equatable {
+struct StreamItem: Identifiable, Codable, Equatable, Hashable {
     var id: UUID = UUID()
 
     // 核心

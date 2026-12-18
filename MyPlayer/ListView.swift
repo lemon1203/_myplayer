@@ -14,6 +14,7 @@ struct PlatformGroup: Identifiable {
 struct MediaView: View {
     @EnvironmentObject var store: StreamStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Binding var nativePath: [StreamItem]
 
     @State private var showAdd = false
     @State private var editingItem: StreamItem?
@@ -22,7 +23,6 @@ struct MediaView: View {
     @StateObject private var toastCtl = UndoToastController()
     @State private var gridColumns = 3
     @State private var showNativeMatrix = false
-    @State private var playingNative: StreamItem?
     @State private var playingAV: StreamItem?
     @State private var showHiddenMode = false
     @State private var editMode = false
@@ -211,14 +211,6 @@ struct MediaView: View {
                     ? 2 : UserDefaults.standard.integer(forKey: "matrixColumns")
                 return max(2, min(3, n))
             }()).environmentObject(store)
-        }
-        .fullScreenCover(item: $playingNative) { item in
-            LiveStreamView(item: item, onSwitchToAV: { avItem in
-                playingNative = nil
-                playingAV = avItem
-            }, onRequestClose: {
-                playingNative = nil
-            }).environmentObject(store)
         }
         .fullScreenCover(item: $playingAV) { item in
             AVStreamView(item: item).environmentObject(store)
@@ -643,7 +635,6 @@ struct MediaView: View {
                         showNativeMatrix = true
                         return
                     }
-                    playingNative = nil
                     playingAV = nil
                     store.markPlayed(item)
                     let route = StreamRouting.route(for: item.url)
@@ -651,7 +642,7 @@ struct MediaView: View {
                     StreamProbe.probe(item.url) { ok in
                         if !ok { flash("地址暂时连不上，仍尝试播放") }
                         if route.isNativeLive {
-                            playingNative = item
+                            nativePath.append(item)
                         } else {
                             playingAV = item
                         }

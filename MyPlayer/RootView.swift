@@ -12,6 +12,9 @@ struct RootView: View {
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
     @ObservedObject private var tm = ThemeManager.shared
     @State private var tab: HomeTab = .media
+    /// 正常直播播放页：按 KSPlayer SwiftUI Demo（TracyApp/ContentView）用 NavigationStack push，
+    /// 让 KSPlayer 原生 PiP 的 navigationController.pop/push 与 SwiftUI 状态保持同步。
+    @State private var mediaPath: [StreamItem] = []
 
     enum HomeTab: Hashable {
         case media, record, shot, settings
@@ -20,7 +23,20 @@ struct RootView: View {
     var body: some View {
         TabView(selection: $tab) {
             Tab("媒体", systemImage: "play.tv.fill", value: HomeTab.media) {
-                tabPage { MediaView() }
+                NavigationStack(path: $mediaPath) {
+                    tabPage { MediaView(nativePath: $mediaPath) }
+                        .navigationDestination(for: StreamItem.self) { item in
+                            LiveStreamView(item: item,
+                                           onSwitchToAV: { avItem in
+                                               mediaPath.removeAll()
+                                               DispatchQueue.main.async { store.pendingAVPlayback = avItem }
+                                           },
+                                           onRequestClose: {
+                                               if !mediaPath.isEmpty { mediaPath.removeLast() }
+                                           })
+                                .toolbar(.hidden, for: .tabBar)
+                        }
+                }
             }
             Tab("录像", systemImage: "video.fill", value: HomeTab.record) {
                 tabPage { RecordsView() }
