@@ -102,6 +102,10 @@ final class KSMEPlayerAdapter: NSObject {
             ? false : d.bool(forKey: "backgroundAutoPiP")
         // 完整使用 KSPlayer 既有 PiP 开关（KSPlayerLayer.readyToPlay 会把它转给 player.pipController）。
         options.canStartPictureInPictureAutomaticallyFromInline = autoBg
+        // 与 iPlayer 对齐：系统“自动开启画中画”只是全局能力，App 自己的后台自动画中画关闭时
+        // 不自动 PiP，但直播应继续后台音频播放（项目 Info.plist 已有 UIBackgroundModes audio）。
+        // KSPlayerLayer.enterBackground 默认 canBackgroundPlay=false 会 pause，这里打开其既有后台播放路径。
+        KSOptions.canBackgroundPlay = true
 
         let delegate = KSAdapterLayerDelegate()
         delegate.adapter = self
