@@ -1,6 +1,13 @@
 import SwiftUI
 import UIKit
 
+/// UIKit 宿主控制器：让 SwiftUI 播放页的状态栏隐藏真正作用到 presented VC（与之前 fullScreenCover 布局一致，
+/// 避免顶部中央时间/网速胶囊被状态栏/Dynamic Island 遮住）。
+final class PlayerHostingController<Content: View>: UIHostingController<Content> {
+    override var prefersStatusBarHidden: Bool { true }
+    override var preferredStatusBarUpdateAnimation: UIStatusBarAnimation { .fade }
+}
+
 /// 正常直播播放页的 UIKit 宿主呈现器。
 ///
 /// 为什么不用 SwiftUI `.fullScreenCover`：KSPlayer 原生 PiP 的 `KSPictureInPictureController.start(view:)`
@@ -28,8 +35,9 @@ final class NativeLivePresenter {
                 self?.dismiss(animated: true)
             }
         ).environmentObject(store)
-        let host = UIHostingController(rootView: root)
+        let host = PlayerHostingController(rootView: root)
         host.modalPresentationStyle = .fullScreen
+        host.modalPresentationCapturesStatusBarAppearance = true
         host.view.backgroundColor = .black
         presentedController = host
         top.present(host, animated: true)

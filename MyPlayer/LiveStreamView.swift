@@ -475,10 +475,10 @@ struct LiveStreamView: View {
     }
 
     private var timeText: String {
-        let s = Int(ctl.player.elapsedSeconds)
-        if ctl.player.isLiveStream {
-            return String(format: "%02d:%02d", s / 60, s % 60)
-        }
+        // 直播时间：用 KSMEPlayer 媒体时间轴（currentPlaybackTime，按流开播时间推进），
+        // 不是进入播放页后的墙上经过时间。
+        let raw = ctl.player.isKSBackend ? ctl.player.playbackTime : ctl.player.elapsedSeconds
+        let s = max(0, Int(raw))
         return String(format: "%02d:%02d", s / 60, s % 60)
     }
 

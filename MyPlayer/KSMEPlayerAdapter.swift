@@ -33,6 +33,7 @@ final class KSMEPlayerAdapter: NSObject {
     var onState: ((LivePlayer.State, String?) -> Void)?
     var onStats: ((Double, Int) -> Void)?
     var onSpeed: ((Double) -> Void)?
+    var onPlaybackTime: ((TimeInterval) -> Void)?
     var onMetrics: ((PlaybackMetrics) -> Void)?
     var onPlaying: ((Bool) -> Void)?
     var onThumbnail: ((UIImage) -> Void)?
@@ -359,6 +360,9 @@ final class KSMEPlayerAdapter: NSObject {
         let kbps = Double(delta) / 1024.0 / max(0.2, span)
         onStats?(fps, total)
         onSpeed?(kbps)
+        // KSPlayer 的 currentPlaybackTime 来自主时钟（audioClock/videoClock）与流时间基，
+        // 直播里反映媒体时间轴（开播时间），不是我们进入直播页的墙上时间。
+        onPlaybackTime?(layer.player.currentPlaybackTime)
         onMetrics?(metricsSnapshot(fps: fps, kbps: kbps))
 
         if now.timeIntervalSince(lastThumbnailAt) >= 2 {

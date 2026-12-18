@@ -57,6 +57,8 @@ final class LivePlayer: NSObject {
     /// 原生内核只做直播
     private(set) var isLive = true
     private(set) var elapsed: Double = 0
+    /// KSMEPlayer 媒体时间轴（直播开播时间）；由 adapter 每秒回调更新，不是进入播放页的墙上时间。
+    private(set) var playbackTime: TimeInterval = 0
     private var startedAt: Date?
     var isLiveStream: Bool { isLive }
     var elapsedSeconds: Double { elapsed }
@@ -408,6 +410,7 @@ final class LivePlayer: NSObject {
         running = true
         startedAt = Date()
         elapsed = 0
+        playbackTime = 0
         currentURL = url.absoluteString
         currentRouteName = StreamRouting.route(for: url.absoluteString).logName
         // 停止对该 URL 的后台抓封面，避免两条 RTMP 连接抢同一 token
@@ -440,6 +443,7 @@ final class LivePlayer: NSObject {
         running = true
         startedAt = Date()
         elapsed = 0
+        playbackTime = 0
         currentURL = url.absoluteString
         currentRouteName = StreamRouting.route(for: url.absoluteString).logName
         CoverFetcher.shared.cancel(url.absoluteString)
@@ -468,6 +472,7 @@ final class LivePlayer: NSObject {
             self.onStats?(fps, bytes)
         }
         ksAdapter.onSpeed = { [weak self] kbps in self?.onSpeed?(kbps) }
+        ksAdapter.onPlaybackTime = { [weak self] t in self?.playbackTime = t }
         ksAdapter.onMetrics = { [weak self] metrics in
             DispatchQueue.main.async { self?.onMetrics?(metrics) }
         }
