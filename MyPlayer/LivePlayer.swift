@@ -484,10 +484,12 @@ final class LivePlayer: NSObject {
         ksAdapter.onRecordingFinish = { [weak self] url, seconds, failure in
             self?.recorder.onFinish?(url, seconds, failure)
         }
-        let pipStarted = onPictureInPictureStarted
-        let pipFailed = onPictureInPictureFailed
-        ksAdapter.onPictureInPictureStarted = {
-            pipStarted?()
+        ksAdapter.onPictureInPictureStarted = { [weak self] in
+            guard let self else { return }
+            // 任何入口（手动按钮/返回自动/系统后台自动）启动 PiP 后都必须强持有播放器，
+            // 否则 SwiftUI fullScreenCover 关闭后 LivePlayer 释放，PiP 会立刻结束。
+            LivePlayer.pipRetainedPlayer = self
+            self.onPictureInPictureStarted?()
         }
         ksAdapter.onPictureInPictureStopped = { [weak self] in
             guard let self else { return }
@@ -500,14 +502,15 @@ final class LivePlayer: NSObject {
             }
         }
         ksAdapter.onPictureInPictureFailed = { [weak self] message in
+            guard let self else { return }
             DispatchQueue.main.async {
-                if let self, LivePlayer.pipRetainedPlayer === self {
+                if LivePlayer.pipRetainedPlayer === self {
                     LivePlayer.pipRetainedPlayer = nil
                 }
                 AppLog.shared.log(message)
                 StreamStore.shared.presentFeedback(message)
                 HUD.shared.show(message, seconds: 3)
-                pipFailed?(message)
+                self.onPictureInPictureFailed?(message)
             }
         }
         ksAdapter.onPictureInPictureRestore = { url in
@@ -708,6 +711,7 @@ final class LivePlayer: NSObject {
         LivePlayer.stopSeq += 1
         AppLog.shared.log("stop 第\(LivePlayer.stopSeq)次")
         if backend == .ksme {
+            if LivePlayer.pipRetainedPlayer === self { LivePlayer.pipRetainedPlayer = nil }
             ksAdapter.stop()
             running = false
             unregisterActivePlayback()

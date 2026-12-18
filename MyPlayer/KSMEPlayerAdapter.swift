@@ -222,12 +222,21 @@ final class KSMEPlayerAdapter: NSObject {
             AppLog.shared.log("自研 PiP 不可用：系统不支持或视频输出不存在")
             return
         }
+        // 复用 KSMEPlayer 已经暴露的底层 AVPictureInPictureController 实例（KSPictureInPictureController 继承自它），
+        // 但只使用 Apple 原生 API：自己设置 contentSource/playbackDelegate/delegate，直接调用 startPictureInPicture()；
+        // 不调用 KSPlayer 的 start(view:)（它的 UIKit present/push 逻辑与 SwiftUI 外壳冲突）。
+        // 这样 KSPlayerLayer.enterBackground 里对 player.pipController?.isPictureInPictureActive 的检查能看到真实状态，
+        // 也不会在同一 displayLayer 上再懒创建一个第二控制器。
+        guard let controller = player.pipController else {
+            AppLog.shared.log("自研 PiP 不可用：player.pipController 为空")
+            return
+        }
         let delegate = KSAdapterPictureInPictureDelegate()
         delegate.adapter = self
         let source = AVPictureInPictureController.ContentSource(
             sampleBufferDisplayLayer: videoOutput.displayLayer,
             playbackDelegate: delegate)
-        let controller = AVPictureInPictureController(contentSource: source)
+        controller.contentSource = source
         controller.delegate = delegate
         // 直播是线性内容：不提供 skip 控件。
         controller.requiresLinearPlayback = true

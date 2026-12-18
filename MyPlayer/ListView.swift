@@ -24,6 +24,8 @@ struct MediaView: View {
     @State private var showNativeMatrix = false
     @State private var playingNative: StreamItem?
     @State private var playingAV: StreamItem?
+    /// 系统从 PiP 恢复界面时，adopt 仍由 pipRetainedPlayer 持有的同一个播放器，避免重新拉流造成黑屏/缓冲。
+    @State private var restoredPiPPlayer: LivePlayer?
     @State private var showHiddenMode = false
     @State private var editMode = false
     @State private var selected: Set<UUID> = []
@@ -213,10 +215,12 @@ struct MediaView: View {
             }()).environmentObject(store)
         }
         .fullScreenCover(item: $playingNative) { item in
-            LiveStreamView(item: item, onSwitchToAV: { avItem in
+            LiveStreamView(item: item, adopting: restoredPiPPlayer, pipRestore: restoredPiPPlayer != nil, onSwitchToAV: { avItem in
+                restoredPiPPlayer = nil
                 playingNative = nil
                 playingAV = avItem
             }, onRequestClose: {
+                restoredPiPPlayer = nil
                 playingNative = nil
             }).environmentObject(store)
         }
@@ -227,6 +231,7 @@ struct MediaView: View {
             guard let raw = note.userInfo?["url"] as? String,
                   let item = store.items.first(where: { $0.url == raw }) else { return }
             AppLog.shared.log("PiP 恢复界面：重新打开直播 \(String(item.url.stableHash.prefix(8)))")
+            restoredPiPPlayer = LivePlayer.pipRetainedPlayer
             playingNative = item
         }
         .sheet(item: $editingItem) { it in
@@ -649,6 +654,7 @@ struct MediaView: View {
                         showNativeMatrix = true
                         return
                     }
+                    restoredPiPPlayer = nil
                     playingNative = nil
                     playingAV = nil
                     store.markPlayed(item)
@@ -657,6 +663,7 @@ struct MediaView: View {
                     StreamProbe.probe(item.url) { ok in
                         if !ok { flash("地址暂时连不上，仍尝试播放") }
                         if route.isNativeLive {
+                            restoredPiPPlayer = nil
                             playingNative = item
                         } else {
                             playingAV = item

@@ -95,6 +95,8 @@ struct LiveStreamView: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var ctl: LivePlayerController
     private let adopted: Bool
+    /// 从 PiP 恢复：adopt 同一个 LivePlayer 继续播放，但关闭本页时按普通播放页停止，而不是按矩阵格保留。
+    private let isPiPRestore: Bool
     private let onSwitchToAV: ((StreamItem) -> Void)?
     private let onItemChanged: ((StreamItem) -> Void)?
     /// 显式关闭回调：PiP 恢复出来的播放页是 KSPlayer 用 UIKit present 的，
@@ -134,11 +136,13 @@ struct LiveStreamView: View {
 
     init(item: StreamItem, adopting player: LivePlayer? = nil,
          displayOverride: UIView? = nil,
+         pipRestore: Bool = false,
          onSwitchToAV: ((StreamItem) -> Void)? = nil,
          onItemChanged: ((StreamItem) -> Void)? = nil,
          onRequestClose: (() -> Void)? = nil) {
         self.item = item
         self.adopted = (player != nil)
+        self.isPiPRestore = pipRestore
         self.onSwitchToAV = onSwitchToAV
         self.onItemChanged = onItemChanged
         self.onRequestClose = onRequestClose
@@ -389,7 +393,7 @@ struct LiveStreamView: View {
             ctl.player.disableNowPlaying()
             if recording { ctl.player.stopRecording() }
             // 从矩阵"领养"的播放器：返回矩阵时不能停，那格还要继续播
-            guard !adopted else {
+            guard !adopted || isPiPRestore else {
                 // displayView 从单播页移回矩阵格，layer 内容会被清空，flush 一次让它重新接收帧
                 DispatchQueue.main.async {
                     if let layer = ctl.player.displayView.layer as? AVSampleBufferDisplayLayer {
