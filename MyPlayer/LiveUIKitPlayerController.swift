@@ -55,6 +55,7 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
     private var moreMenuPage: MoreMenuPage = .root
     private var showMoreMenu = false
     private var showPlaylist = false
+    private var playlistCoordinator: LivePlaylistSheetCoordinator?
     private var showDebug = false
     private var playbackRate: Float = 1
 
@@ -72,6 +73,8 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
         return formatter
     }()
+    private static let moreMenuWidth: CGFloat = 254
+    private static let moreMenuRowHeight: CGFloat = 46
 
     // MARK: 视图
     private let gestureLayer = UIView()
@@ -100,11 +103,17 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
     private let reconnectButton = UIButton(type: .system)
     private let errorBackButton = UIButton(type: .system)
     private let menuScrim = UIControl()
+    private let menuParentDim = UIView()
     private let menuPanel = UIView()
     private let menuGlass = LiveGlassSurfaceView(radiusRule: .fixed(28))
     private let menuScroll = UIScrollView()
     private let menuContentView = UIView()
     private var menuContentHeight: CGFloat = 0
+    private let menuChildPanel = UIView()
+    private let menuChildGlass = LiveGlassSurfaceView(radiusRule: .fixed(28))
+    private let menuChildScroll = UIScrollView()
+    private let menuChildContentView = UIView()
+    private var menuChildContentHeight: CGFloat = 0
     private let debugPanel = UIView()
     private let debugGlass = LiveGlassSurfaceView(radiusRule: .fixed(24))
     private let debugTitleIcon = UIImageView()
@@ -170,7 +179,7 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
         }
     }
 
-    override var prefersStatusBarHidden: Bool { true }
+    override var prefersStatusBarHidden: Bool { !controlsVisible }
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
         AppDelegate.allowRotation ? .allButUpsideDown : AppDelegate.manualOrientation
@@ -495,38 +504,37 @@ extension LiveUIKitPlayerController {
         topBar.frame = CGRect(x: 16, y: safeTop + 4, width: max(0, bounds.width - 32), height: 44)
         backButton.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
         moreButton.frame = CGRect(x: max(0, topBar.bounds.width - 44), y: 0, width: 44, height: 44)
-        let capsuleFit = capsuleLabel.sizeThatFits(CGSize(width: 230, height: 40))
-        let capsuleWidth = min(230, max(150, ceil(capsuleFit.width)))
-        timeCapsule.frame = CGRect(x: (topBar.bounds.width - capsuleWidth) / 2, y: 4, width: capsuleWidth, height: 36)
+        let capsuleMaxWidth = min(300, max(150, topBar.bounds.width - 44 * 2 - 20))
+        let capsuleFit = capsuleLabel.sizeThatFits(CGSize(width: capsuleMaxWidth, height: 40))
+        let capsuleWidth = min(capsuleMaxWidth, max(150, ceil(capsuleFit.width)))
+        // 胶囊与两边 44pt 圆钮同高、顶部齐平。
+        timeCapsule.frame = CGRect(x: (topBar.bounds.width - capsuleWidth) / 2, y: 0, width: capsuleWidth, height: 44)
         capsuleGlass.frame = timeCapsule.bounds
         capsuleLabel.frame = timeCapsule.bounds
 
-        let spacing: CGFloat = 6
-        let padding: CGFloat = 8
-        let dockHeight: CGFloat = 56
-        let preferredWeights: [CGFloat] = [recording ? 104 : 44, 44, 44, 44, 44]
-        let weightSum = preferredWeights.reduce(0, +)
-        let preferredDockWidth = weightSum + spacing * CGFloat(preferredWeights.count - 1) + padding * 2
-        let dockWidth = min(max(0, bounds.width - 24), preferredDockWidth)
-        let availableForButtons = max(0, dockWidth - padding * 2 - spacing * CGFloat(preferredWeights.count - 1))
-        let scale = weightSum > 0 ? availableForButtons / weightSum : 0
-        let dockX = (bounds.width - dockWidth) / 2
-        let dockY = bounds.height - safeBottom - 10 - dockHeight
+        // 严格对齐原 SwiftUI bottomBar：左右各 18pt、胶囊内左右各 4pt、上下各 8pt；
+        // 五个按钮等宽平分，不随录制状态改变 dock 大小或挤动图标。
+        let dockHeight: CGFloat = 60
+        let dockWidth = max(0, bounds.width - Theme.hPad * 2)
+        let dockX = Theme.hPad
+        let anchorCenter = DockLayout.anchorCenterFromBottom(inset: safeBottom)
+        let dockY = bounds.height - anchorCenter - dockHeight / 2
         bottomDock.frame = CGRect(x: dockX, y: dockY, width: dockWidth, height: dockHeight)
         dockGlass.frame = bottomDock.bounds
-        var buttonX = padding
-        let buttonY = (dockHeight - 44) / 2
+        let innerInset: CGFloat = 4
+        let buttonWidth = max(0, (dockWidth - innerInset * 2) / CGFloat(dockButtons.count))
+        var buttonX = innerInset
+        let buttonY: CGFloat = 8
         for (index, button) in dockButtons.enumerated() {
-            let buttonWidth = preferredWeights[index] * scale
             button.frame = CGRect(x: buttonX, y: buttonY, width: buttonWidth, height: 44)
-            buttonX += buttonWidth + spacing
+            buttonX += buttonWidth
         }
 
         let leftSize = leftStack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
         let leftHeight = min(98, ceil(leftSize.height))
-        let leftBottom = dockY - 12
-        leftStack.frame = CGRect(x: 16, y: max(safeTop + 62, leftBottom - leftHeight), width: 44, height: leftHeight)
-        lockOnlyButton.frame = CGRect(x: 16, y: leftBottom - 44, width: 44, height: 44)
+        // 对齐旧 LiveStreamView / 录像回放页：锁定/播列表、解锁钮都固定在左侧垂直中心。
+        leftStack.frame = CGRect(x: 16, y: (bounds.height - leftHeight) / 2, width: 44, height: leftHeight)
+        lockOnlyButton.frame = CGRect(x: 16, y: (bounds.height - 44) / 2, width: 44, height: 44)
 
         errorDim.frame = bounds
         if !errorStack.isHidden {
@@ -627,6 +635,8 @@ private extension LiveUIKitPlayerController {
         capsuleLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
         capsuleLabel.backgroundColor = .clear
         capsuleLabel.layer.cornerRadius = 0
+        capsuleLabel.numberOfLines = 1
+        capsuleLabel.lineBreakMode = .byClipping
         capsuleLabel.isUserInteractionEnabled = false
         capsuleLabel.accessibilityLabel = "时间和网速"
         timeCapsule.backgroundColor = .clear
@@ -728,6 +738,26 @@ private extension LiveUIKitPlayerController {
         menuScroll.addSubview(menuContentView)
         menuPanel.isHidden = true
         view.addSubview(menuPanel)
+        menuParentDim.backgroundColor = UIColor.black.withAlphaComponent(0.34)
+        menuParentDim.layer.cornerRadius = 28
+        menuParentDim.layer.cornerCurve = .continuous
+        menuParentDim.clipsToBounds = true
+        menuParentDim.isUserInteractionEnabled = false
+        menuParentDim.isHidden = true
+        view.addSubview(menuParentDim)
+
+        menuChildPanel.backgroundColor = .clear
+        menuChildPanel.clipsToBounds = false
+        menuChildPanel.addSubview(menuChildGlass)
+        menuChildScroll.showsVerticalScrollIndicator = true
+        menuChildScroll.alwaysBounceVertical = false
+        menuChildScroll.clipsToBounds = true
+        menuChildScroll.layer.cornerRadius = 28
+        menuChildScroll.layer.cornerCurve = .continuous
+        menuChildPanel.addSubview(menuChildScroll)
+        menuChildScroll.addSubview(menuChildContentView)
+        menuChildPanel.isHidden = true
+        view.addSubview(menuChildPanel)
 
         debugPanel.backgroundColor = .clear
         debugPanel.clipsToBounds = false
@@ -790,9 +820,13 @@ private extension LiveUIKitPlayerController {
     }
 
     func styleCircleButton(_ button: UIButton, symbol: String, label: String) {
+        button.overrideUserInterfaceStyle = .dark
         button.tintColor = .white
-        LiveGlassSurfaceView.install(on: button, radiusRule: .capsule)
-        button.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)), for: .normal)
+        var config = UIButton.Configuration.glass()
+        config.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold))
+        config.baseForegroundColor = .white
+        config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
+        button.configuration = config
         button.accessibilityLabel = label
     }
 
@@ -805,10 +839,18 @@ private extension LiveUIKitPlayerController {
     }
 
     func styleTextButton(_ button: UIButton, title: String, prominent: Bool) {
-        button.setTitle(title, for: .normal)
-        button.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
-        button.setTitleColor(prominent ? UIColor(red: 0.25, green: 0.88, blue: 0.58, alpha: 1) : .white, for: .normal)
-        LiveGlassSurfaceView.install(on: button, radiusRule: .capsule)
+        button.overrideUserInterfaceStyle = .dark
+        button.tintColor = .white
+        var config = UIButton.Configuration.glass()
+        config.title = title
+        config.baseForegroundColor = prominent ? UIColor(red: 0.25, green: 0.88, blue: 0.58, alpha: 1) : .white
+        config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16)
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var outgoing = incoming
+            outgoing.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
+            return outgoing
+        }
+        button.configuration = config
         button.accessibilityLabel = title
     }
 }
@@ -835,21 +877,30 @@ extension LiveUIKitPlayerController {
         // 真机已证实 currentPlaybackTime 从打开链接起算；胶囊改取同一主时钟未减 start_time 的原始值，
         // 其是否等于 iPlayer 的“开播时间”由同一份日志/调试面板中的 raw、origin、relative 对照确认。
         let raw = player.isKSBackend ? player.rawMediaClockTime : player.elapsedSeconds
-        guard raw.isFinite else { return "0:00:00" }
+        guard raw.isFinite else { return "00:00" }
         let n = max(0, Int(raw))
-        let hours = n / 3600
-        let minutes = (n % 3600) / 60
-        let seconds = n % 60
-        return String(format: "%d:%02d:%02d", hours, minutes, seconds)
+        if n >= 3600 {
+            return String(format: "%d:%02d:%02d", n / 3600, (n % 3600) / 60, n % 60)
+        }
+        return String(format: "%02d:%02d", n / 60, n % 60)
     }
 
     private func refreshCapsule() {
-        capsuleLabel.text = String(format: "%@  ↓ %.0f KB/s", liveTimeText, speed)
+        let text = String(format: "%@  ↓ %.0f KB/s", liveTimeText, speed)
+        guard capsuleLabel.text != text else { return }
+        capsuleLabel.text = text
+        if view.bounds.width > 0 {
+            // 首次进入时文字会从 0 增长到完整时间/实时网速；随内容重排，避免沿用首次短文本的宽度导致截断。
+            view.setNeedsLayout()
+            view.layoutIfNeeded()
+        }
     }
 
     private func updateLockButton() {
         let symbol = gesturesEnabled ? "lock.open" : "lock.fill"
-        lockButton.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)), for: .normal)
+        var config = lockButton.configuration
+        config?.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold))
+        lockButton.configuration = config
         lockButton.accessibilityLabel = gesturesEnabled ? "锁定手势" : "解锁手势"
     }
 
@@ -956,6 +1007,14 @@ extension LiveUIKitPlayerController {
             chrome.alpha = 1
             chrome.isHidden = !visible
             chrome.isUserInteractionEnabled = visible
+        }
+        // 对齐录像回放页的控件/chrome 联动：控件显示时状态栏显示，控件隐藏时状态栏同步隐藏。
+        if animated {
+            UIView.animate(withDuration: 0.2) {
+                self.setNeedsStatusBarAppearanceUpdate()
+            }
+        } else {
+            setNeedsStatusBarAppearanceUpdate()
         }
         if showDebug {
             // 调试面板跟随控件显隐：有按钮时位于顶栏下方居中，按钮隐藏后平滑上移到顶部。
@@ -1177,6 +1236,8 @@ extension LiveUIKitPlayerController {
         hideControlsTask = nil
         moreMenuPage = .root
         rebuildMoreMenu()
+        menuParentDim.isHidden = true
+        menuChildPanel.isHidden = true
         showMoreMenu = true
         menuScrim.isHidden = false
         menuPanel.isHidden = false
@@ -1195,6 +1256,9 @@ extension LiveUIKitPlayerController {
         moreMenuPage = .root
         menuScrim.isHidden = true
         menuPanel.isHidden = true
+        menuPanel.isUserInteractionEnabled = true
+        menuParentDim.isHidden = true
+        menuChildPanel.isHidden = true
     }
 
     private func chooseFill(_ index: Int) {
@@ -1222,8 +1286,18 @@ extension LiveUIKitPlayerController {
     }
 
     private func switchMoreMenuPage(_ page: MoreMenuPage) {
-        moreMenuPage = page
-        rebuildMoreMenu()
+        if page == .root {
+            moreMenuPage = .root
+            menuPanel.isUserInteractionEnabled = true
+            menuParentDim.isHidden = true
+            menuChildPanel.isHidden = true
+        } else {
+            moreMenuPage = page
+            rebuildChildMenu()
+            menuPanel.isUserInteractionEnabled = false
+            menuParentDim.isHidden = false
+            menuChildPanel.isHidden = false
+        }
         view.setNeedsLayout()
         view.layoutIfNeeded()
     }
@@ -1270,106 +1344,79 @@ extension LiveUIKitPlayerController {
         if controlsVisible { scheduleControlsHide() }
     }
 
+    private func makeMenuRow(width: CGFloat, y: CGFloat, icon: String, title: String,
+                             checked: Bool? = nil, chevron: String? = nil,
+                             handler: @escaping () -> Void) -> UIButton {
+        let button = UIButton(type: .system)
+        let rowHeight = Self.moreMenuRowHeight
+        button.frame = CGRect(x: 0, y: y, width: width, height: rowHeight)
+        button.backgroundColor = .clear
+        button.accessibilityLabel = title
+        button.addAction(UIAction { _ in handler() }, for: .touchUpInside)
+
+        var iconX: CGFloat = 18
+        var titleX: CGFloat = 56
+        if let checked {
+            let check = UIImageView(image: checked ? UIImage(systemName: "checkmark",
+                                                              withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)) : nil)
+            check.tintColor = .white
+            check.contentMode = .center
+            check.frame = CGRect(x: 10, y: (rowHeight - 28) / 2, width: 24, height: 28)
+            button.addSubview(check)
+            iconX = 42
+            titleX = 80
+        }
+
+        let iconView = UIImageView(image: UIImage(systemName: icon,
+                                                  withConfiguration: UIImage.SymbolConfiguration(pointSize: 21, weight: .medium)))
+        iconView.tintColor = UIColor.white.withAlphaComponent(0.96)
+        iconView.contentMode = .scaleAspectFit
+        iconView.frame = CGRect(x: iconX, y: (rowHeight - 24) / 2, width: 24, height: 24)
+        button.addSubview(iconView)
+
+        let trailing: CGFloat = chevron == nil ? 14 : 42
+        let label = UILabel(frame: CGRect(x: titleX, y: 0, width: width - titleX - trailing, height: rowHeight))
+        label.text = title
+        label.font = .systemFont(ofSize: 17, weight: .regular)
+        label.textColor = .white
+        label.lineBreakMode = .byTruncatingTail
+        button.addSubview(label)
+
+        if let chevron {
+            let arrow = UIImageView(image: UIImage(systemName: chevron,
+                                                   withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)))
+            arrow.tintColor = UIColor.white.withAlphaComponent(0.88)
+            arrow.contentMode = .center
+            arrow.frame = CGRect(x: width - 34, y: (rowHeight - 18) / 2, width: 18, height: 18)
+            button.addSubview(arrow)
+        }
+        return button
+    }
+
     private func rebuildMoreMenu() {
         menuContentView.subviews.forEach { $0.removeFromSuperview() }
-        let width: CGFloat = 260
-        var y: CGFloat = 6
-
-        func addRow(_ icon: String, _ title: String, checked: Bool? = nil,
-                    chevron: String? = nil, handler: @escaping () -> Void) {
-            let button = UIButton(type: .system)
-            button.frame = CGRect(x: 0, y: y, width: width, height: 52)
-            button.backgroundColor = .clear
-            button.accessibilityLabel = title
-            button.addAction(UIAction { _ in handler() }, for: .touchUpInside)
-            menuContentView.addSubview(button)
-
-            var iconX: CGFloat = 18
-            var titleX: CGFloat = 56
-            if let checked {
-                let check = UIImageView(image: checked ? UIImage(systemName: "checkmark",
-                                                                  withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)) : nil)
-                check.tintColor = .white
-                check.contentMode = .center
-                check.frame = CGRect(x: 10, y: 12, width: 24, height: 28)
-                button.addSubview(check)
-                iconX = 42
-                titleX = 80
-            }
-
-            let iconView = UIImageView(image: UIImage(systemName: icon,
-                                                      withConfiguration: UIImage.SymbolConfiguration(pointSize: 21, weight: .medium)))
-            iconView.tintColor = UIColor.white.withAlphaComponent(0.96)
-            iconView.contentMode = .scaleAspectFit
-            iconView.frame = CGRect(x: iconX, y: 14, width: 24, height: 24)
-            button.addSubview(iconView)
-
-            let trailing: CGFloat = chevron == nil ? 14 : 42
-            let label = UILabel(frame: CGRect(x: titleX, y: 0, width: width - titleX - trailing, height: 52))
-            label.text = title
-            label.font = .systemFont(ofSize: 17, weight: .regular)
-            label.textColor = .white
-            label.lineBreakMode = .byTruncatingTail
-            button.addSubview(label)
-
-            if let chevron {
-                let arrow = UIImageView(image: UIImage(systemName: chevron,
-                                                       withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)))
-                arrow.tintColor = UIColor.white.withAlphaComponent(0.88)
-                arrow.contentMode = .center
-                arrow.frame = CGRect(x: width - 34, y: 17, width: 18, height: 18)
-                button.addSubview(arrow)
-            }
-            y += 52
+        let width = Self.moreMenuWidth
+        let rowHeight = Self.moreMenuRowHeight
+        var y: CGFloat = 8
+        func appendRow(_ icon: String, _ title: String, chevron: String? = nil,
+                       handler: @escaping () -> Void) {
+            let row = makeMenuRow(width: width, y: y, icon: icon, title: title,
+                                  checked: nil, chevron: chevron, handler: handler)
+            menuContentView.addSubview(row)
+            y += rowHeight
         }
-
-        func addSeparator() {
-            y += 4
-            let line = UIView(frame: CGRect(x: 16, y: y, width: width - 32, height: 1))
-            line.backgroundColor = UIColor.white.withAlphaComponent(0.16)
-            menuContentView.addSubview(line)
-            y += 5
+        appendRow("gauge.with.dots.needle.67percent", "播放倍速 (\(rateText))", chevron: "chevron.right") { [weak self] in
+            self?.switchMoreMenuPage(.speed)
         }
-
-        switch moreMenuPage {
-        case .root:
-            addRow("gauge.with.dots.needle.67percent", "播放倍速 (\(rateText))", chevron: "chevron.right") { [weak self] in
-                self?.switchMoreMenuPage(.speed)
-            }
-            addRow("rectangle.inset.filled", "画面填充（\(fillName)）", chevron: "chevron.right") { [weak self] in
-                self?.switchMoreMenuPage(.fill)
-            }
-            let maxTitle = maxRecordSeconds > 0 ? "最大录像时间 (\(maxRecordSeconds)s)" : "最大录像时间"
-            addRow("clock.arrow.circlepath", maxTitle) { [weak self] in
-                self?.openMaximumRecordDialog()
-            }
-            addRow("waveform.path.ecg", "调试信息") { [weak self] in
-                self?.chooseDebugFromMenu()
-            }
-        case .fill:
-            addRow("rectangle.inset.filled", "画面填充（\(fillName)）", checked: false, chevron: "chevron.down") { [weak self] in
-                self?.switchMoreMenuPage(.root)
-            }
-            addSeparator()
-            let options: [(String, String)] = [
-                ("rectangle.inset.filled", "适应"),
-                ("rectangle.fill", "填充"),
-                ("arrow.up.left.and.arrow.down.right", "拉伸"),
-            ]
-            for (idx, option) in options.enumerated() {
-                addRow(option.0, option.1, checked: fillMode == idx) { [weak self] in self?.chooseFill(idx) }
-            }
-        case .speed:
-            addRow("gauge.with.dots.needle.67percent", "播放倍速 (\(rateText))", checked: false, chevron: "chevron.down") { [weak self] in
-                self?.switchMoreMenuPage(.root)
-            }
-            addSeparator()
-            for rate in [Float(0.5), 0.75, 1.0, 1.25, 1.5, 2.0] {
-                let title = String(format: "%g", Double(rate)) + "x"
-                addRow("gauge.with.dots.needle.67percent", title, checked: abs(playbackRate - rate) < 0.001) { [weak self] in
-                    self?.chooseRate(rate)
-                }
-            }
+        appendRow("rectangle.inset.filled", "画面填充（\(fillName)）", chevron: "chevron.right") { [weak self] in
+            self?.switchMoreMenuPage(.fill)
+        }
+        let maxTitle = maxRecordSeconds > 0 ? "最大录像时间 (\(maxRecordSeconds)s)" : "最大录像时间"
+        appendRow("clock.arrow.circlepath", maxTitle) { [weak self] in
+            self?.openMaximumRecordDialog()
+        }
+        appendRow("waveform.path.ecg", "调试信息") { [weak self] in
+            self?.chooseDebugFromMenu()
         }
         y += 8
         menuContentHeight = y
@@ -1377,15 +1424,79 @@ extension LiveUIKitPlayerController {
         menuScroll.contentSize = menuContentView.bounds.size
     }
 
+    private func rebuildChildMenu() {
+        guard moreMenuPage != .root else { return }
+        menuChildContentView.subviews.forEach { $0.removeFromSuperview() }
+        let width = Self.moreMenuWidth
+        let rowHeight = Self.moreMenuRowHeight
+        var y: CGFloat = 8
+        func appendRow(_ icon: String, _ title: String, checked: Bool,
+                       chevron: String? = nil, handler: @escaping () -> Void) {
+            let row = makeMenuRow(width: width, y: y, icon: icon, title: title,
+                                  checked: checked, chevron: chevron, handler: handler)
+            menuChildContentView.addSubview(row)
+            y += rowHeight
+        }
+        func appendSeparator() {
+            y += 4
+            let line = UIView(frame: CGRect(x: 16, y: y, width: width - 32, height: 1))
+            line.backgroundColor = UIColor.white.withAlphaComponent(0.16)
+            menuChildContentView.addSubview(line)
+            y += 5
+        }
+        switch moreMenuPage {
+        case .fill:
+            appendRow("rectangle.inset.filled", "画面填充（\(fillName)）", checked: false,
+                      chevron: "chevron.down") { [weak self] in self?.switchMoreMenuPage(.root) }
+            appendSeparator()
+            let options: [(String, String)] = [
+                ("rectangle.inset.filled", "适应"),
+                ("rectangle.fill", "填充"),
+                ("arrow.up.left.and.arrow.down.right", "拉伸"),
+            ]
+            for (idx, option) in options.enumerated() {
+                appendRow(option.0, option.1, checked: fillMode == idx) { [weak self] in self?.chooseFill(idx) }
+            }
+        case .speed:
+            appendRow("gauge.with.dots.needle.67percent", "播放倍速 (\(rateText))", checked: false,
+                      chevron: "chevron.down") { [weak self] in self?.switchMoreMenuPage(.root) }
+            appendSeparator()
+            for rate in [Float(0.5), 0.75, 1.0, 1.25, 1.5, 2.0] {
+                let title = String(format: "%g", Double(rate)) + "x"
+                appendRow("gauge.with.dots.needle.67percent", title,
+                          checked: abs(playbackRate - rate) < 0.001) { [weak self] in self?.chooseRate(rate) }
+            }
+        case .root:
+            break
+        }
+        y += 8
+        menuChildContentHeight = y
+        menuChildContentView.frame = CGRect(x: 0, y: 0, width: width, height: menuChildContentHeight)
+        menuChildScroll.contentSize = menuChildContentView.bounds.size
+    }
+
     private func layoutMoreMenuIfNeeded() {
         guard showMoreMenu else { return }
-        let width: CGFloat = 260
-        let top = view.safeAreaInsets.top + 56
-        let available = max(160, view.bounds.height - top - view.safeAreaInsets.bottom - 12)
+        let width = Self.moreMenuWidth
+        // 一级菜单顶部与时间胶囊/顶栏齐平并覆盖胶囊。
+        let rootTop = view.safeAreaInsets.top + 4
+        let available = max(160, view.bounds.height - rootTop - view.safeAreaInsets.bottom - 12)
         let height = min(menuContentHeight, available)
-        menuPanel.frame = CGRect(x: view.bounds.width - 14 - width, y: top, width: width, height: height)
+        let x = view.bounds.width - 16 - width
+        menuPanel.frame = CGRect(x: x, y: rootTop, width: width, height: height)
         menuGlass.frame = menuPanel.bounds
         menuScroll.frame = menuPanel.bounds
+        menuParentDim.frame = menuPanel.frame
+
+        guard moreMenuPage != .root, !menuChildPanel.isHidden else { return }
+        // 与 iPlayer/系统嵌套菜单一致：子菜单从被点中的一级行位置叠出，父菜单留在后面并被压暗。
+        let selectedRow = moreMenuPage == .fill ? 1.0 : 0.0
+        let childTop = rootTop + CGFloat(selectedRow) * Self.moreMenuRowHeight
+        let childAvailable = max(120, view.bounds.height - childTop - view.safeAreaInsets.bottom - 12)
+        let childHeight = min(menuChildContentHeight, childAvailable)
+        menuChildPanel.frame = CGRect(x: x, y: childTop, width: width, height: childHeight)
+        menuChildGlass.frame = menuChildPanel.bounds
+        menuChildScroll.frame = menuChildPanel.bounds
     }
 
     private func refreshDebugPanel() {
@@ -1464,8 +1575,9 @@ extension LiveUIKitPlayerController {
         hideControlsTask?.cancel()
         hideControlsTask = nil
         showPlaylist = true
-        let picker = LivePlaylistPickerController(items: store.visibleItems, currentID: current.id) { [weak self] picked in
+        let coordinator = LivePlaylistSheetCoordinator(store: store, currentID: current.id) { [weak self] picked in
             guard let self else { return }
+            self.playlistCoordinator = nil
             self.showPlaylist = false
             if let picked {
                 self.switchSource(to: picked)
@@ -1473,15 +1585,8 @@ extension LiveUIKitPlayerController {
                 self.scheduleControlsHide()
             }
         }
-        let navigation = UINavigationController(rootViewController: picker)
-        navigation.overrideUserInterfaceStyle = .dark
-        navigation.modalPresentationStyle = .pageSheet
-        if let sheet = navigation.sheetPresentationController {
-            sheet.detents = [.medium(), .large()]
-            sheet.prefersGrabberVisible = true
-        }
-        navigation.presentationController?.delegate = picker
-        present(navigation, animated: true)
+        playlistCoordinator = coordinator
+        present(coordinator.makeController(), animated: true)
     }
 
     private func switchSource(to item: StreamItem) {

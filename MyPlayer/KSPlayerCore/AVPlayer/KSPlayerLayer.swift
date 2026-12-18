@@ -473,6 +473,29 @@ extension KSPlayerLayer: MediaPlayerDelegate {
 
 @available(tvOS 14.0, *)
 extension KSPlayerLayer: AVPictureInPictureControllerDelegate {
+    public func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
+        let manualRequest = isPipActive
+        let allowsAutomatic = options.canStartPictureInPictureAutomaticallyFromInline
+        AppLog.shared.log("系统 PiP 即将开始 manual=\(manualRequest) backgroundAutoPiP=\(allowsAutomatic)")
+        if !manualRequest, !allowsAutomatic {
+            // 部分系统版本/系统级“自动开启画中画”会在 controller 标记 false 后仍发起自动 PiP；
+            // App 开关关闭且不是手动入口时，在窗口出现前取消，只保留后台音频播放。
+            AppLog.shared.log("未开启后台自动画中画，取消系统自动 PiP")
+            controller.stopPictureInPicture()
+        }
+    }
+
+    public func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
+        AppLog.shared.log("系统 PiP 已开始 manual=\(isPipActive)")
+        if !isPipActive, !options.canStartPictureInPictureAutomaticallyFromInline {
+            controller.stopPictureInPicture()
+        }
+    }
+
+    public func pictureInPictureController(_: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
+        AppLog.shared.log("系统 PiP 启动失败：\(error.localizedDescription)")
+    }
+
     public func pictureInPictureControllerDidStopPictureInPicture(_: AVPictureInPictureController) {
         player.pipController?.stop(restoreUserInterface: false)
     }

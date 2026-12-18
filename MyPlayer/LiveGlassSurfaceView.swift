@@ -25,6 +25,8 @@ final class LiveGlassSurfaceView: UIView {
         self.radiusRule = radiusRule
         super.init(frame: .zero)
         isUserInteractionEnabled = false
+        // 播放器 chrome 固定深色玻璃与白图标，不跟随 App 主题切换（对齐 Theme.playerChromeBackground）。
+        overrideUserInterfaceStyle = .dark
         backgroundColor = .clear
         clipsToBounds = false
         layer.shadowColor = UIColor.black.cgColor

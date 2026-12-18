@@ -162,6 +162,7 @@ final class KSMEPlayerAdapter: NSObject {
         if let mePlayer = playerLayer.player as? KSMEPlayer {
             let pip = mePlayer.pipController
             pip?.canStartPictureInPictureAutomaticallyFromInline = autoBg
+            pip?.delegate = playerLayer
             mePlayer.playbackRate = playbackRate
             let effective = pip?.canStartPictureInPictureAutomaticallyFromInline == true
             AppLog.shared.log("PiP 自动启动配置 backgroundAutoPiP=\(autoBg) controller=\(pip == nil ? "nil" : (effective ? "true" : "false"))")
@@ -205,6 +206,9 @@ final class KSMEPlayerAdapter: NSObject {
 
     @objc private func appWillResignActive() {
         guard let mePlayer = layer?.player as? KSMEPlayer else { return }
+        if let layer {
+            mePlayer.pipController?.delegate = layer
+        }
         let effective = mePlayer.synchronizeAutomaticPictureInPicturePreference()
         AppLog.shared.log("PiP 后台检查 backgroundAutoPiP=\(backgroundAutoPiPEnabled) effective=\(effective.map { $0 ? "true" : "false" } ?? "nil")")
     }
@@ -546,6 +550,7 @@ final class KSMEPlayerAdapter: NSObject {
         let current = layer.player.currentPlaybackTime
         onPlaybackTime?(current)
         if let mePlayer = layer.player as? KSMEPlayer {
+            mePlayer.pipController?.delegate = layer
             let raw = mePlayer.rawMediaClockTime
             let origin = mePlayer.playbackTimeOrigin
             onClockDiagnostics?(raw, origin, current)
