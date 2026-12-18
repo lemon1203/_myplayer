@@ -186,7 +186,7 @@ final class KSMEPlayerAdapter: NSObject {
             onPlaying?(true)
             AppLog.shared.log("KSMEPlayer 继续")
         }
-        (layer?.player as? KSMEPlayer)?.pipController?.invalidatePlaybackState()
+        (layer.player as? KSMEPlayer)?.pipController?.invalidatePlaybackState()
     }
 
     func setVolume(_ volume: Float) {
