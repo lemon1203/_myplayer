@@ -7,13 +7,6 @@ import AVKit
 import QuartzCore
 import AudioToolbox
 
-extension Notification.Name {
-    /// 自研 PiP：系统要求恢复播放界面时，由 KSMEPlayerAdapter 发出，ListView 重新打开对应直播页。
-    static let livePlayerPiPRestore = Notification.Name("MyPlayer.livePlayerPiPRestore")
-    /// 自研 PiP 真正启动成功时由 LivePlayer 发出，ListView 关闭全屏页回媒体库（不依赖 SwiftUI 回调闭包）。
-    static let livePlayerPiPDidStart = Notification.Name("MyPlayer.livePlayerPiPDidStart")
-}
-
 /// 播放质量快照：只用于 AppLog 与调试面板，不参与播放控制。
 struct PlaybackMetrics {
     var route: String = "-"
@@ -60,8 +53,6 @@ final class LivePlayer: NSObject {
     var onMetrics: ((PlaybackMetrics) -> Void)?
     var onPictureInPictureStarted: (() -> Void)?
     var onPictureInPictureFailed: ((String) -> Void)?
-    /// 自研 PiP 是否正处于活动状态（由系统 delegate 回调维护）。
-    private(set) var isSelfPiPActive = false
 
     /// 原生内核只做直播
     private(set) var isLive = true
@@ -490,18 +481,13 @@ final class LivePlayer: NSObject {
         }
         ksAdapter.onPictureInPictureStarted = { [weak self] in
             guard let self else { return }
-            // 任何入口（手动按钮/返回自动/系统后台自动）启动 PiP 后都必须强持有播放器，
-            // 否则 SwiftUI fullScreenCover 关闭后 LivePlayer 释放，PiP 会立刻结束。
-            self.isSelfPiPActive = true
+            // 原生 PiP 由 KSPictureInPictureController.start(view:) 负责 dismiss UIKit 宿主；
+            // 这里只强持有播放器，页面消失时 LiveStreamView 凭 pipExitRequested 不 stop。
             LivePlayer.pipRetainedPlayer = self
-            DispatchQueue.main.async {
-                NotificationCenter.default.post(name: .livePlayerPiPDidStart, object: self)
-            }
             self.onPictureInPictureStarted?()
         }
         ksAdapter.onPictureInPictureStopped = { [weak self] in
             guard let self else { return }
-            self.isSelfPiPActive = false
             // PiP 结束不要 stop 播放器：KSPlayer 恢复播放页时也是 active true→false，
             // 此时 stop 会让刚恢复的页面黑屏且状态错乱。
             // 只释放额外的强引用：若页面已被 KSPlayer 恢复，ctl 持有播放器继续播；
@@ -513,7 +499,6 @@ final class LivePlayer: NSObject {
         ksAdapter.onPictureInPictureFailed = { [weak self] message in
             guard let self else { return }
             DispatchQueue.main.async {
-                self.isSelfPiPActive = false
                 if LivePlayer.pipRetainedPlayer === self {
                     LivePlayer.pipRetainedPlayer = nil
                 }
@@ -521,14 +506,6 @@ final class LivePlayer: NSObject {
                 StreamStore.shared.presentFeedback(message)
                 HUD.shared.show(message, seconds: 3)
                 self.onPictureInPictureFailed?(message)
-            }
-        }
-        ksAdapter.onPictureInPictureRestore = { [weak self] url in
-            guard let self, let raw = url?.absoluteString else { return }
-            DispatchQueue.main.async {
-                // object 传 self：即使系统在通知送达前已触发 pipDidStop 清空 pipRetainedPlayer，
-                // ListView 仍能拿到要 adopt 的原播放器，避免又新建 LivePlayer 重新拉流。
-                NotificationCenter.default.post(name: .livePlayerPiPRestore, object: self, userInfo: ["url": raw])
             }
         }
     }
@@ -541,12 +518,6 @@ final class LivePlayer: NSObject {
     func ksStartRecording(to url: URL) -> Bool { ksAdapter.startRecording(to: url) }
 
     func ksStopRecording() { ksAdapter.stopRecording() }
-
-    /// 自研 PiP 恢复页重新挂回窗口后，补一次显示层刷新（flush 若早于 attach，PiP 占位状态可能残留）。
-    func refreshDisplayAfterPiP() {
-        guard backend == .ksme else { return }
-        ksAdapter.refreshDisplayAfterPiP()
-    }
 
     func ksSetVolume(_ volume: Float) { ksAdapter.setVolume(volume) }
 
@@ -730,7 +701,6 @@ final class LivePlayer: NSObject {
         AppLog.shared.log("stop 第\(LivePlayer.stopSeq)次")
         if backend == .ksme {
             if LivePlayer.pipRetainedPlayer === self { LivePlayer.pipRetainedPlayer = nil }
-            isSelfPiPActive = false
             ksAdapter.stop()
             running = false
             unregisterActivePlayback()

@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import Combine
 import Foundation
 import UIKit
 
@@ -61,15 +62,8 @@ final class KSMEPlayerAdapter: NSObject {
     private let recorder = NativeRecorder()
     private var renderTap: KSRecordingRenderSourceProxy?
     private var lastThumbnailAt = Date.distantPast
-    private var pipController: AVPictureInPictureController?
-    private var pipDelegate: KSAdapterPictureInPictureDelegate?
-    private var pipActive = false
-    private var pipStarting = false
-    /// 系统从 PiP 恢复内联播放时，会先发 setPlaying(false)；这不是用户点暂停，不能把播放器暂停。
-    private var pipRestoring = false
-    private var pendingPiPRestoreURL: URL?
-    private var backgroundPlayOverridden = false
-    private var previousCanBackgroundPlay = false
+    private var pipCancellable: AnyCancellable?
+    private var pipWasActive = false
 
     func start(url: URL, host: SBDisplayView, route: String) {
         Task { @MainActor [weak self] in self?.startOnMain(url: url, host: host, route: route) }
@@ -102,6 +96,11 @@ final class KSMEPlayerAdapter: NSObject {
         // 参考 KSPlayer KSOptions.swift L24/L190-195：isSecondOpen 是它内置的直播秒开开关，
         // playable() 首包即可播；用官方开关，不自己改 preferredForwardBufferDuration。
         options.isSecondOpen = true
+        let d = UserDefaults.standard
+        let autoBg = d.object(forKey: "backgroundAutoPiP") == nil
+            ? false : d.bool(forKey: "backgroundAutoPiP")
+        // 完整使用 KSPlayer 既有 PiP 开关（KSPlayerLayer.readyToPlay 会把它转给 player.pipController）。
+        options.canStartPictureInPictureAutomaticallyFromInline = autoBg
 
         let delegate = KSAdapterLayerDelegate()
         delegate.adapter = self
@@ -111,7 +110,20 @@ final class KSMEPlayerAdapter: NSObject {
         let playerLayer = KSPlayerLayer(url: url, isAutoPlay: false, options: options, delegate: delegate)
         layer = playerLayer
         installRecordingTapOnMain(playerLayer)
-        installPictureInPictureOnMain(playerLayer)
+        pipWasActive = playerLayer.isPipActive
+        pipCancellable = playerLayer.$isPipActive
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] active in
+                guard let self, active != self.pipWasActive else { return }
+                self.pipWasActive = active
+                if active {
+                    AppLog.shared.log("KSMEPlayer 原生 PiP 启动")
+                    self.onPictureInPictureStarted?()
+                } else {
+                    AppLog.shared.log("KSMEPlayer 原生 PiP 结束")
+                    self.onPictureInPictureStopped?()
+                }
+            }
         attachOnMain(playerView: playerLayer.player.view, to: host)
         playerLayer.play()
         onState?(.connecting, nil)
@@ -125,18 +137,9 @@ final class KSMEPlayerAdapter: NSObject {
 
     @MainActor
     private func stopOnMain() {
-        if pipController?.isPictureInPictureActive == true {
-            pipController?.stopPictureInPicture()
-        }
-        pipController?.delegate = nil
-        pipController = nil
-        pipDelegate?.adapter = nil
-        pipDelegate = nil
-        pipActive = false
-        pipStarting = false
-        pipRestoring = false
-        pendingPiPRestoreURL = nil
-        restoreBackgroundPlayIfNeeded()
+        pipCancellable?.cancel()
+        pipCancellable = nil
+        pipWasActive = false
         if recorder.isRecording { recorder.stop() }
         isRecordingNow = false
         recordURL = nil
@@ -183,7 +186,7 @@ final class KSMEPlayerAdapter: NSObject {
             onPlaying?(true)
             AppLog.shared.log("KSMEPlayer 继续")
         }
-        pipController?.invalidatePlaybackState()
+        (layer?.player as? KSMEPlayer)?.pipController?.invalidatePlaybackState()
     }
 
     func setVolume(_ volume: Float) {
@@ -215,202 +218,13 @@ final class KSMEPlayerAdapter: NSObject {
         Task { @MainActor [weak self] in self?.setPictureInPictureOnMain(active) }
     }
 
-    /// 自研 PiP：直接使用 Apple `AVPictureInPictureController` 绑定 KSMEPlayer 的
-    /// `AVSampleBufferDisplayLayer`（`videoOutput.displayLayer`），由系统代理回调驱动状态，
-    /// 不再使用 KSPlayer 的 `KSPictureInPictureController`（其 UIKit present/push 假定与 SwiftUI 外壳冲突），
-    /// 也不再轮询状态。
-    @MainActor
-    private func installPictureInPictureOnMain(_ playerLayer: KSPlayerLayer) {
-        guard AVPictureInPictureController.isPictureInPictureSupported(),
-              let player = playerLayer.player as? KSMEPlayer,
-              let videoOutput = player.videoOutput else {
-            AppLog.shared.log("自研 PiP 不可用：系统不支持或视频输出不存在")
-            return
-        }
-        _ = videoOutput
-        // 单一 PiP 控制器：使用 KSMEPlayer 已经建立的 player.pipController（AVPictureInPictureController 子类），
-        // 保持它原有的 contentSource/playbackDelegate（KSMEPlayer）不变；我们只接管 delegate 生命周期回调，
-        // 直接调用 Apple startPictureInPicture()/stopPictureInPicture()，不调用 KSPlayer 的 start(view:)。
-        // 这样不会在同一 displayLayer 上出现第二个控制器，系统后台自动 PiP 才能稳定工作。
-        guard let controller = player.pipController else {
-            AppLog.shared.log("自研 PiP 不可用：player.pipController 为空")
-            return
-        }
-        let delegate = KSAdapterPictureInPictureDelegate()
-        delegate.adapter = self
-        controller.delegate = delegate
-        // 直播是线性内容：不提供 skip 控件。
-        controller.requiresLinearPlayback = true
-        let d = UserDefaults.standard
-        let autoBg = d.object(forKey: "backgroundAutoPiP") == nil
-            ? false : d.bool(forKey: "backgroundAutoPiP")
-        controller.canStartPictureInPictureAutomaticallyFromInline = autoBg
-        pipController = controller
-        pipDelegate = delegate
-        if autoBg {
-            // 后台自动 PiP 由系统接管；KSPlayerLayer.enterBackground 看不到我们的 AVPictureInPictureController，
-            // 会误判为未开 PiP 而 pause()；用 KSPlayer 既有开关让它走空的 enterBackground()，PiP 结束后恢复。
-            enableBackgroundPlayForPiP()
-        }
-        AppLog.shared.log("自研 PiP 控制器已绑定 displayLayer")
-    }
-
     @MainActor
     private func setPictureInPictureOnMain(_ active: Bool) {
-        guard let controller = pipController else {
-            if active {
-                let message = "画中画不可用：当前播放器不支持系统画中画"
-                AppLog.shared.log("自研 PiP \(message)")
-                onPictureInPictureFailed?(message)
-            }
-            return
-        }
-        if active {
-            if controller.isPictureInPictureActive {
-                pipActive = true
-                pipStarting = false
-                return
-            }
-            guard !pipStarting else { return }
-            guard controller.isPictureInPicturePossible else {
-                let message = "画中画启动失败：当前视频画面尚未准备好"
-                AppLog.shared.log("自研 PiP \(message)")
-                onPictureInPictureFailed?(message)
-                return
-            }
-            pipStarting = true
-            controller.startPictureInPicture()
-            AppLog.shared.log("自研 PiP 请求启动")
-        } else {
-            pipStarting = false
-            if controller.isPictureInPictureActive {
-                controller.stopPictureInPicture()
-            }
-            pipActive = false
-            AppLog.shared.log("自研 PiP 关闭请求")
-        }
-    }
-
-    func pipSetPlaying(_ playing: Bool) {
-        if !playing, pipRestoring {
-            // PiP 恢复界面过程中系统可能发暂停，忽略；否则内联恢复后画面会停住/黑屏。
-            return
-        }
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            let paused = !playing
-            if self.paused != paused {
-                self.setPausedOnMain(paused)
-            }
-            self.pipController?.invalidatePlaybackState()
-        }
-    }
-
-    var pipIsPaused: Bool {
-        paused
-    }
-
-    func pipDidStart() {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            self.pipActive = true
-            self.pipStarting = false
-            self.pipRestoring = false
-            self.pendingPiPRestoreURL = nil
-            self.enableBackgroundPlayForPiP()
-            AppLog.shared.log("自研 PiP 已启动")
-            self.onPictureInPictureStarted?()
-        }
-    }
-
-    func pipDidStop() {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            let wasActive = self.pipActive || self.pipStarting
-            let restoreURL = self.pendingPiPRestoreURL
-            self.pipActive = false
-            self.pipStarting = false
-            self.pipRestoring = false
-            self.pendingPiPRestoreURL = nil
-            self.restoreBackgroundPlayIfNeeded()
-            self.flushDisplayLayerAfterPiP()
-            if let restoreURL {
-                // 系统可能通过 KSMEPlayer 的 playbackDelegate 在恢复时发过 pause；未由用户暂停则恢复播放。
-                if !self.paused {
-                    self.layer?.play()
-                }
-                // 页面要等 PiP 真正结束后才重新打开，避免同一 displayLayer 同时处于 PiP 与内联页面导致占位/冻结。
-                self.onPictureInPictureRestore?(restoreURL)
-            }
-            if wasActive {
-                AppLog.shared.log("自研 PiP 已结束")
-                self.onPictureInPictureStopped?()
-            }
-        }
-    }
-
-    /// PiP 结束后清理 AVSampleBufferDisplayLayer 的 PiP 占位/停顿状态，并立即拉一帧恢复内联渲染。
-    /// （真机现象：带“此视频正以画中画播放。”占位恢复后，时间和网速继续走但画面冻结；flush 后由原 CADisplayLink 重新喂帧。）
-    @MainActor
-    private func flushDisplayLayerAfterPiP() {
-        guard let player = layer?.player as? KSMEPlayer,
-              let videoOutput = player.videoOutput else { return }
-        videoOutput.displayLayer.flush()
-        videoOutput.readNextFrame()
-        AppLog.shared.log("自研 PiP 结束：flush 显示层并请求下一帧")
-    }
-
-    /// 恢复页重新挂回窗口后再次刷新显示层，避免 pipDidStop 的 flush 早于 SwiftUI 重新 attach。
-    func refreshDisplayAfterPiP() {
-        Task { @MainActor [weak self] in
-            guard let self, self.layer?.player is KSMEPlayer else { return }
-            self.flushDisplayLayerAfterPiP()
-        }
-    }
-
-    func pipFailedToStart(_ error: Error) {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            self.pipActive = false
-            self.pipStarting = false
-            self.pipRestoring = false
-            self.pendingPiPRestoreURL = nil
-            self.restoreBackgroundPlayIfNeeded()
-            let message = "画中画启动失败：\(error.localizedDescription)"
-            AppLog.shared.log("自研 PiP \(message)")
-            self.onPictureInPictureFailed?(message)
-        }
-    }
-
-    @MainActor
-    private func enableBackgroundPlayForPiP() {
-        if !backgroundPlayOverridden {
-            previousCanBackgroundPlay = KSOptions.canBackgroundPlay
-            backgroundPlayOverridden = true
-        }
-        KSOptions.canBackgroundPlay = true
-    }
-
-    @MainActor
-    private func restoreBackgroundPlayIfNeeded() {
-        guard backgroundPlayOverridden else { return }
-        KSOptions.canBackgroundPlay = previousCanBackgroundPlay
-        backgroundPlayOverridden = false
-    }
-
-    func pipRestoreUserInterface(completionHandler: @escaping (Bool) -> Void) {
-        // 同步置位（delegate 回调可能在系统随后调用 setPlaying(false) 之前到达）。
-        pipRestoring = true
-        pendingPiPRestoreURL = currentStreamURL
-        Task { @MainActor [weak self] in
-            guard let self else {
-                completionHandler(false)
-                return
-            }
-            AppLog.shared.log("自研 PiP 恢复界面请求")
-            // 先告诉系统界面将恢复；真正的 SwiftUI 播放页等 pipDidStop 后再打开（避免窗口仍被 PiP 占用时的占位/冻结）。
-            completionHandler(true)
-        }
+        guard let layer, layer.isPipActive != active else { return }
+        // 完整使用 KSPlayerLayer 原生 PiP：isPipActive 的 didSet 会调用 KSPictureInPictureController.start(view:) /
+        // stop(restoreUserInterface:)，由 KSPlayer 自己处理 delegate、dismiss/pop、恢复 present；我们不再自造 PiP 生命周期。
+        layer.isPipActive = active
+        AppLog.shared.log("KSMEPlayer 原生 PiP \(active ? "开启" : "关闭")")
     }
 
     // MARK: - 自研录制（tap KSPlayer 的播放输出；不改 KSPlayerCore，不调用 startRecord/stopRecord）

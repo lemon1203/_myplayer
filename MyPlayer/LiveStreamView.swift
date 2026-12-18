@@ -25,21 +25,11 @@ final class LivePlayerController: ObservableObject {
     @Published var isPlaying: Bool = false
     @Published var metrics = PlaybackMetrics()
     @Published var pipExitRequested = false
-    /// 自研 PiP 真正启动后，若本次是“PiP 并退出播放页”，由页面关闭 fullScreenCover 回媒体库。
-    var onPiPExitStarted: (() -> Void)?
     /// 首次 onAppear 才真正 start；PiP 恢复重新 appear 时不能重复拉流。
     var didStartPlayback = false
 
     init(player: LivePlayer = LivePlayer()) {
         self.player = player
-        player.onPictureInPictureStarted = { [weak self] in
-            DispatchQueue.main.async {
-                guard let self else { return }
-                // Apple PiP 已真正开始（含系统自动 PiP）：标记本次离开是为了把播放器留给 PiP，再关闭全屏页回媒体库。
-                self.pipExitRequested = true
-                self.onPiPExitStarted?()
-            }
-        }
         player.onState = { [weak self] s, d in
             DispatchQueue.main.async {
                 self?.stateName = s.rawValue
@@ -95,8 +85,6 @@ struct LiveStreamView: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var ctl: LivePlayerController
     private let adopted: Bool
-    /// 从 PiP 恢复：adopt 同一个 LivePlayer 继续播放，但关闭本页时按普通播放页停止，而不是按矩阵格保留。
-    private let isPiPRestore: Bool
     private let onSwitchToAV: ((StreamItem) -> Void)?
     private let onItemChanged: ((StreamItem) -> Void)?
     /// 显式关闭回调：PiP 恢复出来的播放页是 KSPlayer 用 UIKit present 的，
@@ -136,20 +124,17 @@ struct LiveStreamView: View {
 
     init(item: StreamItem, adopting player: LivePlayer? = nil,
          displayOverride: UIView? = nil,
-         pipRestore: Bool = false,
          onSwitchToAV: ((StreamItem) -> Void)? = nil,
          onItemChanged: ((StreamItem) -> Void)? = nil,
          onRequestClose: (() -> Void)? = nil) {
         self.item = item
         self.adopted = (player != nil)
-        self.isPiPRestore = pipRestore
         self.onSwitchToAV = onSwitchToAV
         self.onItemChanged = onItemChanged
         self.onRequestClose = onRequestClose
         _current = State(initialValue: item)
         let controller = LivePlayerController(player: player ?? LivePlayer())
         controller.displayOverride = displayOverride
-        controller.onPiPExitStarted = { onRequestClose?() }
         _ctl = StateObject(wrappedValue: controller)
     }
 
@@ -372,17 +357,6 @@ struct LiveStreamView: View {
             AppLog.shared.log("直播开播 \(current.url.stableHash)")
             controlsVisible = true
             ctl.player.setFillMode(fillMode)
-            if isPiPRestore {
-                // SwiftUI 页面重新出现后，UIKit 宿主/显示层可能稍后才挂回窗口；
-                // 在 attach 之后补两次 flush，覆盖 PiP 结束过早 flush 导致占位状态残留的竞态。
-                let restoredPlayer = ctl.player
-                DispatchQueue.main.async {
-                    restoredPlayer.refreshDisplayAfterPiP()
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-                    restoredPlayer.refreshDisplayAfterPiP()
-                }
-            }
             scheduleControlsHide()
         }
         .onDisappear {
@@ -397,14 +371,14 @@ struct LiveStreamView: View {
             PlayerChrome.restoreOrientationAfterFullscreen()
             // PiP 退出由 KSPlayer 用 UIKit 管理页面进出，SwiftUI 侧不重复处理。
             // pipExitRequested 表示本次消失是因为启动画中画，播放器要留给 PiP，不能 stop。
-            if ctl.pipExitRequested || ctl.player.isSelfPiPActive {
+            if ctl.pipExitRequested {
                 ctl.pipExitRequested = false
                 return
             }
             ctl.player.disableNowPlaying()
             if recording { ctl.player.stopRecording() }
             // 从矩阵"领养"的播放器：返回矩阵时不能停，那格还要继续播
-            guard !adopted || isPiPRestore else {
+            guard !adopted else {
                 // displayView 从单播页移回矩阵格，layer 内容会被清空，flush 一次让它重新接收帧
                 DispatchQueue.main.async {
                     if let layer = ctl.player.displayView.layer as? AVSampleBufferDisplayLayer {
