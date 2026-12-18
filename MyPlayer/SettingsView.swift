@@ -89,7 +89,10 @@ struct SettingsView: View {
                         .accessibilityLabel("自动旋转")
 
                         Toggle(isOn: $bgRecord) {
-                            settingsToggleLabel("后台录播", symbol: "record.circle")
+                            settingsToggleLabel("后台录播", symbol: "record.circle",
+                                                subtitle: bgRecord
+                                                ? "回桌面继续播放；正在录制也继续"
+                                                : "回桌面停止播放并保存当前录制")
                         }
                             .tint(Theme.accentAccessible)
                         Toggle(isOn: $exitAutoPiP) {

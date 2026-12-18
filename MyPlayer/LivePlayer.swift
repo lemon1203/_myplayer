@@ -54,6 +54,8 @@ final class LivePlayer: NSObject {
     var onFirstFrame: (() -> Void)?
     var onPictureInPictureStarted: (() -> Void)?
     var onPictureInPictureFailed: ((String) -> Void)?
+    /// 后台录播关闭且没有 PiP 接管时，由播放器通知宿主页面立即关闭。
+    var onBackgroundStop: (() -> Void)?
 
     /// 原生内核只做直播
     private(set) var isLive = true
@@ -246,11 +248,15 @@ final class LivePlayer: NSObject {
     private var triedQueryApp = false
     /// 是否允许抓封面（由界面按"自动更新封面 / 是否已有自定义封面"设置）
     var allowCoverCapture = true
+    /// 当前 Now Playing 标题；由播放页设置，KSME 启动/退后台时用它回填被重建的媒体信息。
+    var nowPlayingTitle: String?
 
     // MARK: 初始化
 
     /// 后台挂起标志：后台期间暂停断流检测，回前台 flush 显示层恢复
     private var suspended = false
+    private var backgroundFinishTask: UIBackgroundTaskIdentifier = .invalid
+    private var backgroundFinishFallback: DispatchWorkItem?
 
     override init() {
         super.init()
@@ -265,17 +271,77 @@ final class LivePlayer: NSObject {
 
     @objc private func appDidEnterBackground() {
         suspended = true
-        if backend == .ksme { return }
-        // 后台录播开关（bgRecord，默认关）：关闭时切后台立即停止录制并保存，
-        // App 有 audio 后台模式，finishWriting 的异步落盘会在后台完成。
-        let bg = UserDefaults.standard.object(forKey: "bgRecord") == nil
-            ? false : UserDefaults.standard.bool(forKey: "bgRecord")
-        if !bg, recorder.isRecording {
-            AppLog.shared.log("后台录播关闭：切后台，停止录制并保存")
-            recorder.stop()
-            recordStartedAt = nil
-            AppLog.shared.log("已切后台，等待录像落盘结果")
+        let bg = backgroundRecordingEnabled()
+        if !bg {
+            // 后台录播关闭：录制一定停止并保存；播放只在 PiP 已激活或即将自动接管时保留。
+            stopRecordingForBackground("后台录播关闭")
+            let keepPlaybackForPiP = isPictureInPictureActiveForBackground() || shouldExpectAutomaticPiP()
+            if !keepPlaybackForPiP {
+                AppLog.shared.log("后台录播关闭：切后台停止播放与录制，不保留后台音频")
+                disableNowPlaying()
+                stop()
+                onBackgroundStop?()
+                return
+            }
+            AppLog.shared.log("后台录播关闭：PiP 接管画面继续，录制已停止并保存")
         }
+        if backend == .ksme {
+            // 后台继续播放/录制时重写系统媒体信息，保证 Now Playing/灵动岛后台音频指示有效。
+            refreshNowPlayingInfo()
+        }
+    }
+
+    private func backgroundRecordingEnabled() -> Bool {
+        let d = UserDefaults.standard
+        return d.object(forKey: "bgRecord") == nil ? false : d.bool(forKey: "bgRecord")
+    }
+
+    private func isPictureInPictureActiveForBackground() -> Bool {
+        if backend == .ksme { return ksAdapter.isPictureInPictureActive }
+        return pipController?.isPictureInPictureActive == true
+    }
+
+    private func shouldExpectAutomaticPiP() -> Bool {
+        let d = UserDefaults.standard
+        let auto = d.object(forKey: "backgroundAutoPiP") == nil ? false : d.bool(forKey: "backgroundAutoPiP")
+        guard auto, pipSupported else { return false }
+        if backend == .ksme { return true }
+        return pipController != nil
+    }
+
+    /// 录制在后台落盘所需的短后台任务；完成后由录制 finish 回调结束，超时兜底。
+    private func beginBackgroundFinishTask() {
+        guard backgroundFinishTask == .invalid else { return }
+        backgroundFinishTask = UIApplication.shared.beginBackgroundTask(withName: "MyPlayer-FinishRecording") { [weak self] in
+            DispatchQueue.main.async { self?.finishBackgroundFinishTask() }
+        }
+    }
+
+    private func finishBackgroundFinishTask() {
+        backgroundFinishFallback?.cancel()
+        backgroundFinishFallback = nil
+        let task = backgroundFinishTask
+        guard task != .invalid else { return }
+        backgroundFinishTask = .invalid
+        UIApplication.shared.endBackgroundTask(task)
+    }
+
+    private func stopRecordingForBackground(_ reason: String) {
+        guard isRecordingNow else { return }
+        beginBackgroundFinishTask()
+        AppLog.shared.log("\(reason)：停止录制并保存")
+        stopRecording()
+        recordStartedAt = nil
+        let fallback = DispatchWorkItem { [weak self] in self?.finishBackgroundFinishTask() }
+        backgroundFinishFallback?.cancel()
+        backgroundFinishFallback = fallback
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: fallback)
+    }
+
+    /// PiP 开始时若后台录播关闭：只保留 PiP 播放，录制停止并保存。
+    func handlePictureInPictureStartedForBackgroundPolicy() {
+        guard !backgroundRecordingEnabled(), isRecordingNow else { return }
+        stopRecordingForBackground("后台录播关闭（PiP 接管）")
     }
 
     @objc private func appDidBecomeActive() {
@@ -505,10 +571,13 @@ final class LivePlayer: NSObject {
             DispatchQueue.main.async { self?.onFirstFrame?() }
         }
         ksAdapter.onRecordingFinish = { [weak self] url, seconds, failure in
-            self?.recorder.onFinish?(url, seconds, failure)
+            guard let self else { return }
+            self.finishBackgroundFinishTask()
+            self.recorder.onFinish?(url, seconds, failure)
         }
         ksAdapter.onPictureInPictureStarted = { [weak self] in
             guard let self else { return }
+            self.handlePictureInPictureStartedForBackgroundPolicy()
             // 原生 PiP 由 KSPictureInPictureController.start(view:) 负责 dismiss UIKit 宿主；
             // 这里只强持有播放器，页面消失时 LiveStreamView 凭 pipExitRequested 不 stop。
             LivePlayer.pipRetainedPlayer = self
@@ -777,6 +846,7 @@ final class LivePlayer: NSObject {
     func togglePlay() {
         if backend == .ksme {
             paused.toggle()
+            refreshNowPlayingInfo()
             Task { @MainActor [weak self] in self?.ksAdapter.setPaused(self?.paused ?? false) }
             AppLog.shared.log(paused ? "暂停" : "继续")
             return

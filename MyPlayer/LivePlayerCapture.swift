@@ -209,11 +209,8 @@ extension LivePlayer {
     // MARK: 锁屏信息与耳机按键
 
     func enableNowPlaying(title: String) {
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = [
-            MPMediaItemPropertyTitle: title,
-            MPNowPlayingInfoPropertyIsLiveStream: true,
-            MPNowPlayingInfoPropertyPlaybackRate: 1.0
-        ]
+        nowPlayingTitle = title
+        refreshNowPlayingInfo()
         let c = MPRemoteCommandCenter.shared()
         c.playCommand.removeTarget(nil)
         c.pauseCommand.removeTarget(nil)
@@ -239,14 +236,31 @@ extension LivePlayer {
         }
     }
 
-    /// 同步锁屏播放速率显示
-    private func syncPlaybackRate() {
+    /// KSME 重建播放层或切后台后回填系统媒体信息，避免旧层清理导致 Now Playing/灵动岛音频指示消失。
+    func refreshNowPlayingInfo() {
+        guard let title = nowPlayingTitle, !title.isEmpty else { return }
         var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
-        info[MPNowPlayingInfoPropertyPlaybackRate] = paused ? 0 : 1
+        info[MPMediaItemPropertyTitle] = title
+        info[MPMediaItemPropertyArtist] = "MyPlayer"
+        info[MPNowPlayingInfoPropertyIsLiveStream] = true
+        info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = 1.0
+        info[MPNowPlayingInfoPropertyPlaybackRate] = paused ? 0.0 : 1.0
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = playbackTime
+        info[MPMediaItemPropertyMediaType] = MPMediaType.anyAudio.rawValue
+        if info[MPMediaItemPropertyArtwork] == nil,
+           let artwork = LiveCaptureSupport.nowPlayingArtwork() {
+            info[MPMediaItemPropertyArtwork] = artwork
+        }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
+    /// 同步锁屏播放速率显示
+    private func syncPlaybackRate() {
+        refreshNowPlayingInfo()
+    }
+
     func disableNowPlaying() {
+        nowPlayingTitle = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         let c = MPRemoteCommandCenter.shared()
         c.playCommand.removeTarget(nil)
@@ -264,6 +278,24 @@ enum LiveCaptureSupport {
         let ci = CIImage(cvPixelBuffer: pb)
         guard let cg = context.createCGImage(ci, from: ci.extent) else { return nil }
         return UIImage(cgImage: cg)
+    }
+
+    /// 系统媒体面板/灵动岛用的 App 图标封面（Info.plist 中 Xcode 编译后的 AppIcon 名称）。
+    static func nowPlayingArtwork() -> MPMediaItemArtwork? {
+        var image: UIImage?
+        if let icons = Bundle.main.infoDictionary?["CFBundleIcons"] as? [String: Any],
+           let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
+           let files = primary["CFBundleIconFiles"] as? [String] {
+            for name in files.reversed() {
+                if let found = UIImage(named: name) {
+                    image = found
+                    break
+                }
+            }
+        }
+        if image == nil { image = UIImage(named: "AppIcon") }
+        guard let image else { return nil }
+        return MPMediaItemArtwork(boundsSize: image.size) { _ in image }
     }
 }
 
@@ -314,6 +346,7 @@ final class PiPDelegate: NSObject,
 
     func pictureInPictureControllerDidStartPictureInPicture(
         _ controller: AVPictureInPictureController) {
+        player?.handlePictureInPictureStartedForBackgroundPolicy()
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(

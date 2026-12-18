@@ -49,6 +49,11 @@ final class KSMEPlayerAdapter: NSObject {
     private(set) var paused = false
     private(set) var isRecordingNow = false
     private(set) var bytesReceived: Int = 0
+    /// 当前是否有原生 PiP 窗口（包括尚未把 layer.isPipActive 置 true 的系统接管状态）。
+    var isPictureInPictureActive: Bool {
+        if layer?.isPipActive == true { return true }
+        return (layer?.player as? KSMEPlayer)?.existingPipController?.isPictureInPictureActive == true
+    }
 
     private var layer: KSPlayerLayer?
     private var layerDelegate: KSAdapterLayerDelegate?

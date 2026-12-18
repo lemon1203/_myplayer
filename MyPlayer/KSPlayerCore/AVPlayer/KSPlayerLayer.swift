@@ -246,19 +246,23 @@ open class KSPlayerLayer: NSObject {
             }
         }
         NotificationCenter.default.removeObserver(self)
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-        MPRemoteCommandCenter.shared().playCommand.removeTarget(nil)
-        MPRemoteCommandCenter.shared().pauseCommand.removeTarget(nil)
-        MPRemoteCommandCenter.shared().togglePlayPauseCommand.removeTarget(nil)
-        MPRemoteCommandCenter.shared().stopCommand.removeTarget(nil)
-        MPRemoteCommandCenter.shared().nextTrackCommand.removeTarget(nil)
-        MPRemoteCommandCenter.shared().previousTrackCommand.removeTarget(nil)
-        MPRemoteCommandCenter.shared().changeRepeatModeCommand.removeTarget(nil)
-        MPRemoteCommandCenter.shared().changePlaybackRateCommand.removeTarget(nil)
-        MPRemoteCommandCenter.shared().skipForwardCommand.removeTarget(nil)
-        MPRemoteCommandCenter.shared().skipBackwardCommand.removeTarget(nil)
-        MPRemoteCommandCenter.shared().changePlaybackPositionCommand.removeTarget(nil)
-        MPRemoteCommandCenter.shared().enableLanguageOptionCommand.removeTarget(nil)
+        // registerRemoteControll=false 时由 App（LivePlayer）统一持有 Now Playing 会话；
+        // 清理旧实例不能擦掉新页面/退后台需要的媒体信息。
+        if options.registerRemoteControll {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            MPRemoteCommandCenter.shared().playCommand.removeTarget(nil)
+            MPRemoteCommandCenter.shared().pauseCommand.removeTarget(nil)
+            MPRemoteCommandCenter.shared().togglePlayPauseCommand.removeTarget(nil)
+            MPRemoteCommandCenter.shared().stopCommand.removeTarget(nil)
+            MPRemoteCommandCenter.shared().nextTrackCommand.removeTarget(nil)
+            MPRemoteCommandCenter.shared().previousTrackCommand.removeTarget(nil)
+            MPRemoteCommandCenter.shared().changeRepeatModeCommand.removeTarget(nil)
+            MPRemoteCommandCenter.shared().changePlaybackRateCommand.removeTarget(nil)
+            MPRemoteCommandCenter.shared().skipForwardCommand.removeTarget(nil)
+            MPRemoteCommandCenter.shared().skipBackwardCommand.removeTarget(nil)
+            MPRemoteCommandCenter.shared().changePlaybackPositionCommand.removeTarget(nil)
+            MPRemoteCommandCenter.shared().enableLanguageOptionCommand.removeTarget(nil)
+        }
         options.playerLayerDeinit()
     }
 
@@ -327,7 +331,9 @@ open class KSPlayerLayer: NSObject {
         shouldSeekTo = 0
         player.playbackRate = 1
         player.playbackVolume = 1
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        if options.registerRemoteControll {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        }
         runOnMainThread {
             UIApplication.shared.isIdleTimerDisabled = false
         }

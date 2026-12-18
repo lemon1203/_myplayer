@@ -25,6 +25,8 @@ final class NativeMatrixBoard: ObservableObject {
     private var compositeTimer: Timer?
     private let compositeQueue = DispatchQueue(label: "matrix.composite", qos: .userInitiated)
     private var canvas: CGSize = CGSize(width: 720, height: 1280)
+    private var compositeFinishTask: UIBackgroundTaskIdentifier = .invalid
+    private var compositeFinishFallback: DispatchWorkItem?
 
     init(columns: Int = 2) {
         self.columns = columns
@@ -115,13 +117,33 @@ final class NativeMatrixBoard: ObservableObject {
         stopComposite()
     }
 
-    /// 后台录播关闭时切后台：停掉所有格录制 + 整屏合成录制（文件异步落盘保住）
+    /// 后台录播关闭时切后台：各格 LivePlayer 自己停止录制/播放并申请落盘后台任务；
+    /// 这里只额外停止矩阵独有的整屏合成录制，避免提前把格录制置为已停导致丢掉后台落盘任务。
     func stopRecordingForBackground() {
-        for (i, p) in players where p.isRecordingNow {
-            p.stopRecording()
-            recordingCells.remove(i)
+        if compositeRecording {
+            beginCompositeFinishTask()
+            stopComposite()
+            let fallback = DispatchWorkItem { [weak self] in self?.finishCompositeFinishTask() }
+            compositeFinishFallback?.cancel()
+            compositeFinishFallback = fallback
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: fallback)
         }
-        if compositeRecording { stopComposite() }
+    }
+
+    private func beginCompositeFinishTask() {
+        guard compositeFinishTask == .invalid else { return }
+        compositeFinishTask = UIApplication.shared.beginBackgroundTask(withName: "MyPlayer-FinishMatrixRecording") { [weak self] in
+            DispatchQueue.main.async { self?.finishCompositeFinishTask() }
+        }
+    }
+
+    private func finishCompositeFinishTask() {
+        compositeFinishFallback?.cancel()
+        compositeFinishFallback = nil
+        let task = compositeFinishTask
+        guard task != .invalid else { return }
+        compositeFinishTask = .invalid
+        UIApplication.shared.endBackgroundTask(task)
     }
 
     /// 只让第一格出声
@@ -182,6 +204,7 @@ final class NativeMatrixBoard: ObservableObject {
     private func bindCompositeCallbacks() {
         composite.onFinish = { [weak self] url, seconds, failure in
             DispatchQueue.main.async {
+                self?.finishCompositeFinishTask()
                 if let u = url, failure == nil {
                     let visible = "矩阵录像已保存：\(Int(seconds)) 秒"
                     AppLog.shared.log(String(format: "矩阵合成录制完成：%.1f 秒，已保存 %@", seconds, u.lastPathComponent))

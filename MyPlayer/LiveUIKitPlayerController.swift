@@ -368,6 +368,16 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
         player.onFirstFrame = { [weak self] in
             DispatchQueue.main.async { self?.revealVideoAfterFirstFrame() }
         }
+        player.onBackgroundStop = { [weak self] in
+            DispatchQueue.main.async { self?.handleBackgroundStop() }
+        }
+    }
+
+    /// 后台录播关闭且无 PiP 接管：播放器已停止，关闭播放页并保存录制后留在媒体库。
+    private func handleBackgroundStop() {
+        guard !didFinish else { return }
+        cleanupPlayerIfNeeded()
+        presentingViewController?.dismiss(animated: false)
     }
 
     private func preparePoster(for item: StreamItem) {
