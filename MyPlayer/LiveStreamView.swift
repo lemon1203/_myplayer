@@ -83,7 +83,7 @@ struct LiveStreamView: View {
     @EnvironmentObject var store: StreamStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dismiss) private var dismiss
-    @ObservedObject private var ctl: LivePlayerController
+    @StateObject private var ctl: LivePlayerController
     private let adopted: Bool
     private let onSwitchToAV: ((StreamItem) -> Void)?
     private let onItemChanged: ((StreamItem) -> Void)?
@@ -124,7 +124,6 @@ struct LiveStreamView: View {
 
     init(item: StreamItem, adopting player: LivePlayer? = nil,
          displayOverride: UIView? = nil,
-         controller injectedController: LivePlayerController? = nil,
          onSwitchToAV: ((StreamItem) -> Void)? = nil,
          onItemChanged: ((StreamItem) -> Void)? = nil,
          onRequestClose: (() -> Void)? = nil) {
@@ -134,9 +133,9 @@ struct LiveStreamView: View {
         self.onItemChanged = onItemChanged
         self.onRequestClose = onRequestClose
         _current = State(initialValue: item)
-        let controller = injectedController ?? LivePlayerController(player: player ?? LivePlayer())
+        let controller = LivePlayerController(player: player ?? LivePlayer())
         controller.displayOverride = displayOverride
-        _ctl = ObservedObject(wrappedValue: controller)
+        _ctl = StateObject(wrappedValue: controller)
     }
 
     var body: some View {
