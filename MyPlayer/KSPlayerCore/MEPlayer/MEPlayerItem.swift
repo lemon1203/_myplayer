@@ -44,6 +44,14 @@ public final class MEPlayerItem: Sendable {
     public var currentPlaybackTime: TimeInterval {
         state == .seeking ? seekTime : (mainClock().time - startTime).seconds
     }
+    /// 主时钟的原始媒体时间（秒，未减 FFmpeg 的 start_time 基线）。只读诊断用。
+    var rawMediaClockTime: TimeInterval {
+        mainClock().time.seconds
+    }
+    /// FFmpeg formatCtx.start_time 换算出的播放时间起点（秒）。只读诊断用。
+    var playbackTimeOrigin: TimeInterval {
+        startTime.seconds
+    }
 
     /// 最近一帧绘制到 display layer 的 PTS——即画面上正在显示的那一帧。每次
     /// `setVideo(time:position:)` 渲染时更新；暂停 / stall 时无新帧绘制即冻结在最后一帧。

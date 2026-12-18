@@ -184,7 +184,13 @@ extension LivePlayer {
     /// 退页自动画中画：强持有播放器，页面释放后由 PiP 结束回调负责停流。
     func startPictureInPictureOnExit() {
         guard pipSupported else { return }
-        LivePlayer.pipRetainedPlayer = self
+        if isKSBackend, pipPopsPlayerPage {
+            // 纯 UIKit 页由 KSPlayer 原生 pop/dismiss/present 持有并恢复原 VC，不需要额外强引用；
+            // 否则用户从 PiP 关闭时，静态引用会让已退场的播放器一直存活。
+            LivePlayer.pipRetainedPlayer = nil
+        } else {
+            LivePlayer.pipRetainedPlayer = self
+        }
         startPictureInPicture()
     }
 

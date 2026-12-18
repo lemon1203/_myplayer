@@ -57,8 +57,11 @@ final class LivePlayer: NSObject {
     /// 原生内核只做直播
     private(set) var isLive = true
     private(set) var elapsed: Double = 0
-    /// KSMEPlayer 媒体时间轴（直播开播时间）；由 adapter 每秒回调更新，不是进入播放页的墙上时间。
+    /// KSMEPlayer 的 currentPlaybackTime（相对本次播放起点；真机已证非开播时间）。
     private(set) var playbackTime: TimeInterval = 0
+    /// 未减 FFmpeg start_time 的原始主时钟，以及该 start_time 起点（秒）；用于胶囊“开播时间”候选与诊断。
+    private(set) var rawMediaClockTime: TimeInterval = 0
+    private(set) var playbackTimeOrigin: TimeInterval = 0
     private var startedAt: Date?
     var isLiveStream: Bool { isLive }
     var elapsedSeconds: Double { elapsed }
@@ -72,6 +75,9 @@ final class LivePlayer: NSObject {
     private var backend: Backend = .legacy
     private lazy var ksAdapter = KSMEPlayerAdapter()
     static var useKSMEPlayerForNativeLive = true
+    /// 纯 UIKit 播放页由 KSPlayer 原生 true 路径负责 PiP 的 pop/dismiss 与恢复；
+    /// SwiftUI 矩阵领养页保持 false（默认），两条路线不混用。
+    var pipPopsPlayerPage = false
     var isKSBackend: Bool { backend == .ksme }
     /// 当前画面填充方式，bindDisplayView 后需要重新应用到新 layer。
     var currentGravity: AVLayerVideoGravity = .resizeAspect
@@ -411,6 +417,8 @@ final class LivePlayer: NSObject {
         startedAt = Date()
         elapsed = 0
         playbackTime = 0
+        rawMediaClockTime = 0
+        playbackTimeOrigin = 0
         currentURL = url.absoluteString
         currentRouteName = StreamRouting.route(for: url.absoluteString).logName
         // 停止对该 URL 的后台抓封面，避免两条 RTMP 连接抢同一 token
@@ -444,6 +452,8 @@ final class LivePlayer: NSObject {
         startedAt = Date()
         elapsed = 0
         playbackTime = 0
+        rawMediaClockTime = 0
+        playbackTimeOrigin = 0
         currentURL = url.absoluteString
         currentRouteName = StreamRouting.route(for: url.absoluteString).logName
         CoverFetcher.shared.cancel(url.absoluteString)
@@ -464,6 +474,7 @@ final class LivePlayer: NSObject {
     }
 
     private func configureKSAdapter() {
+        ksAdapter.usesNavigationPiP = pipPopsPlayerPage
         ksAdapter.onState = { [weak self] s, d in self?.setState(s, d) }
         ksAdapter.onStats = { [weak self] fps, bytes in
             guard let self else { return }
@@ -473,6 +484,12 @@ final class LivePlayer: NSObject {
         }
         ksAdapter.onSpeed = { [weak self] kbps in self?.onSpeed?(kbps) }
         ksAdapter.onPlaybackTime = { [weak self] t in self?.playbackTime = t }
+        ksAdapter.onClockDiagnostics = { [weak self] raw, origin, relative in
+            guard let self else { return }
+            self.rawMediaClockTime = raw
+            self.playbackTimeOrigin = origin
+            self.playbackTime = relative
+        }
         ksAdapter.onMetrics = { [weak self] metrics in
             DispatchQueue.main.async { self?.onMetrics?(metrics) }
         }
@@ -528,7 +545,11 @@ final class LivePlayer: NSObject {
 
     func ksApplyFillMode(_ gravity: AVLayerVideoGravity) { ksAdapter.applyFillMode(gravity) }
 
-    func ksStartPiP() { ksAdapter.setPictureInPicture(true) }
+    func ksStartPiP() {
+        // 矩阵领养页可能在播放已经开始后才切到纯 UIKit 宿主，这里按当前宿主重新同步 KSPlayer 的 PiP 导航模式。
+        ksAdapter.usesNavigationPiP = pipPopsPlayerPage
+        ksAdapter.setPictureInPicture(true)
+    }
 
     func ksStopPiP() { ksAdapter.setPictureInPicture(false) }
 

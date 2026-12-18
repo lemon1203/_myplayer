@@ -291,7 +291,6 @@ struct NativeMatrixView: View {
     @State private var flowTimer: Timer?
     @State private var showPerfWarning = false
     @State private var focusedCell: Int?      // 当前显示叠加控件的格子
-    @State private var expanded: SlotIndex?
     @State private var toast: String?
     @State private var confirmClose = false
 
@@ -381,14 +380,6 @@ struct NativeMatrixView: View {
         .preferredColorScheme(tm.preferredColorScheme)
         .sheet(item: $picking) { idx in
             picker(index: idx.id)
-        }
-        .fullScreenCover(item: $expanded) { idx in
-            if let p = board.players[idx.id], let item = board.items[idx.id] {
-                // 进单播：把渲染目标切到单播专用 view，矩阵格保留自己的 cellView 不受影响
-                MatrixDetailView(item: item, player: p, board: board, slot: idx.id, onItemChanged: { newItem in
-                    board.updateItem(newItem, for: idx.id)
-                })
-            }
         }
         .alert("关闭矩阵？", isPresented: $confirmClose) {
             Button("继续播放", role: .cancel) {}
@@ -647,7 +638,16 @@ struct NativeMatrixView: View {
                 dockButton("arrow.up.left.and.arrow.down.right", label: "全屏查看",
                            width: m.dockWidth / 3,
                            compact: m.isCompact) {
-                    expanded = SlotIndex(id: index)
+                    guard let player = board.players[index], let item = board.items[index] else { return }
+                    LiveUIKitPresenter.presentAdopting(item: item, player: player, store: store,
+                                                       onItemChanged: { newItem in
+                                                           board.updateItem(newItem, for: index)
+                                                       },
+                                                       onDetach: { [weak board] in
+                                                           if let cellView = board?.cellViews[index] {
+                                                               player.bindDisplayView(cellView)
+                                                           }
+                                                       })
                 }
             }
             .frame(width: m.dockWidth, height: 44)

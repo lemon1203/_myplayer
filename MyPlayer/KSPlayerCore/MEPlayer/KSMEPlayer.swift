@@ -41,6 +41,9 @@ public class KSMEPlayer: NSObject {
         if #available(iOS 15.0, tvOS 15.0, macOS 12.0, *), let videoOutput {
             let contentSource = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: videoOutput.displayLayer, playbackDelegate: self)
             let pip = KSPictureInPictureController(contentSource: contentSource)
+            // Apple: 自动 PiP 是控制器实例属性；每个实例都从当前播放器的 options 取值，
+            // 避免上游静态默认值或重建控制器后丢失 App 的后台自动 PiP 开关。
+            pip.canStartPictureInPictureAutomaticallyFromInline = options.canStartPictureInPictureAutomaticallyFromInline
             return pip
         } else {
             return nil
@@ -342,6 +345,11 @@ extension KSMEPlayer: MediaPlayerProtocol {
         }
     }
 
+    /// 只读诊断：主时钟的原始媒体时间（未减去 startTime），用于与 iPlayer 的开播时间语义核对。
+    public var rawMediaClockTime: TimeInterval { playerItem.rawMediaClockTime }
+    /// 只读诊断：MEPlayerItem 记录的 FFmpeg formatCtx.start_time 起点。
+    public var playbackTimeOrigin: TimeInterval { playerItem.playbackTimeOrigin }
+
     /// 见 `MEPlayerItem.displayedVideoTime`——最近一帧绘制到 display layer 的 PTS，
     /// 适合驱动需要与画面严格同步的视图（audioClock 因 buffer prefill 跑在画面之前不适用）。
     public var displayedVideoTime: TimeInterval { playerItem.displayedVideoTime }
@@ -577,9 +585,13 @@ extension KSMEPlayer: DisplayLayerDelegate {
     public func change(displayLayer: AVSampleBufferDisplayLayer) {
         if #available(iOS 15.0, tvOS 15.0, macOS 12.0, *) {
             let contentSource = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: displayLayer, playbackDelegate: self)
-            _pipController = KSPictureInPictureController(contentSource: contentSource)
+            let pip = KSPictureInPictureController(contentSource: contentSource)
+            // MetalPlayView 在格式变化时会换 displayLayer，上游此处会重建控制器；
+            // 新实例必须沿用本播放器的 PiP 自动启动设置，不能回落到系统/静态默认值。
+            pip.canStartPictureInPictureAutomaticallyFromInline = options.canStartPictureInPictureAutomaticallyFromInline
+            _pipController = pip
             // 更改contentSource会直接crash
-//            pipController?.contentSource = contentSource
+            //            pipController?.contentSource = contentSource
         }
     }
 }

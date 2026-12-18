@@ -34,6 +34,8 @@ final class KSMEPlayerAdapter: NSObject {
     var onStats: ((Double, Int) -> Void)?
     var onSpeed: ((Double) -> Void)?
     var onPlaybackTime: ((TimeInterval) -> Void)?
+    /// 只读时钟诊断：raw = 主时钟原始媒体时间，origin = FFmpeg start_time，relative = currentPlaybackTime。
+    var onClockDiagnostics: ((TimeInterval, TimeInterval, TimeInterval) -> Void)?
     var onMetrics: ((PlaybackMetrics) -> Void)?
     var onPlaying: ((Bool) -> Void)?
     var onThumbnail: ((UIImage) -> Void)?
@@ -65,6 +67,9 @@ final class KSMEPlayerAdapter: NSObject {
     private var lastThumbnailAt = Date.distantPast
     private var pipCancellable: AnyCancellable?
     private var pipWasActive = false
+    /// true：播放页由真实 UIKit 导航/模态承载，使用 KSPlayer 原生 isPipPopViewController=true 的 pop/dismiss/present。
+    var usesNavigationPiP = false
+    private var lastClockDiagLogAt = Date.distantPast
 
     func start(url: URL, host: SBDisplayView, route: String) {
         Task { @MainActor [weak self] in self?.startOnMain(url: url, host: host, route: route) }
@@ -81,16 +86,16 @@ final class KSMEPlayerAdapter: NSObject {
         lastStatsAt = Date()
         lastBytes = 0
         lastThumbnailAt = .distantPast
+        lastClockDiagLogAt = .distantPast
         bytesReceived = 0
         paused = false
 
         KSOptions.firstPlayerType = KSMEPlayer.self
         KSOptions.secondPlayerType = nil
-        // 按 KSPlayer 默认行为（KSOptions.isPipPopViewController = false）：
-        // KSPictureInPictureController.start(view:) 启动 PiP 后直接 suspend 到桌面，
-        // 不调用 dismiss/pop，也不需要恢复时 present/push；播放页保留在原来的 SwiftUI 宿主中，
-        // 从 PiP 返回时系统直接回到同一页，不存在 UIKit 导航栈不同步/黑屏/返回键失效。
-        KSOptions.isPipPopViewController = false
+        // 纯 UIKit 播放页采用 KSPlayer 官方 iOS/SwiftUI Demo 使用的 isPipPopViewController=true 路径：
+        // 启动 PiP 时由 KSPictureInPictureController 原生 pop/dismiss，恢复时由它 push/present；
+        // 旧 SwiftUI 矩阵领养页保持 false，不把 SwiftUI 页面伪装成 UIKit 导航页。
+        KSOptions.isPipPopViewController = usesNavigationPiP
 
         let options = KSOptions()
         options.display = .plane
@@ -125,6 +130,11 @@ final class KSMEPlayerAdapter: NSObject {
                 self.pipWasActive = active
                 if active {
                     AppLog.shared.log("KSMEPlayer 原生 PiP 启动")
+                    if self.usesNavigationPiP {
+                        // true 路径下 KSPictureInPictureController 自己强持有原播放页 VC；
+                        // 不再用额外的静态引用延长播放器寿命，否则用户从 PiP 点关闭时页面不会释放。
+                        LivePlayer.pipRetainedPlayer = nil
+                    }
                     self.onPictureInPictureStarted?()
                 } else {
                     AppLog.shared.log("KSMEPlayer 原生 PiP 结束")
@@ -133,8 +143,15 @@ final class KSMEPlayerAdapter: NSObject {
             }
         attachOnMain(playerView: playerLayer.player.view, to: host)
         // 显式按 App 设置初始化原生 PiP 控制器的“后台自动画中画”开关，避免任何默认值残留；
-        // 后续 KSPlayerLayer.readyToPlay 只在 options 为 true 时再设 true。
-        (playerLayer.player as? KSMEPlayer)?.pipController?.canStartPictureInPictureAutomaticallyFromInline = autoBg
+        // KSMEPlayer 创建/替换控制器时也会从 options 复制该值，防止显示层重建后失效。
+        if let mePlayer = playerLayer.player as? KSMEPlayer {
+            let pip = mePlayer.pipController
+            pip?.canStartPictureInPictureAutomaticallyFromInline = autoBg
+            let effective = pip?.canStartPictureInPictureAutomaticallyFromInline == true
+            AppLog.shared.log("PiP 自动启动配置 backgroundAutoPiP=\(autoBg) controller=\(pip == nil ? "nil" : (effective ? "true" : "false"))")
+        } else {
+            AppLog.shared.log("PiP 自动启动配置失败：player 不是 KSMEPlayer")
+        }
         playerLayer.play()
         onState?(.connecting, nil)
         onPlaying?(true)
@@ -232,7 +249,8 @@ final class KSMEPlayerAdapter: NSObject {
     private func setPictureInPictureOnMain(_ active: Bool) {
         guard let layer, layer.isPipActive != active else { return }
         // 完整使用 KSPlayerLayer 原生 PiP：isPipActive 的 didSet 会调用 KSPictureInPictureController.start(view:) /
-        // stop(restoreUserInterface:)，由 KSPlayer 自己处理 delegate、dismiss/pop、恢复 present；我们不再自造 PiP 生命周期。
+        // stop(restoreUserInterface:)，由 KSPlayer 自己处理 delegate 和页面 pop/dismiss/present。
+        KSOptions.isPipPopViewController = usesNavigationPiP
         layer.isPipActive = active
         AppLog.shared.log("KSMEPlayer 原生 PiP \(active ? "开启" : "关闭")")
     }
@@ -369,9 +387,19 @@ final class KSMEPlayerAdapter: NSObject {
         let kbps = Double(delta) / 1024.0 / max(0.2, span)
         onStats?(fps, total)
         onSpeed?(kbps)
-        // KSPlayer 的 currentPlaybackTime 来自主时钟（audioClock/videoClock）与流时间基，
-        // 直播里反映媒体时间轴（开播时间），不是我们进入直播页的墙上时间。
-        onPlaybackTime?(layer.player.currentPlaybackTime)
+        // KSPlayer 的 currentPlaybackTime = mainClock.time - startTime。真机已证实它从打开链接起算，
+        // 不能直接当开播时间；这里同时上报未减基线的 raw 时钟供诊断/对照。
+        let current = layer.player.currentPlaybackTime
+        onPlaybackTime?(current)
+        if let mePlayer = layer.player as? KSMEPlayer {
+            let raw = mePlayer.rawMediaClockTime
+            let origin = mePlayer.playbackTimeOrigin
+            onClockDiagnostics?(raw, origin, current)
+            if raw.isFinite, origin.isFinite, now.timeIntervalSince(lastClockDiagLogAt) >= 5 {
+                lastClockDiagLogAt = now
+                AppLog.shared.log(String(format: "直播时钟诊断 raw=%.3f origin=%.3f relative=%.3f", raw, origin, current))
+            }
+        }
         onMetrics?(metricsSnapshot(fps: fps, kbps: kbps))
 
         if now.timeIntervalSince(lastThumbnailAt) >= 2 {
