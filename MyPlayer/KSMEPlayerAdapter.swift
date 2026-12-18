@@ -126,6 +126,9 @@ final class KSMEPlayerAdapter: NSObject {
                 }
             }
         attachOnMain(playerView: playerLayer.player.view, to: host)
+        // 显式按 App 设置初始化原生 PiP 控制器的“后台自动画中画”开关，避免任何默认值残留；
+        // 后续 KSPlayerLayer.readyToPlay 只在 options 为 true 时再设 true。
+        (playerLayer.player as? KSMEPlayer)?.pipController?.canStartPictureInPictureAutomaticallyFromInline = autoBg
         playerLayer.play()
         onState?(.connecting, nil)
         onPlaying?(true)
