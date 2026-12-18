@@ -156,12 +156,6 @@ final class KSMEPlayerAdapter: NSObject {
                     self.onPictureInPictureStarted?()
                 } else {
                     AppLog.shared.log("KSMEPlayer 原生 PiP 结束")
-                    if !self.backgroundAutoPiPEnabled,
-                       let mePlayer = self.layer?.player as? KSMEPlayer {
-                        // 参考 better_player_plus #152：自动 PiP 关闭时，手动会话结束后释放控制器，
-                        // 避免系统按“满窗内容”再次自动拉起；下次手动点 PiP 再按需创建。
-                        mePlayer.releasePictureInPictureControllerIfAutomaticDisabled()
-                    }
                     self.onPictureInPictureStopped?()
                 }
             }
@@ -224,6 +218,14 @@ final class KSMEPlayerAdapter: NSObject {
         guard let mePlayer = layer?.player as? KSMEPlayer else { return }
         if let layer {
             mePlayer.existingPipController?.delegate = layer
+        }
+        if !backgroundAutoPiPEnabled,
+           let existing = mePlayer.existingPipController,
+           !existing.isPictureInPictureActive {
+            // 手动 PiP 已恢复且当前不在 PiP 中：退后台前释放空闲控制器，防止满窗规则再次自动拉起。
+            // 不在此前恢复动画中途释放，保证 completionHandler / 下一次手动 PiP 使用同一有效会话。
+            mePlayer.releasePictureInPictureControllerIfAutomaticDisabled()
+            AppLog.shared.log("PiP 空闲控制器已在退后台前释放")
         }
         let effective = mePlayer.synchronizeAutomaticPictureInPicturePreference()
         AppLog.shared.log("PiP 后台检查 backgroundAutoPiP=\(backgroundAutoPiPEnabled) effective=\(effective.map { $0 ? "true" : "false" } ?? "nil")")

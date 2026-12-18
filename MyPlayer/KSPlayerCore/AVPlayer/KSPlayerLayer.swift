@@ -496,18 +496,40 @@ extension KSPlayerLayer: AVPictureInPictureControllerDelegate {
         AppLog.shared.log("系统 PiP 已开始 manual=\(isPipActive)")
         if !isPipActive, !options.canStartPictureInPictureAutomaticallyFromInline {
             controller.stopPictureInPicture()
+            return
+        }
+        if isPipActive, let controller = controller as? KSPictureInPictureController {
+            // Apple: startPictureInPicture() 成功回调 didStart 后再切换/退出原播放页。
+            controller.leavePlayerPageAfterPictureInPictureDidStart()
         }
     }
 
-    public func pictureInPictureController(_: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
+    public func pictureInPictureController(_ controller: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
         AppLog.shared.log("系统 PiP 启动失败：\(error.localizedDescription)")
+        if let controller = controller as? KSPictureInPictureController {
+            controller.resetAfterFailedStart()
+        }
+        if isPipActive { isPipActive = false }
+        if !options.canStartPictureInPictureAutomaticallyFromInline {
+            (player as? KSMEPlayer)?.releasePictureInPictureControllerIfAutomaticDisabled()
+        }
     }
 
     public func pictureInPictureControllerDidStopPictureInPicture(_: AVPictureInPictureController) {
         player.pipController?.stop(restoreUserInterface: false)
+        // 用户点 PiP 小窗关闭时系统只回调 didStop；若不复位，后续手动 PiP 会被旧 true 状态挡住。
+        if isPipActive { isPipActive = false }
+        if !options.canStartPictureInPictureAutomaticallyFromInline {
+            (player as? KSMEPlayer)?.releasePictureInPictureControllerIfAutomaticDisabled()
+        }
     }
 
-    public func pictureInPictureController(_: AVPictureInPictureController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler _: @escaping (Bool) -> Void) {
+    public func pictureInPictureController(_: AVPictureInPictureController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+        guard let controller = player.pipController as? KSPictureInPictureController else {
+            completionHandler(true)
+            return
+        }
+        controller.installRestoreCompletion(completionHandler)
         isPipActive = false
     }
 }

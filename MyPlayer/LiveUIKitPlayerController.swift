@@ -49,7 +49,7 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
     private var fillMode = 0
     private var recording = false
     private var recordStartedAt: Date?
-    private var controlsVisible = true
+    private var controlsVisible = false
     private var lockOnlyVisible = false
     private enum MoreMenuPage {
         case root
@@ -136,7 +136,12 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
     private let debugLabel = UILabel()
     private let debugCopyButton = UIButton(type: .system)
     private let debugCloseButton = UIButton(type: .system)
-    private let hintLabel = LivePaddedLabel(insets: UIEdgeInsets(top: 11, left: 18, bottom: 11, right: 18))
+    private let hintContainer = UIView()
+    private let hintGlass = LiveGlassSurfaceView(radiusRule: .capsule)
+    private let hintIcon = UIImageView()
+    private let hintLabel = UILabel()
+    private let hintProgressTrack = UIView()
+    private let hintProgressFill = UIView()
     private let toastContainer = UIView()
     private let toastGlass = LiveGlassSurfaceView(radiusRule: .capsule)
     private let toastIcon = UIImageView()
@@ -217,7 +222,7 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
         guard !didStartPlayback else {
             // 从 PiP 恢复时是同一个 VC 重新被 KSPlayer present：不重复 start，只恢复控件可见性。
             if ownsPlayer {
-                setControlsVisible(true, animated: false)
+                setControlsVisible(true, animated: true)
                 scheduleControlsHide()
             }
             return
@@ -242,10 +247,17 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
         }
         player.enableNowPlaying(title: current.displayName)
         AppLog.shared.log("直播开播 \(current.url.stableHash)")
-        setControlsVisible(true, animated: false)
+        // 首次进入只显示画面/封面占位与缓冲：不主动弹出任何按钮、菜单或状态栏；首次点屏幕才滑入 chrome。
+        controlsVisible = false
+        for chrome in chromeViews {
+            chrome.layer.removeAllAnimations()
+            chrome.transform = hiddenChromeTransform(for: chrome)
+            chrome.isHidden = true
+            chrome.isUserInteractionEnabled = false
+        }
+        setNeedsStatusBarAppearanceUpdate()
         player.setFillMode(fillMode)
         player.setRate(playbackRate)
-        scheduleControlsHide()
         if ownsPlayer {
             // 只有真实 UIViewController 模态页才启用 KSPlayer 的 UIKit 导航型 PiP。
             player.pipPopsPlayerPage = true
@@ -415,20 +427,18 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
     }
 
     private func refreshStateUI() {
-        if stateName == "connecting" {
+        // 对齐 iPlayer：连接中/失败/断开都保持封面/缓冲转圈，不弹自造错误卡片、英文详情或重连/返回按钮。
+        // 返回操作仍通过首次点屏幕后的顶栏返回按钮（或 App 返回手势）完成。
+        let showSpinner = stateName == "connecting" || stateName == "failed" || stateName == "closed"
+        if showSpinner {
             spinner.isHidden = false
             spinner.startAnimating()
         } else {
             spinner.stopAnimating()
             spinner.isHidden = true
         }
-        let showError = stateName == "failed" || stateName == "closed"
-        errorDim.isHidden = !showError
-        errorStack.isHidden = !showError
-        if showError {
-            errorLabel.text = detail ?? "播放失败"
-            view.setNeedsLayout()
-        }
+        errorDim.isHidden = true
+        errorStack.isHidden = true
         refreshCapsule()
     }
 
@@ -680,13 +690,31 @@ extension LiveUIKitPlayerController {
                                       height: max(0, panelHeight - topRowHeight - 4))
         }
 
-        if !hintLabel.isHidden {
-            let maxWidth = max(80, bounds.width - 40)
-            let fitted = hintLabel.sizeThatFits(CGSize(width: maxWidth, height: CGFloat.greatestFiniteMagnitude))
-            let width = min(maxWidth, max(90, ceil(fitted.width)))
-            let height = max(40, ceil(fitted.height))
-            hintLabel.frame = CGRect(x: (bounds.width - width) / 2, y: (bounds.height - height) / 2, width: width, height: height)
-            hintLabel.layer.cornerRadius = min(20, height / 2)
+        if !hintContainer.isHidden {
+            let maxWidth = max(100, bounds.width - 40)
+            let hPad: CGFloat = 18
+            let vPad: CGFloat = 12
+            let iconWidth: CGFloat = 18
+            let spacing: CGFloat = 8
+            let textMax = max(40, maxWidth - hPad * 2 - iconWidth - spacing)
+            let fitted = hintLabel.sizeThatFits(CGSize(width: textMax, height: CGFloat.greatestFiniteMagnitude))
+            let textWidth = min(textMax, ceil(fitted.width))
+            let hasProgress = !hintProgressTrack.isHidden
+            let contentWidth = max(iconWidth + spacing + textWidth, hasProgress ? 132 : 0)
+            let width = min(maxWidth, contentWidth + hPad * 2)
+            let height = vPad * 2 + 18 + (hasProgress ? 12 : 0)
+            hintContainer.frame = CGRect(x: (bounds.width - width) / 2,
+                                         y: (bounds.height - height) / 2,
+                                         width: width, height: height)
+            hintGlass.frame = hintContainer.bounds
+            hintIcon.frame = CGRect(x: hPad, y: vPad, width: iconWidth, height: 18)
+            hintLabel.frame = CGRect(x: hPad + iconWidth + spacing, y: vPad,
+                                     width: max(0, width - hPad * 2 - iconWidth - spacing), height: 18)
+            if hasProgress {
+                hintProgressTrack.frame = CGRect(x: (width - 132) / 2, y: vPad + 30, width: 132, height: 4)
+                let fraction = min(1, max(0, hintProgressTrack.tag == 0 ? 0 : CGFloat(hintProgressTrack.tag) / 100))
+                hintProgressFill.frame = CGRect(x: 0, y: 0, width: 132 * fraction, height: 4)
+            }
         }
 
         if !toastContainer.isHidden {
@@ -914,12 +942,27 @@ private extension LiveUIKitPlayerController {
         debugPanel.addSubview(debugLabel)
         view.addSubview(debugPanel)
 
+        hintContainer.backgroundColor = .clear
+        hintContainer.isUserInteractionEnabled = false
+        hintContainer.isHidden = true
+        hintContainer.addSubview(hintGlass)
+        hintIcon.tintColor = .white
+        hintIcon.contentMode = .center
+        hintContainer.addSubview(hintIcon)
         hintLabel.font = .monospacedDigitSystemFont(ofSize: 15, weight: .semibold)
-        hintLabel.layer.cornerRadius = 20
-        hintLabel.isUserInteractionEnabled = false
-        hintLabel.isHidden = true
-        hintLabel.alpha = 0
-        view.addSubview(hintLabel)
+        hintLabel.textColor = .white
+        hintLabel.textAlignment = .center
+        hintLabel.numberOfLines = 1
+        hintContainer.addSubview(hintLabel)
+        hintProgressTrack.backgroundColor = UIColor.white.withAlphaComponent(0.22)
+        hintProgressTrack.layer.cornerRadius = 2
+        hintProgressTrack.clipsToBounds = true
+        hintProgressTrack.isHidden = true
+        hintProgressFill.backgroundColor = UIColor(Theme.accentAccessible)
+        hintProgressFill.layer.cornerRadius = 2
+        hintProgressTrack.addSubview(hintProgressFill)
+        hintContainer.addSubview(hintProgressTrack)
+        view.addSubview(hintContainer)
         toastContainer.backgroundColor = .clear
         toastContainer.isUserInteractionEnabled = false
         toastContainer.isHidden = true
@@ -936,6 +979,11 @@ private extension LiveUIKitPlayerController {
         view.addSubview(toastContainer)
 
         chromeViews = [topBar, leftStack, bottomDock]
+        for chrome in chromeViews {
+            chrome.alpha = 1
+            chrome.isHidden = true
+            chrome.isUserInteractionEnabled = false
+        }
         updateLockButton()
         updatePlayPauseButton()
         updateRecordButton()
@@ -1117,7 +1165,7 @@ extension LiveUIKitPlayerController {
         recordStartedAt = nil
         updateRecordButton()
         view.setNeedsLayout()
-        setControlsVisible(true, animated: false)
+        setControlsVisible(true, animated: true)
         player.switchTo(current.url)
         scheduleControlsHide()
     }
@@ -1130,41 +1178,108 @@ extension LiveUIKitPlayerController {
 // MARK: - 手势、控件显隐、提示
 
 extension LiveUIKitPlayerController {
-    private func setControlsVisible(_ visible: Bool, animated: Bool) {
-        controlsVisible = visible
-        // UIVisualEffectView 不能靠父视图 alpha<1 淡出（Apple 文档说明会破坏玻璃合成）；
-        // 控件显隐直接切换 hidden，功能语义不变且保证玻璃材质正确。
-        for chrome in chromeViews {
-            chrome.alpha = 1
-            chrome.isHidden = !visible
-            chrome.isUserInteractionEnabled = visible
+    private func hiddenChromeTransform(for chrome: UIView) -> CGAffineTransform {
+        if chrome === topBar {
+            return CGAffineTransform(translationX: 0, y: -(chrome.frame.maxY + 8))
         }
-        // 对齐录像回放页的控件/chrome 联动：控件显示时状态栏显示，控件隐藏时状态栏同步隐藏。
-        if animated {
-            UIView.animate(withDuration: 0.2) {
+        if chrome === leftStack {
+            return CGAffineTransform(translationX: -(chrome.frame.maxX + 8), y: 0)
+        }
+        if chrome === bottomDock {
+            return CGAffineTransform(translationX: 0, y: view.bounds.height - chrome.frame.minY + 8)
+        }
+        return .identity
+    }
+
+    private func hiddenLockTransform() -> CGAffineTransform {
+        CGAffineTransform(translationX: -(lockOnlyButton.frame.maxX + 8), y: 0)
+    }
+
+    private func setControlsVisible(_ visible: Bool, animated: Bool) {
+        guard controlsVisible != visible || chromeViews.contains(where: { $0.isHidden == visible }) else { return }
+        controlsVisible = visible
+        // 对齐 iPlayer 观察：顶栏从上、锁定/列表从左、底栏从下进出；沿用原播放器 0.2s easeInOut。
+        // 毛玻璃层只做位移，不做 alpha<1 淡出。
+        if showDebug { view.setNeedsLayout() }
+        guard animated, view.window != nil else {
+            for chrome in chromeViews {
+                chrome.layer.removeAllAnimations()
+                chrome.alpha = 1
+                chrome.transform = visible ? .identity : hiddenChromeTransform(for: chrome)
+                chrome.isHidden = !visible
+                chrome.isUserInteractionEnabled = visible
+            }
+            setNeedsStatusBarAppearanceUpdate()
+            if showDebug { view.layoutIfNeeded() }
+            return
+        }
+
+        if visible {
+            for chrome in chromeViews {
+                if chrome.isHidden {
+                    chrome.transform = hiddenChromeTransform(for: chrome)
+                    chrome.isHidden = false
+                }
+                chrome.alpha = 1
+                chrome.isUserInteractionEnabled = true
+            }
+            UIView.animate(withDuration: 0.2, delay: 0,
+                           options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]) {
+                for chrome in self.chromeViews { chrome.transform = .identity }
                 self.setNeedsStatusBarAppearanceUpdate()
+                if self.showDebug { self.view.layoutIfNeeded() }
             }
         } else {
-            setNeedsStatusBarAppearanceUpdate()
-        }
-        if showDebug {
-            // 调试面板跟随控件显隐：有按钮时位于顶栏下方居中，按钮隐藏后平滑上移到顶部。
-            view.setNeedsLayout()
-            if animated, view.window != nil {
-                UIView.animate(withDuration: 0.2) {
-                    self.view.layoutIfNeeded()
+            for chrome in chromeViews { chrome.isUserInteractionEnabled = false }
+            UIView.animate(withDuration: 0.2, delay: 0,
+                           options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]) {
+                for chrome in self.chromeViews {
+                    chrome.transform = self.hiddenChromeTransform(for: chrome)
                 }
-            } else {
-                view.layoutIfNeeded()
+                self.setNeedsStatusBarAppearanceUpdate()
+                if self.showDebug { self.view.layoutIfNeeded() }
+            } completion: { _ in
+                guard !self.controlsVisible else { return }
+                for chrome in self.chromeViews {
+                    chrome.layer.removeAllAnimations()
+                    chrome.isHidden = true
+                }
             }
         }
     }
 
-    private func setLockOnlyVisible(_ visible: Bool, animated _: Bool) {
+    private func setLockOnlyVisible(_ visible: Bool, animated: Bool) {
+        guard lockOnlyVisible != visible || lockOnlyButton.isHidden == visible else { return }
         lockOnlyVisible = visible
         lockOnlyButton.alpha = 1
-        lockOnlyButton.isHidden = !visible
-        lockOnlyButton.isUserInteractionEnabled = visible
+        if animated, view.window != nil {
+            if visible {
+                if lockOnlyButton.isHidden {
+                    lockOnlyButton.transform = hiddenLockTransform()
+                    lockOnlyButton.isHidden = false
+                }
+                lockOnlyButton.isUserInteractionEnabled = true
+                UIView.animate(withDuration: 0.2, delay: 0,
+                               options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]) {
+                    self.lockOnlyButton.transform = .identity
+                }
+            } else {
+                lockOnlyButton.isUserInteractionEnabled = false
+                UIView.animate(withDuration: 0.2, delay: 0,
+                               options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]) {
+                    self.lockOnlyButton.transform = self.hiddenLockTransform()
+                } completion: { _ in
+                    guard !self.lockOnlyVisible else { return }
+                    self.lockOnlyButton.layer.removeAllAnimations()
+                    self.lockOnlyButton.isHidden = true
+                }
+            }
+        } else {
+            lockOnlyButton.layer.removeAllAnimations()
+            lockOnlyButton.transform = visible ? .identity : hiddenLockTransform()
+            lockOnlyButton.isHidden = !visible
+            lockOnlyButton.isUserInteractionEnabled = visible
+        }
     }
 
     @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
@@ -1303,18 +1418,36 @@ extension LiveUIKitPlayerController {
 
     private func showHint(_ text: String) {
         hintClearTask?.cancel()
+        let symbol: String
+        if text.hasPrefix("亮度") {
+            symbol = "sun.max.fill"
+        } else if text.hasPrefix("音量") {
+            symbol = "speaker.wave.2.fill"
+        } else if text.contains("锁定") {
+            symbol = "lock.fill"
+        } else {
+            symbol = "info.circle"
+        }
+        hintIcon.image = UIImage(systemName: symbol,
+                                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold))
         hintLabel.text = text
-        hintLabel.isHidden = false
-        hintLabel.alpha = 1
+        if text.hasPrefix("亮度") || text.hasPrefix("音量"),
+           let percent = text.components(separatedBy: CharacterSet.decimalDigits.inverted)
+            .compactMap({ Int($0) }).first {
+            hintProgressTrack.tag = min(100, max(0, percent))
+            hintProgressTrack.isHidden = false
+        } else {
+            hintProgressTrack.tag = 0
+            hintProgressTrack.isHidden = true
+        }
+        hintContainer.isHidden = false
+        hintContainer.alpha = 1
         view.setNeedsLayout()
         view.layoutIfNeeded()
         let task = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            UIView.animate(withDuration: 0.18, animations: {
-                self.hintLabel.alpha = 0
-            }, completion: { _ in
-                if self.hintLabel.alpha == 0 { self.hintLabel.isHidden = true }
-            })
+            // 玻璃胶囊不能做父视图 alpha 淡出；到点直接收起。
+            self.hintContainer.isHidden = true
         }
         hintClearTask = task
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: task)
