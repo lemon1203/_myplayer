@@ -24,6 +24,7 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
 
     private var didStartPlayback = false
     private var didFinish = false
+    private var normalDismissalInProgress = false
 
     // MARK: 播放状态（由 LivePlayer 回调驱动）
     private var stateName = "idle"
@@ -39,7 +40,10 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
     private var gestureActive = false
     private var gestureStartVolume: Float = 1
     private var gestureStartBrightness: CGFloat = 0.5
-    private var panStartX: CGFloat = 0
+    private enum PanZone {
+        case none, brightness, volume, topReturn
+    }
+    private var panZone: PanZone = .none
     private var lockHintShown = false
     private var volume: Float = 1
     private var fillMode = 0
@@ -62,10 +66,14 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
     private var hideControlsTask: DispatchWorkItem?
     private var hideLockOnlyTask: DispatchWorkItem?
     private var hintClearTask: DispatchWorkItem?
+    private var gestureGuideHideTask: DispatchWorkItem?
     private var toastClearTask: DispatchWorkItem?
     private var toastToken: UInt64 = 0
+    private var menuAnimationGeneration = 0
     private var uiTimer: Timer?
     private var feedbackCancellable: AnyCancellable?
+    private var posterGeneration = 0
+    private var waitingForFirstFrame = false
 
     private static let debugDateFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -77,7 +85,11 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
     private static let moreMenuRowHeight: CGFloat = 46
 
     // MARK: 视图
+    private let posterImageView = UIImageView()
     private let gestureLayer = UIView()
+    private let gestureGuideView = LiveGestureGuideView()
+    private var gestureTopZoneRect: CGRect = .zero
+    private var gestureLowerZoneRect: CGRect = .zero
     private let spinner = UIActivityIndicatorView(style: .large)
     private let topBar = UIView()
     private let backButton = UIButton(type: .system)
@@ -92,6 +104,9 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
     private let dockGlass = LiveGlassSurfaceView(radiusRule: .capsule)
     private let screenshotButton = UIButton(type: .system)
     private let recordButton = UIButton(type: .system)
+    private let recordActiveBackground = UIView()
+    private let recordIconView = UIImageView()
+    private let recordTimeLabel = UILabel()
     private let playPauseButton = UIButton(type: .system)
     private let pipButton = UIButton(type: .system)
     private let fullscreenButton = UIButton(type: .system)
@@ -164,6 +179,7 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
         hideControlsTask?.cancel()
         hideLockOnlyTask?.cancel()
         hintClearTask?.cancel()
+        gestureGuideHideTask?.cancel()
         toastClearTask?.cancel()
         feedbackCancellable?.cancel()
         if ownsPlayer {
@@ -213,6 +229,10 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
         let savedRate = defaults.object(forKey: "livePlaybackRate") == nil
             ? Float(1) : defaults.float(forKey: "livePlaybackRate")
         playbackRate = min(2.0, max(0.5, savedRate))
+        rebuildNativeMoreMenu()
+        let savedVolume = defaults.object(forKey: "globalPlayerVolume") == nil
+            ? Float(1) : defaults.float(forKey: "globalPlayerVolume")
+        volume = min(1, max(0, savedVolume))
         if !ownsPlayer {
             isPlaying = !player.paused
             recording = player.isRecordingNow
@@ -237,6 +257,11 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
                 refreshStateUI()
             }
         }
+        // 音量是全局设置：所有直播链接/冷启动都沿用同一个值；放在 start 的下一轮主队列，确保 KSME 控制器已创建。
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.player.setVolume(self.volume)
+        }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -248,7 +273,7 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         // 正常关闭/切 AV 已在 cleanupPlayerIfNeeded 中恢复；这里覆盖 PiP 启动导致的暂时退场，避免库页被锁在横屏。
-        if !didFinish {
+        if !didFinish, !normalDismissalInProgress {
             PlayerChrome.restoreOrientationAfterFullscreen()
         }
     }
@@ -271,10 +296,23 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
         display.frame = view.bounds
         display.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(display)
+        posterImageView.backgroundColor = .black
+        posterImageView.contentMode = .scaleAspectFit
+        posterImageView.clipsToBounds = true
+        posterImageView.isUserInteractionEnabled = false
+        posterImageView.isHidden = true
+        posterImageView.frame = view.bounds
+        posterImageView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(posterImageView)
         gestureLayer.backgroundColor = .clear
         gestureLayer.frame = view.bounds
         gestureLayer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(gestureLayer)
+        view.addSubview(gestureGuideView)
+        if ownsPlayer {
+            waitingForFirstFrame = true
+            preparePoster(for: current)
+        }
     }
 
     // MARK: - 键盘/播放回调
@@ -315,6 +353,40 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
         player.onPictureInPictureFailed = { [weak self] message in
             DispatchQueue.main.async { self?.showToast("画中画不可用：\(message)", seconds: 3) }
         }
+        player.onFirstFrame = { [weak self] in
+            DispatchQueue.main.async { self?.revealVideoAfterFirstFrame() }
+        }
+    }
+
+    private func preparePoster(for item: StreamItem) {
+        posterGeneration &+= 1
+        let generation = posterGeneration
+        if let local = item.localCoverURL,
+           let image = UIImage(contentsOfFile: local.path) {
+            posterImageView.image = image
+            posterImageView.isHidden = !waitingForFirstFrame
+            return
+        }
+        posterImageView.image = nil
+        posterImageView.isHidden = true
+        guard let remote = item.coverURL else { return }
+        // 本地抓帧还没有时，先用链接已有的封面占位；真实首帧出来后立刻撤下。
+        URLSession.shared.dataTask(with: remote) { [weak self] data, _, _ in
+            guard let data, let image = UIImage(data: data) else { return }
+            DispatchQueue.main.async {
+                guard let self, self.posterGeneration == generation,
+                      self.waitingForFirstFrame else { return }
+                self.posterImageView.image = image
+                self.posterImageView.isHidden = false
+            }
+        }.resume()
+    }
+
+    private func revealVideoAfterFirstFrame() {
+        waitingForFirstFrame = false
+        posterGeneration &+= 1
+        posterImageView.isHidden = true
+        posterImageView.image = nil
     }
 
     private func subscribeFeedback() {
@@ -402,6 +474,8 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
         hideControlsTask?.cancel()
         hideLockOnlyTask?.cancel()
         hintClearTask?.cancel()
+        gestureGuideHideTask?.cancel()
+        gestureGuideHideTask = nil
         toastClearTask?.cancel()
         feedbackCancellable?.cancel()
         PlayerChrome.restoreOrientationAfterFullscreen()
@@ -414,8 +488,17 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
     }
 
     private func closeNormally() {
-        cleanupPlayerIfNeeded()
-        dismiss(animated: true)
+        guard !didFinish, !normalDismissalInProgress else { return }
+        normalDismissalInProgress = true
+        // 先让系统开始 dismiss 动画，再在完成回调做播放器销毁/状态复位；
+        // 避免主线程同步清理拖住按钮高亮，造成返回“卡一下”和玻璃按钮停在放大态。
+        dismiss(animated: true) { [weak self] in
+            guard let self else { return }
+            self.normalDismissalInProgress = false
+            DispatchQueue.main.async {
+                self.cleanupPlayerIfNeeded()
+            }
+        }
     }
 
     private func handleBackButton() {
@@ -497,6 +580,7 @@ extension LiveUIKitPlayerController {
         guard bounds.width > 0, bounds.height > 0 else { return }
         displayView.frame = bounds
         gestureLayer.frame = bounds
+        menuScrim.frame = bounds
         spinner.center = CGPoint(x: bounds.midX, y: bounds.midY)
 
         let safeTop = view.safeAreaInsets.top
@@ -535,6 +619,21 @@ extension LiveUIKitPlayerController {
         // 对齐旧 LiveStreamView / 录像回放页：锁定/播列表、解锁钮都固定在左侧垂直中心。
         leftStack.frame = CGRect(x: 16, y: (bounds.height - leftHeight) / 2, width: 44, height: leftHeight)
         lockOnlyButton.frame = CGRect(x: 16, y: (bounds.height - 44) / 2, width: 44, height: 44)
+
+        let guideTop = safeTop + 66
+        let guideBottom = max(guideTop + 110, dockY - 44)
+        let guideTotal = max(100, guideBottom - guideTop)
+        let topZoneHeight = max(58, min(138, guideTotal * 0.205))
+        let zoneGap = max(8, min(18, guideTotal * 0.026))
+        let lowerZoneTop = guideTop + topZoneHeight + zoneGap
+        let guideLeft: CGFloat = 20
+        let guideWidth = max(0, bounds.width - guideLeft * 2)
+        gestureTopZoneRect = CGRect(x: guideLeft, y: guideTop, width: guideWidth, height: topZoneHeight)
+        gestureLowerZoneRect = CGRect(x: guideLeft, y: lowerZoneTop, width: guideWidth,
+                                      height: max(70, guideBottom - lowerZoneTop))
+        gestureGuideView.frame = bounds
+        gestureGuideView.topZone = gestureTopZoneRect
+        gestureGuideView.lowerZone = gestureLowerZoneRect
 
         errorDim.frame = bounds
         if !errorStack.isHidden {
@@ -631,7 +730,12 @@ private extension LiveUIKitPlayerController {
         styleCircleButton(backButton, symbol: "chevron.backward", label: "返回")
         styleCircleButton(moreButton, symbol: "ellipsis", label: "更多")
         backButton.addTarget(self, action: #selector(toggleBack), for: .touchUpInside)
-        moreButton.addTarget(self, action: #selector(toggleMoreMenu), for: .touchUpInside)
+        if var config = moreButton.configuration {
+            config.indicator = .none
+            moreButton.configuration = config
+        }
+        moreButton.showsMenuAsPrimaryAction = true
+        rebuildNativeMoreMenu()
         capsuleLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
         capsuleLabel.backgroundColor = .clear
         capsuleLabel.layer.cornerRadius = 0
@@ -670,6 +774,25 @@ private extension LiveUIKitPlayerController {
         styleDockButton(screenshotButton, symbol: "camera", label: "截图")
         styleDockButton(recordButton, symbol: "record.circle", label: "录制")
         recordButton.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        recordActiveBackground.backgroundColor = UIColor.white.withAlphaComponent(0.09)
+        recordActiveBackground.layer.cornerRadius = 18
+        recordActiveBackground.layer.borderWidth = 0.8
+        recordActiveBackground.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
+        recordActiveBackground.isUserInteractionEnabled = false
+        recordActiveBackground.isHidden = true
+        recordIconView.image = UIImage(systemName: "record.circle",
+                                      withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .medium))
+        recordIconView.tintColor = UIColor(red: 48.0 / 255.0, green: 209.0 / 255.0, blue: 88.0 / 255.0, alpha: 1)
+        recordIconView.contentMode = .center
+        recordTimeLabel.font = .monospacedDigitSystemFont(ofSize: 16, weight: .semibold)
+        recordTimeLabel.textColor = .white
+        recordTimeLabel.textAlignment = .center
+        recordActiveBackground.isHidden = true
+        recordIconView.isHidden = true
+        recordTimeLabel.isHidden = true
+        recordButton.addSubview(recordActiveBackground)
+        recordButton.addSubview(recordIconView)
+        recordButton.addSubview(recordTimeLabel)
         styleDockButton(playPauseButton, symbol: "play.fill", label: "播放")
         styleDockButton(pipButton, symbol: "pip.enter", label: "画中画")
         styleDockButton(fullscreenButton, symbol: "iphone.landscape", label: "全屏")
@@ -915,20 +1038,28 @@ extension LiveUIKitPlayerController {
             let start = recordStartedAt ?? Date()
             let elapsed = Date().timeIntervalSince(start)
             recordButton.setImage(nil, for: .normal)
-            recordButton.setTitle("REC \(recTimeText(elapsed))", for: .normal)
-            recordButton.setTitleColor(.white, for: .normal)
-            recordButton.tintColor = UIColor(red: 48.0 / 255.0, green: 209.0 / 255.0, blue: 88.0 / 255.0, alpha: 1)
-            if UIAccessibility.isReduceMotionEnabled {
-                recordButton.alpha = 1
-            } else {
-                recordButton.alpha = Int(Date().timeIntervalSince1970 * 2) % 2 == 0 ? 1 : 0.38
-            }
+            recordButton.setTitle(nil, for: .normal)
+            recordButton.alpha = 1
+            recordActiveBackground.isHidden = false
+            recordIconView.isHidden = false
+            recordTimeLabel.isHidden = false
+            let centerX = recordButton.bounds.midX
+            let innerWidth: CGFloat = 64
+            recordActiveBackground.frame = CGRect(x: centerX - innerWidth / 2, y: 0, width: innerWidth, height: 44)
+            recordIconView.frame = CGRect(x: centerX - 8, y: 3, width: 16, height: 16)
+            recordTimeLabel.frame = CGRect(x: centerX - innerWidth / 2, y: 18, width: innerWidth, height: 23)
+            recordTimeLabel.text = recTimeText(elapsed)
+            recordIconView.alpha = UIAccessibility.isReduceMotionEnabled || Int(Date().timeIntervalSince1970 * 2) % 2 == 0 ? 1 : 0.30
             recordButton.accessibilityLabel = "停止录制"
         } else {
             recordButton.alpha = 1
             recordButton.tintColor = .white
             recordButton.setTitle(nil, for: .normal)
             recordButton.setImage(UIImage(systemName: "record.circle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)), for: .normal)
+            recordActiveBackground.isHidden = true
+            recordIconView.isHidden = true
+            recordIconView.alpha = 1
+            recordTimeLabel.isHidden = true
             recordButton.accessibilityLabel = "录制"
         }
     }
@@ -1068,6 +1199,7 @@ extension LiveUIKitPlayerController {
     private func lockGestures() {
         hideControlsTask?.cancel()
         hideControlsTask = nil
+        hideGestureGuide(animated: false)
         gesturesEnabled = false
         showMoreMenu = false
         menuScrim.isHidden = true
@@ -1088,8 +1220,37 @@ extension LiveUIKitPlayerController {
         updateLockButton()
         setLockOnlyVisible(false, animated: true)
         setControlsVisible(true, animated: true)
-        showToast("控制手势已启用")
+        showToast("控制手势已启用", seconds: 3, symbol: "checkmark.circle.fill")
+        showGestureGuide(seconds: 3)
         scheduleControlsHide()
+    }
+
+    private func showGestureGuide(seconds: TimeInterval = 3) {
+        guard gesturesEnabled else { return }
+        gestureGuideHideTask?.cancel()
+        gestureGuideHideTask = nil
+        gestureGuideView.isHidden = false
+        UIView.animate(withDuration: 0.18, animations: {
+            self.gestureGuideView.alpha = 1
+        })
+        let task = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            UIView.animate(withDuration: 0.22, animations: {
+                self.gestureGuideView.alpha = 0
+            }, completion: { _ in
+                if self.gestureGuideView.alpha == 0 { self.gestureGuideView.isHidden = true }
+            })
+        }
+        gestureGuideHideTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: task)
+    }
+
+    private func hideGestureGuide(animated _: Bool) {
+        gestureGuideHideTask?.cancel()
+        gestureGuideHideTask = nil
+        gestureGuideView.layer.removeAllAnimations()
+        gestureGuideView.alpha = 0
+        gestureGuideView.isHidden = true
     }
 
     private func revealLockOnlyTemporarily() {
@@ -1164,7 +1325,9 @@ extension LiveUIKitPlayerController {
         switch gesture.state {
         case .began:
             lockHintShown = false
-            panStartX = gesture.location(in: gestureLayer).x
+            panZone = .none
+            gestureActive = false
+            let start = gesture.location(in: gestureLayer)
             guard gesturesEnabled else {
                 if !lockHintShown {
                     lockHintShown = true
@@ -1173,10 +1336,16 @@ extension LiveUIKitPlayerController {
                 }
                 return
             }
-            guard abs(translation.y) >= abs(translation.x) else { return }
-            gestureActive = true
-            gestureStartVolume = volume
-            gestureStartBrightness = UIScreen.main.brightness
+            // 对齐 iPlayer 截图：上部虚线区下拉返回；下部虚线区以中线分左右上下滑动调亮度/音量。
+            if gestureTopZoneRect.contains(start) {
+                panZone = .topReturn
+                gestureActive = true
+            } else if gestureLowerZoneRect.contains(start) {
+                panZone = start.x <= gestureLowerZoneRect.midX ? .brightness : .volume
+                gestureActive = true
+                gestureStartVolume = volume
+                gestureStartBrightness = UIScreen.main.brightness
+            }
         case .changed:
             guard gesturesEnabled else {
                 if !lockHintShown {
@@ -1186,19 +1355,26 @@ extension LiveUIKitPlayerController {
                 }
                 return
             }
-            guard gestureActive, abs(translation.y) >= abs(translation.x) else { return }
-            applyPan(translation)
+            guard gestureActive else { return }
+            switch panZone {
+            case .brightness, .volume:
+                guard abs(translation.y) >= abs(translation.x) else { return }
+                applyPan(translation)
+            case .topReturn, .none:
+                break
+            }
         case .ended, .cancelled, .failed:
+            let zone = panZone
+            let wasActive = gestureActive
             defer {
                 gestureActive = false
+                panZone = .none
                 lockHintShown = false
             }
             guard gesturesEnabled else { return }
-            guard gesture.state != .cancelled, gesture.state != .failed else { return }
-            if abs(translation.x) > abs(translation.y) {
-                if player.isLiveStream {
-                    showHint("直播不支持进度调节")
-                }
+            guard gesture.state == .ended, wasActive else { return }
+            if zone == .topReturn, translation.y >= 64, abs(translation.y) > abs(translation.x) {
+                handleBackButton()
             }
         default:
             break
@@ -1207,16 +1383,19 @@ extension LiveUIKitPlayerController {
 
     private func applyPan(_ translation: CGPoint) {
         let delta = Float(-translation.y / 200.0)
-        // 手势起点在右半屏调音量，左半屏调亮度（与原 SwiftUI 逻辑一致）。
-        if panStartX > gestureLayer.bounds.width / 2 {
+        switch panZone {
+        case .volume:
             let next = min(1, max(0, gestureStartVolume + delta))
             volume = next
             player.setVolume(next)
+            UserDefaults.standard.set(next, forKey: "globalPlayerVolume")
             showHint("音量 \(Int((next * 100).rounded()))%")
-        } else {
+        case .brightness:
             let next = min(1, max(0.02, gestureStartBrightness + CGFloat(delta)))
             UIScreen.main.brightness = next
             showHint("亮度 \(Int((next * 100).rounded()))%")
+        case .topReturn, .none:
+            break
         }
     }
 
@@ -1241,8 +1420,16 @@ extension LiveUIKitPlayerController {
         showMoreMenu = true
         menuScrim.isHidden = false
         menuPanel.isHidden = false
+        menuPanel.isUserInteractionEnabled = true
         view.setNeedsLayout()
         view.layoutIfNeeded()
+        menuAnimationGeneration &+= 1
+        menuPanel.transform = CGAffineTransform(scaleX: 0.90, y: 0.90)
+        UIView.animate(withDuration: 0.30, delay: 0,
+                       usingSpringWithDamping: 0.82, initialSpringVelocity: 0.25,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.menuPanel.transform = .identity
+        }
     }
 
     @objc private func dismissMoreMenu() {
@@ -1252,19 +1439,39 @@ extension LiveUIKitPlayerController {
     }
 
     private func hideMoreMenu() {
+        guard showMoreMenu || !menuPanel.isHidden else { return }
         showMoreMenu = false
         moreMenuPage = .root
-        menuScrim.isHidden = true
-        menuPanel.isHidden = true
-        menuPanel.isUserInteractionEnabled = true
-        menuParentDim.isHidden = true
-        menuChildPanel.isHidden = true
+        menuPanel.isUserInteractionEnabled = false
+        menuChildPanel.isUserInteractionEnabled = false
+        menuAnimationGeneration &+= 1
+        let generation = menuAnimationGeneration
+        let childVisible = !menuChildPanel.isHidden
+        UIView.animate(withDuration: 0.20, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]) {
+            self.menuPanel.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+            if childVisible {
+                self.menuChildPanel.transform = CGAffineTransform(translationX: 0, y: -18)
+                    .scaledBy(x: 0.94, y: 0.82)
+            }
+            self.menuParentDim.alpha = 0
+        } completion: { _ in
+            guard generation == self.menuAnimationGeneration else { return }
+            self.menuScrim.isHidden = true
+            self.menuPanel.isHidden = true
+            self.menuPanel.transform = .identity
+            self.menuPanel.isUserInteractionEnabled = true
+            self.menuParentDim.isHidden = true
+            self.menuParentDim.alpha = 1
+            self.menuChildPanel.isHidden = true
+            self.menuChildPanel.transform = .identity
+            self.menuChildPanel.isUserInteractionEnabled = true
+        }
     }
 
     private func chooseFill(_ index: Int) {
         fillMode = index
         player.setFillMode(index)
-        hideMoreMenu()
+        rebuildNativeMoreMenu()
         if controlsVisible { scheduleControlsHide() }
     }
 
@@ -1272,7 +1479,7 @@ extension LiveUIKitPlayerController {
         playbackRate = min(2.0, max(0.5, rate))
         UserDefaults.standard.set(playbackRate, forKey: "livePlaybackRate")
         player.setRate(playbackRate)
-        hideMoreMenu()
+        rebuildNativeMoreMenu()
         if controlsVisible { scheduleControlsHide() }
         showToast("播放倍速：\(rateText)")
     }
@@ -1285,21 +1492,103 @@ extension LiveUIKitPlayerController {
         fillMode == 0 ? "适应" : (fillMode == 1 ? "填充" : "拉伸")
     }
 
+    /// “…”菜单完全使用系统原生 UIMenu/UIAction：展开、二级菜单叠层、勾选、点击外部收起和回弹动画
+    /// 都由 UIKit 自己处理，不再手绘面板或填写自定动画曲线。
+    private func rebuildNativeMoreMenu() {
+        func image(_ name: String, _ size: CGFloat = 18, _ weight: UIImage.SymbolWeight = .regular) -> UIImage? {
+            UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: size, weight: weight))
+        }
+        func action(_ title: String, icon: String, checked: Bool? = nil,
+                    handler: @escaping () -> Void) -> UIAction {
+            let state: UIMenuElement.State = checked == true ? .on : .off
+            return UIAction(title: title, image: image(icon, 17), state: state) { _ in handler() }
+        }
+
+        let rates: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+        let speedActions = rates.map { rate in
+            let title = String(format: "%g", Double(rate)) + "x"
+            let selected = abs(playbackRate - rate) < 0.001
+            return UIAction(title: title,
+                            image: image("gauge.with.dots.needle.67percent", 17),
+                            state: selected ? .on : .off) { [weak self] _ in
+                self?.chooseRate(rate)
+            }
+        }
+        let speedMenu = UIMenu(title: "播放倍速 (\(rateText))",
+                               image: image("gauge.with.dots.needle.67percent", 18),
+                               children: speedActions)
+
+        let fillOptions: [(String, String)] = [
+            ("rectangle.inset.filled", "适应"),
+            ("rectangle.fill", "填充"),
+            ("arrow.up.left.and.arrow.down.right", "拉伸"),
+        ]
+        let fillActions = fillOptions.enumerated().map { index, option in
+            action(option.1, icon: option.0, checked: fillMode == index) { [weak self] in
+                self?.chooseFill(index)
+            }
+        }
+        let fillMenu = UIMenu(title: "画面填充（\(fillName)）",
+                              image: image("rectangle.inset.filled", 18),
+                              children: fillActions)
+
+        let maxTitle = maxRecordSeconds > 0 ? "最大录像时间 (\(maxRecordSeconds)s)" : "最大录像时间"
+        let maxAction = action(maxTitle, icon: "clock.arrow.circlepath") { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                self?.openMaximumRecordDialog()
+            }
+        }
+        let debugAction = action("调试信息", icon: "waveform.path.ecg") { [weak self] in
+            self?.chooseDebugFromMenu()
+        }
+        moreButton.menu = UIMenu(children: [speedMenu, fillMenu, maxAction, debugAction])
+    }
+
     private func switchMoreMenuPage(_ page: MoreMenuPage) {
         if page == .root {
-            moreMenuPage = .root
             menuPanel.isUserInteractionEnabled = true
-            menuParentDim.isHidden = true
-            menuChildPanel.isHidden = true
+            menuChildPanel.isUserInteractionEnabled = false
+            menuAnimationGeneration &+= 1
+            let generation = menuAnimationGeneration
+            UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]) {
+                self.menuParentDim.alpha = 0
+                self.menuChildPanel.transform = CGAffineTransform(translationX: 0, y: -20)
+                    .scaledBy(x: 0.94, y: 0.82)
+            } completion: { _ in
+                guard generation == self.menuAnimationGeneration else { return }
+                self.moreMenuPage = .root
+                self.menuParentDim.isHidden = true
+                self.menuParentDim.alpha = 1
+                self.menuChildPanel.isHidden = true
+                self.menuChildPanel.transform = .identity
+                self.menuChildPanel.isUserInteractionEnabled = true
+            }
+            return
         } else {
             moreMenuPage = page
             rebuildChildMenu()
             menuPanel.isUserInteractionEnabled = false
             menuParentDim.isHidden = false
+            menuParentDim.alpha = 0
             menuChildPanel.isHidden = false
+            menuChildPanel.isUserInteractionEnabled = false
         }
         view.setNeedsLayout()
         view.layoutIfNeeded()
+        menuAnimationGeneration &+= 1
+        let generation = menuAnimationGeneration
+        // 从被点中的一级行位置展开，使用弹簧形变模拟原生菜单过渡；玻璃层不做 alpha 动画。
+        menuChildPanel.transform = CGAffineTransform(translationX: 0, y: -26)
+            .scaledBy(x: 0.94, y: 0.72)
+        UIView.animate(withDuration: 0.34, delay: 0, usingSpringWithDamping: 0.80,
+                       initialSpringVelocity: 0.35,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.menuParentDim.alpha = 1
+            self.menuChildPanel.transform = .identity
+        } completion: { _ in
+            guard generation == self.menuAnimationGeneration else { return }
+            self.menuChildPanel.isUserInteractionEnabled = true
+        }
     }
 
     private func openMaximumRecordDialog() {
@@ -1325,6 +1614,7 @@ extension LiveUIKitPlayerController {
                 return
             }
             self.maxRecordSeconds = value
+            self.rebuildNativeMoreMenu()
             AppLog.shared.log("最大录像时间设为 \(value) 秒（0=不限制）")
             if value > 0 {
                 self.showToast("录像每 \(value) 秒截断并重新开始", seconds: 3, symbol: "checkmark.circle.fill")
@@ -1580,7 +1870,13 @@ extension LiveUIKitPlayerController {
             self.playlistCoordinator = nil
             self.showPlaylist = false
             if let picked {
-                self.switchSource(to: picked)
+                let isCurrent = picked.id == self.current.id || picked.url == self.current.url
+                if !isCurrent {
+                    self.switchSource(to: picked)
+                } else if self.controlsVisible {
+                    // 当前正在播放的卡片：只收起列表，绝不重新 start/switch 同一链接。
+                    self.scheduleControlsHide()
+                }
             } else if self.controlsVisible {
                 self.scheduleControlsHide()
             }
@@ -1620,6 +1916,8 @@ extension LiveUIKitPlayerController {
         let route = StreamRouting.route(for: item.url)
         AppLog.shared.log("播放列表切换 \(item.url.stableHash) → \(route.logName)")
         if route.isNativeLive {
+            waitingForFirstFrame = true
+            preparePoster(for: item)
             player.switchTo(item.url)
             recording = false
             recordStartedAt = nil

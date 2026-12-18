@@ -37,22 +37,37 @@ public class KSMEPlayer: NSObject {
         }
     }
 
-    private lazy var _pipController: Any? = {
-        if #available(iOS 15.0, tvOS 15.0, macOS 12.0, *), let videoOutput {
-            let contentSource = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: videoOutput.displayLayer, playbackDelegate: self)
+    private var _pipController: Any?
+
+    private func makePictureInPictureController(displayLayer: AVSampleBufferDisplayLayer? = nil) -> KSPictureInPictureController? {
+        if #available(iOS 15.0, tvOS 15.0, macOS 12.0, *),
+           let layer = displayLayer ?? videoOutput?.displayLayer {
+            let contentSource = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: layer, playbackDelegate: self)
             let pip = KSPictureInPictureController(contentSource: contentSource)
-            // Apple: 自动 PiP 是控制器实例属性；每个实例都从当前播放器的 options 取值，
-            // 避免上游静态默认值或重建控制器后丢失 App 的后台自动 PiP 开关。
             pip.canStartPictureInPictureAutomaticallyFromInline = options.canStartPictureInPictureAutomaticallyFromInline
             return pip
-        } else {
-            return nil
         }
-    }()
+        return nil
+    }
 
     @available(tvOS 14.0, *)
     public var pipController: KSPictureInPictureController? {
+        // 参考 better_player_plus #152：App 关闭自动 PiP 时，播放入口不创建控制器；
+        // 只有用户手动点 PiP 才会走到这里按需创建，避免 AVKit 把满窗内容强行自动入窗。
+        if _pipController == nil {
+            _pipController = makePictureInPictureController()
+        }
+        return _pipController as? KSPictureInPictureController
+    }
+
+    /// 不触发按需创建，仅供状态同步/日志检查现有控制器。
+    public var existingPipController: KSPictureInPictureController? {
         _pipController as? KSPictureInPictureController
+    }
+
+    public func releasePictureInPictureControllerIfAutomaticDisabled() {
+        guard !options.canStartPictureInPictureAutomaticallyFromInline else { return }
+        _pipController = nil
     }
 
     private lazy var _playbackCoordinator: Any? = {
@@ -405,10 +420,11 @@ extension KSMEPlayer: MediaPlayerProtocol {
         KSOptions.activateAudioSession()
         playbackState = .playing
         if #available(iOS 15.0, tvOS 15.0, macOS 12.0, *) {
-            // 后台自动 PiP 始终以当前播放器 options（App 设置）为准，播放开始时再落一次，
-            // 防止控制器生命周期中的任何默认值覆盖 App 关闭选择。
-            pipController?.canStartPictureInPictureAutomaticallyFromInline = options.canStartPictureInPictureAutomaticallyFromInline
-            pipController?.invalidatePlaybackState()
+            // 不通过 pipController getter 触发创建：关闭自动 PiP 时播放阶段没有控制器可供系统自动入窗。
+            if let existing = existingPipController {
+                existing.canStartPictureInPictureAutomaticallyFromInline = options.canStartPictureInPictureAutomaticallyFromInline
+                existing.invalidatePlaybackState()
+            }
         }
     }
 
@@ -416,8 +432,10 @@ extension KSMEPlayer: MediaPlayerProtocol {
         KSLog("pause \(self)")
         playbackState = .paused
         if #available(iOS 15.0, tvOS 15.0, macOS 12.0, *) {
-            pipController?.canStartPictureInPictureAutomaticallyFromInline = options.canStartPictureInPictureAutomaticallyFromInline
-            pipController?.invalidatePlaybackState()
+            if let existing = existingPipController {
+                existing.canStartPictureInPictureAutomaticallyFromInline = options.canStartPictureInPictureAutomaticallyFromInline
+                existing.invalidatePlaybackState()
+            }
         }
     }
 
@@ -426,9 +444,9 @@ extension KSMEPlayer: MediaPlayerProtocol {
     @discardableResult
     public func synchronizeAutomaticPictureInPicturePreference() -> Bool? {
         if #available(iOS 15.0, tvOS 15.0, macOS 12.0, *) {
-            let controller = pipController
-            controller?.canStartPictureInPictureAutomaticallyFromInline = options.canStartPictureInPictureAutomaticallyFromInline
-            return controller?.canStartPictureInPictureAutomaticallyFromInline
+            guard let controller = existingPipController else { return nil }
+            controller.canStartPictureInPictureAutomaticallyFromInline = options.canStartPictureInPictureAutomaticallyFromInline
+            return controller.canStartPictureInPictureAutomaticallyFromInline
         }
         return nil
     }
@@ -600,12 +618,10 @@ extension KSMEPlayer: AVPlaybackCoordinatorPlaybackControlDelegate {
 extension KSMEPlayer: DisplayLayerDelegate {
     public func change(displayLayer: AVSampleBufferDisplayLayer) {
         if #available(iOS 15.0, tvOS 15.0, macOS 12.0, *) {
-            let contentSource = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: displayLayer, playbackDelegate: self)
-            let pip = KSPictureInPictureController(contentSource: contentSource)
-            // MetalPlayView 在格式变化时会换 displayLayer，上游此处会重建控制器；
-            // 新实例必须沿用本播放器的 PiP 自动启动设置，不能回落到系统/静态默认值。
-            pip.canStartPictureInPictureAutomaticallyFromInline = options.canStartPictureInPictureAutomaticallyFromInline
-            _pipController = pip
+            // 关闭自动 PiP 且从未手动创建控制器时保持 nil；开启自动或已有手动会话时才重建。
+            if _pipController != nil || options.canStartPictureInPictureAutomaticallyFromInline {
+                _pipController = makePictureInPictureController(displayLayer: displayLayer)
+            }
             // 更改contentSource会直接crash
             //            pipController?.contentSource = contentSource
         }

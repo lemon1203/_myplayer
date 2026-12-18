@@ -51,6 +51,7 @@ final class LivePlayer: NSObject {
     var onSpeed: ((Double) -> Void)?           // 实时网速 KB/s
     var onPlaying: ((Bool) -> Void)?
     var onMetrics: ((PlaybackMetrics) -> Void)?
+    var onFirstFrame: (() -> Void)?
     var onPictureInPictureStarted: (() -> Void)?
     var onPictureInPictureFailed: ((String) -> Void)?
 
@@ -499,6 +500,9 @@ final class LivePlayer: NSObject {
         ksAdapter.onThumbnail = { [weak self] image in
             self?.lastSnapshot = image
             if self?.pictureSize == .zero { self?.pictureSize = image.size }
+        }
+        ksAdapter.onFirstFrame = { [weak self] in
+            DispatchQueue.main.async { self?.onFirstFrame?() }
         }
         ksAdapter.onRecordingFinish = { [weak self] url, seconds, failure in
             self?.recorder.onFinish?(url, seconds, failure)

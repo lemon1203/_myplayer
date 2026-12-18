@@ -239,7 +239,11 @@ open class KSPlayerLayer: NSObject {
 
     deinit {
         if #available(iOS 15.0, tvOS 15.0, macOS 12.0, *) {
-            player.pipController?.contentSource = nil
+            if let mePlayer = player as? KSMEPlayer {
+                mePlayer.existingPipController?.contentSource = nil
+            } else {
+                player.pipController?.contentSource = nil
+            }
         }
         NotificationCenter.default.removeObserver(self)
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -373,9 +377,12 @@ extension KSPlayerLayer: MediaPlayerDelegate {
         #endif
         #if !os(macOS) && !os(tvOS)
         if #available(iOS 14.2, *) {
-            // 不只处理 true：App 关闭时必须把最终控制器明确写回 false，
-            // 不能依赖 AVKit 新实例默认值或系统全局“自动画中画”开关。
-            player.pipController?.canStartPictureInPictureAutomaticallyFromInline = options.canStartPictureInPictureAutomaticallyFromInline
+            if options.canStartPictureInPictureAutomaticallyFromInline {
+                player.pipController?.canStartPictureInPictureAutomaticallyFromInline = true
+            } else {
+                // 关闭自动 PiP 时不通过 getter 创建控制器；若已有手动会话控制器，则把值写回 false。
+                (player as? KSMEPlayer)?.existingPipController?.canStartPictureInPictureAutomaticallyFromInline = false
+            }
         }
         #endif
         updateNowPlayingInfo()
@@ -671,8 +678,12 @@ extension KSPlayerLayer {
         guard state.isPlaying, !player.isExternalPlaybackActive else {
             return
         }
-        if #available(tvOS 14.0, *), player.pipController?.isPictureInPictureActive == true {
-            return
+        if #available(tvOS 14.0, *) {
+            if let mePlayer = player as? KSMEPlayer {
+                if mePlayer.existingPipController?.isPictureInPictureActive == true { return }
+            } else if player.pipController?.isPictureInPictureActive == true {
+                return
+            }
         }
 
         if KSOptions.canBackgroundPlay {
