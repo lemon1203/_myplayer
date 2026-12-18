@@ -372,6 +372,17 @@ struct LiveStreamView: View {
             AppLog.shared.log("直播开播 \(current.url.stableHash)")
             controlsVisible = true
             ctl.player.setFillMode(fillMode)
+            if isPiPRestore {
+                // SwiftUI 页面重新出现后，UIKit 宿主/显示层可能稍后才挂回窗口；
+                // 在 attach 之后补两次 flush，覆盖 PiP 结束过早 flush 导致占位状态残留的竞态。
+                let restoredPlayer = ctl.player
+                DispatchQueue.main.async {
+                    restoredPlayer.refreshDisplayAfterPiP()
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                    restoredPlayer.refreshDisplayAfterPiP()
+                }
+            }
             scheduleControlsHide()
         }
         .onDisappear {

@@ -345,6 +345,14 @@ final class KSMEPlayerAdapter: NSObject {
         AppLog.shared.log("自研 PiP 结束：flush 显示层并请求下一帧")
     }
 
+    /// 恢复页重新挂回窗口后再次刷新显示层，避免 pipDidStop 的 flush 早于 SwiftUI 重新 attach。
+    func refreshDisplayAfterPiP() {
+        Task { @MainActor [weak self] in
+            guard let self, self.layer?.player is KSMEPlayer else { return }
+            self.flushDisplayLayerAfterPiP()
+        }
+    }
+
     func pipFailedToStart(_ error: Error) {
         Task { @MainActor [weak self] in
             guard let self else { return }

@@ -542,6 +542,12 @@ final class LivePlayer: NSObject {
 
     func ksStopRecording() { ksAdapter.stopRecording() }
 
+    /// 自研 PiP 恢复页重新挂回窗口后，补一次显示层刷新（flush 若早于 attach，PiP 占位状态可能残留）。
+    func refreshDisplayAfterPiP() {
+        guard backend == .ksme else { return }
+        ksAdapter.refreshDisplayAfterPiP()
+    }
+
     func ksSetVolume(_ volume: Float) { ksAdapter.setVolume(volume) }
 
     func ksApplyFillMode(_ gravity: AVLayerVideoGravity) { ksAdapter.applyFillMode(gravity) }
