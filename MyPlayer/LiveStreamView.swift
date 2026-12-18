@@ -418,7 +418,9 @@ struct LiveStreamView: View {
     /// 否则两层状态不同步会导致 PiP 恢复后返回按钮失效。
     private func requestPictureInPictureAndExit() {
         guard ctl.player.pipSupported else { return }
-        ctl.pipExitRequested = true
+        // KSPlayer 默认 PiP 行为直接 suspend 到桌面，播放页不会 dismiss；不能再标记 pipExitRequested，
+        // 否则之后正常点返回时 onDisappear 会误以为还在 PiP 而跳过 stop。
+        ctl.pipExitRequested = false
         ctl.player.startPictureInPictureOnExit()
     }
 

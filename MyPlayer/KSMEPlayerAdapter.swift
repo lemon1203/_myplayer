@@ -86,9 +86,11 @@ final class KSMEPlayerAdapter: NSObject {
 
         KSOptions.firstPlayerType = KSMEPlayer.self
         KSOptions.secondPlayerType = nil
-        // KSPlayer 默认 isPipPopViewController=false，会在启动 PiP 时直接 suspend App。
-        // 这里改成走 KSPlayer 的 dismiss/pop 行为：点击 PiP 后回 media library 主页。
-        KSOptions.isPipPopViewController = true
+        // 按 KSPlayer 默认行为（KSOptions.isPipPopViewController = false）：
+        // KSPictureInPictureController.start(view:) 启动 PiP 后直接 suspend 到桌面，
+        // 不调用 dismiss/pop，也不需要恢复时 present/push；播放页保留在原来的 SwiftUI 宿主中，
+        // 从 PiP 返回时系统直接回到同一页，不存在 UIKit 导航栈不同步/黑屏/返回键失效。
+        KSOptions.isPipPopViewController = false
 
         let options = KSOptions()
         options.display = .plane
