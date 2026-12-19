@@ -95,6 +95,10 @@ jobs:
           if [ "$status" -ne 0 ]; then
             echo "===== ERROR LINES (deduped) ====="
             grep -E "error:" /tmp/myplayer-xcodebuild.log | sort -u | head -40 || true
+            # 同时暴露为 Actions annotations，公开仓库未登录也能从检查 API 读到编译错误。
+            grep -E "error:" /tmp/myplayer-xcodebuild.log | sort -u | head -20 | while IFS= read -r line; do
+              echo "::error title=Xcode compiler::$line"
+            done
             echo "===== ERROR CONTEXT (2 lines around) ====="
             grep -n -A 2 -B 2 "error:" /tmp/myplayer-xcodebuild.log | head -160 || true
             echo "===== FAILED SUMMARY ====="
