@@ -48,6 +48,10 @@ final class KSMEPlayerAdapter: NSObject {
 
     private(set) var paused = false
     private(set) var isRecordingNow = false
+    /// 主录制段已请求 stop，但 AVAssetWriter.finishWriting 尚未回调。
+    private var activeFinishPending = false
+    /// 供 LivePlayer 在切后台时保护正在落盘的文件；只跟踪当前主录制段。
+    var hasFinishingActiveRecording: Bool { activeFinishPending }
     private(set) var bytesReceived: Int = 0
     /// 当前是否有原生 PiP 窗口（包括尚未把 layer.isPipActive 置 true 的系统接管状态）。
     var isPictureInPictureActive: Bool {
@@ -88,6 +92,10 @@ final class KSMEPlayerAdapter: NSObject {
     private var backgroundAutoPiPEnabled = false
     private var lastClockDiagLogAt = Date.distantPast
     private var hasSignalledFirstVideoFrame = false
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
 
     func start(url: URL, host: SBDisplayView, route: String) {
         Task { @MainActor [weak self] in self?.startOnMain(url: url, host: host, route: route) }
@@ -144,6 +152,9 @@ final class KSMEPlayerAdapter: NSObject {
         NotificationCenter.default.removeObserver(self, name: UIApplication.willResignActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(appWillResignActive),
                                                name: UIApplication.willResignActiveNotification, object: nil)
+        NotificationCenter.default.removeObserver(self, name: AVAudioSession.interruptionNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(audioSessionInterrupted(_:)),
+                                               name: AVAudioSession.interruptionNotification, object: nil)
         installRecordingTapOnMain(playerLayer)
         pipWasActive = playerLayer.isPipActive
         pipCancellable = playerLayer.$isPipActive
@@ -197,11 +208,12 @@ final class KSMEPlayerAdapter: NSObject {
     @MainActor
     private func stopOnMain() {
         NotificationCenter.default.removeObserver(self, name: UIApplication.willResignActiveNotification, object: nil)
+        NotificationCenter.default.removeObserver(self, name: AVAudioSession.interruptionNotification, object: nil)
         pipCancellable?.cancel()
         pipCancellable = nil
         pipWasActive = false
         stopSegmentTimer()
-        if recorder?.isRecording == true { recorder?.stop() }
+        finishActiveRecordingOnMain(reason: "播放器停止")
         isRecordingNow = false
         recordURL = nil
         recordStartedAt = nil
@@ -217,6 +229,15 @@ final class KSMEPlayerAdapter: NSObject {
         hostedView = nil
         host = nil
         paused = false
+    }
+
+    @objc private func audioSessionInterrupted(_ notification: Notification) {
+        guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw),
+              type == .began else { return }
+        Task { @MainActor [weak self] in
+            self?.finishActiveRecordingOnMain(reason: "系统音频中断")
+        }
     }
 
     @objc private func appWillResignActive() {
@@ -355,13 +376,17 @@ final class KSMEPlayerAdapter: NSObject {
 
     @MainActor
     private func handleRecorderFinish(_ target: NativeRecorder?, url: URL?, seconds: Double, failure: String?) {
+        let wasRotatedOut = target.map { target in
+            finishingRecorders.contains { $0 === target }
+        } ?? false
         if let target {
             finishingRecorders.removeAll { $0 === target }
         }
         let completedID = target.map { ObjectIdentifier($0) }
-        let wasActive = completedID != nil && completedID == activeRecorderID
+        let ownsActiveState = completedID != nil && completedID == activeRecorderID
         let name = url?.lastPathComponent ?? "-"
-        if wasActive {
+        if ownsActiveState {
+            activeFinishPending = false
             stopSegmentTimer()
             isRecordingNow = false
             recordURL = nil
@@ -375,7 +400,7 @@ final class KSMEPlayerAdapter: NSObject {
             }
             AppLog.shared.log("自研录制结束 \(name) failure=\(failure ?? "-")")
             onRecordingFinish?(url, seconds, failure)
-        } else {
+        } else if wasRotatedOut {
             // 分段切换后的旧写入器异步落盘完成：只清理/记录，不改变“正在录制”的 UI 与状态。
             if let failure {
                 AppLog.shared.log("自研录制分段结束 \(name) failure=\(failure)")
@@ -383,6 +408,10 @@ final class KSMEPlayerAdapter: NSObject {
             } else {
                 AppLog.shared.log(String(format: "自研录制分段结束 %@ %.1f秒", name, seconds))
             }
+        } else {
+            // 上一段已停止、新录制已接管 activeRecorderID：旧段仍要独立报告本次保存结果。
+            AppLog.shared.log("自研录制结束 \(name) failure=\(failure ?? "-")")
+            onRecordingFinish?(url, seconds, failure)
         }
     }
 
@@ -394,7 +423,15 @@ final class KSMEPlayerAdapter: NSObject {
 
     @MainActor
     private func startRecordingOnMain(_ url: URL) {
-        guard recorder?.isRecording != true, let player = layer?.player as? KSMEPlayer else { return }
+        guard recorder?.isRecording != true, let layer, let player = layer.player as? KSMEPlayer else { return }
+        guard player.playbackState == .playing,
+              layer.state != .error,
+              layer.state != .playedToTheEnd else {
+            let message = "当前直播未在播放，恢复播放后再开始录制"
+            AppLog.shared.log("自研录制错误 \(message)")
+            onRecordingFinish?(nil, 0, message)
+            return
+        }
         let size = player.videoOutput?.pixelBuffer?.size ?? renderTap?.latestVideoSize ?? .zero
         guard size.width >= 16, size.height >= 16 else {
             let message = "画面尺寸无效：还没收到可录制的视频帧，请等画面出现后重试"
@@ -413,6 +450,7 @@ final class KSMEPlayerAdapter: NSObject {
         }
         recorder = segmentRecorder
         activeRecorderID = ObjectIdentifier(segmentRecorder)
+        activeFinishPending = false
         renderTap?.recorder = segmentRecorder
         recordingBaseURL = url
         nextSegmentNumber = 2
@@ -430,13 +468,22 @@ final class KSMEPlayerAdapter: NSObject {
 
     @MainActor
     private func stopRecordingOnMain() {
+        finishActiveRecordingOnMain(reason: "自研录制停止请求")
+    }
+
+    /// 用户停止、播放源终态和系统音频中断共用：解绑帧源并封存当前段，真实结果等 finishWriting 回调。
+    @MainActor
+    private func finishActiveRecordingOnMain(reason: String) {
+        guard isRecordingNow, let current = recorder else { return }
+        isRecordingNow = false
+        activeFinishPending = true
         stopSegmentTimer()
         segmentStartedAt = nil
-        if recorder?.isRecording == true {
-            recorder?.stop()
+        renderTap?.recorder = nil
+        if current.isRecording {
+            current.stop()
         }
-        isRecordingNow = false
-        AppLog.shared.log("自研录制停止请求")
+        AppLog.shared.log("\(reason)：停止录制，等待写入器确认")
     }
 
     private func startSegmentTimer() {
@@ -536,9 +583,11 @@ final class KSMEPlayerAdapter: NSObject {
         case .paused:
             onPlaying?(false)
         case .playedToTheEnd:
+            finishActiveRecordingOnMain(reason: "播放结束")
             onState?(.closed, nil)
             onPlaying?(false)
         case .error:
+            finishActiveRecordingOnMain(reason: "播放失败")
             onState?(.failed, "KSMEPlayer 播放错误")
             onPlaying?(false)
         }
@@ -546,6 +595,7 @@ final class KSMEPlayerAdapter: NSObject {
 
     @MainActor
     fileprivate func handleFinish(error: Error) {
+        finishActiveRecordingOnMain(reason: "播放失败")
         onState?(.failed, error.localizedDescription)
         onPlaying?(false)
         AppLog.shared.log("KSMEPlayer finish error=\(error.localizedDescription)")

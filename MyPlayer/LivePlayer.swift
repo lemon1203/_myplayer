@@ -271,6 +271,7 @@ final class LivePlayer: NSObject {
 
     @objc private func appDidEnterBackground() {
         suspended = true
+        protectFinishingRecordingInBackground()
         let bg = backgroundRecordingEnabled()
         if !bg {
             // 后台录播关闭：录制一定停止并保存；播放只在 PiP 已激活或即将自动接管时保留。
@@ -289,6 +290,17 @@ final class LivePlayer: NSObject {
             // 后台继续播放/录制时重写系统媒体信息，保证 Now Playing/灵动岛后台音频指示有效。
             refreshNowPlayingInfo()
         }
+    }
+
+    /// 来电等中断可能先要求封存当前段、随后 App 才进后台；即使此时已不算“正在录”，也要给 finishWriting 留完成后台时间。
+    private func protectFinishingRecordingInBackground() {
+        guard backend == .ksme, !isRecordingNow, ksAdapter.hasFinishingActiveRecording else { return }
+        beginBackgroundFinishTask()
+        AppLog.shared.log("后台保护：录制正在落盘，等待写入器确认")
+        let fallback = DispatchWorkItem { [weak self] in self?.finishBackgroundFinishTask() }
+        backgroundFinishFallback?.cancel()
+        backgroundFinishFallback = fallback
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: fallback)
     }
 
     private func backgroundRecordingEnabled() -> Bool {
