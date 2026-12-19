@@ -19,6 +19,8 @@ final class NativeMatrixBoard: ObservableObject {
     @Published var recordingCells: Set<Int> = []
     @Published var compositeRecording = false
     @Published var compositePath: String = ""
+    /// 矩阵播放全部因后台关闭策略停播后递增；可见矩阵页据此回媒体库。
+    @Published private(set) var backgroundExitToken = 0
 
     @Published var columns: Int
     private let composite = NativeRecorder()
@@ -27,9 +29,55 @@ final class NativeMatrixBoard: ObservableObject {
     private var canvas: CGSize = CGSize(width: 720, height: 1280)
     private var compositeFinishTask: UIBackgroundTaskIdentifier = .invalid
     private var compositeFinishFallback: DispatchWorkItem?
+    private var backgroundPolicyArmed = false
+    private var lifecycleObservers: [NSObjectProtocol] = []
 
     init(columns: Int = 2) {
         self.columns = columns
+        let center = NotificationCenter.default
+        lifecycleObservers.append(center.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.handleDidEnterBackground()
+        })
+        lifecycleObservers.append(center.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.handleDidBecomeActive()
+        })
+    }
+
+    deinit {
+        lifecycleObservers.forEach { NotificationCenter.default.removeObserver($0) }
+    }
+
+    /// Board 在“后台继续（隐藏画面）”时由静态引用保活，生命周期不能挂在 NativeMatrixView.onReceive 上。
+    private func handleDidEnterBackground() {
+        let d = UserDefaults.standard
+        let bg = d.object(forKey: "bgRecord") == nil ? false : d.bool(forKey: "bgRecord")
+        backgroundPolicyArmed = !bg && !players.isEmpty
+        if !bg {
+            stopRecordingForBackground()
+        }
+    }
+
+    private func handleDidBecomeActive() {
+        guard backgroundPolicyArmed, !players.isEmpty else { return }
+        backgroundPolicyArmed = false
+        // PiP 接管时单格不会走后台停播，stoppedByBackgroundPolicy 为 false，因此矩阵保持不动。
+        let allStopped = players.values.allSatisfy { p in
+            p.stoppedByBackgroundPolicy || p.state == .idle || p.state == .failed || p.state == .closed
+        }
+        guard allStopped else { return }
+        if NativeMatrixBoard.keptAlive === self {
+            // “后台继续（隐藏画面）”的矩阵没有 View 接收 token，直接释放静态引用并清理。
+            NativeMatrixBoard.keptAlive = nil
+            stopAll()
+        } else {
+            // 可见矩阵由 NativeMatrixView onChange 收尾并 dismiss 回媒体库。
+            NativeMatrixBoard.keptAlive = nil
+            backgroundExitToken &+= 1
+        }
     }
 
     func attach(_ item: StreamItem, to index: Int) {
@@ -314,8 +362,11 @@ struct NativeMatrixView: View {
     @State private var flowTimer: Timer?
     @State private var showPerfWarning = false
     @State private var focusedCell: Int?      // 当前显示叠加控件的格子
+    @State private var hideOverlayTask: DispatchWorkItem?
     @State private var toast: String?
     @State private var confirmClose = false
+    @State private var pickerNotice: String?
+    @State private var pickerNoticeTask: DispatchWorkItem?
 
     @AppStorage("matrixClosePolicy") private var closePolicy: Int = 0   // 0 后台继续 / 1 关闭前确认
     @AppStorage("matrixFillMode")    private var matrixFill: Int = 0   // 默认适应（格子按 9:16 算，适应也铺满）
@@ -413,10 +464,12 @@ struct NativeMatrixView: View {
         .onDisappear {
             flowTimer?.invalidate()
             flowTimer = nil
-            // 点过「后台继续」就保留播放，否则销毁
-            if NativeMatrixBoard.keptAlive !== board {
-                board.stopAll()
-            }
+            hideOverlayTask?.cancel()
+            hideOverlayTask = nil
+            focusedCell = nil
+            pickerNoticeTask?.cancel()
+            pickerNoticeTask = nil
+            pickerNotice = nil
         }
         .onAppear {
             // 首次进入矩阵：性能预警（iPlayer 同款文案）
@@ -434,12 +487,11 @@ struct NativeMatrixView: View {
             RunLoop.main.add(t, forMode: .common)
             flowTimer = t
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
-            let bg = UserDefaults.standard.object(forKey: "bgRecord") == nil
-                ? false : UserDefaults.standard.bool(forKey: "bgRecord")
-            if !bg {
-                board.stopRecordingForBackground()
-            }
+        .onChange(of: board.backgroundExitToken) { _, token in
+            guard token > 0 else { return }
+            NativeMatrixBoard.keptAlive = nil
+            board.stopAll()
+            dismiss()
         }
         }
     }
@@ -505,11 +557,17 @@ struct NativeMatrixView: View {
                     .frame(width: w, height: h)
                     .clipped()
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .contentShape(Rectangle())
+                    .onTapGesture { handleCellTap(index) }
 
-                // 点击后出现的叠加控件（照 iPlayer：左上通道、右上关闭、底部 dock）
+                // 控件状态沿用单播：仅点画面切换；点击按钮只执行动作并重置自动隐藏计时。
                 if focusedCell == index {
-                    overlayControls(index: index, player: p, cardWidth: w)
-                        .transition(reduceMotion ? AnyTransition.identity : AnyTransition.opacity)
+                    overlayTopControls(index: index, player: p)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .transition(reduceMotion ? AnyTransition.identity : AnyTransition.move(edge: .top))
+                    overlayBottomControls(index: index, player: p, cardWidth: w)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .transition(reduceMotion ? AnyTransition.identity : AnyTransition.move(edge: .bottom))
                 } else {
                     // 未聚焦时保留录制状态，但用文字/无障碍标签表达，不只依赖颜色
                     VStack {
@@ -548,150 +606,128 @@ struct NativeMatrixView: View {
             }
         }
         .frame(width: w, height: h)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if board.players[index] != nil {
-                updateFocus((focusedCell == index) ? nil : index)
-            } else {
-                picking = SlotIndex(id: index)
-            }
-        }
     }
 
     private func updateFocus(_ index: Int?) {
-        if reduceMotion { focusedCell = index }
-        else { withAnimation(.easeInOut(duration: 0.15)) { focusedCell = index } }
+        hideOverlayTask?.cancel()
+        hideOverlayTask = nil
+        if reduceMotion {
+            focusedCell = index
+        } else {
+            withAnimation(.easeInOut(duration: 0.2)) { focusedCell = index }
+        }
+        if index != nil { armOverlayAutoHide() }
     }
 
-    /// 矩阵叠层比例：可见控件按卡片宽度缩放；命中区高度 44pt，宽度见 dockWidth。
-    /// 2×2：关闭按钮与三个 dock 按钮均为 44×44pt，符合 HIG 最低触控目标。
-    /// 3×3：关闭按钮 44×44pt；dock 受卡片宽度限制，每键约 32×44pt，宽度低于 44pt。
-    /// 2×2 卡片约 182–190pt 宽：关闭圆 / 通道标签约 30pt，dock 高 34pt、宽约 132–136pt；
-    /// 3×3 卡片约 122pt 宽：关闭圆 / 通道标签 26pt，dock 高 30pt、宽约 98pt。
-    private struct MatrixOverlayMetrics {
-        let cardWidth: CGFloat
+    private func handleCellTap(_ index: Int) {
+        updateFocus(focusedCell == index ? nil : index)
+    }
 
-        var isCompact: Bool { cardWidth < 160 }
-
-        var closeDiameter: CGFloat {
-            min(32, max(isCompact ? 26 : 28, (cardWidth * 0.16).rounded()))
-        }
-
-        /// 44pt 命中框比可见圆多出的边距：让可见圆的右 / 上边距与通道标签对齐。
-        var edgeInset: CGFloat { (44 - closeDiameter) / 2 }
-
-        var channelHeight: CGFloat { closeDiameter }
-        var channelHPad: CGFloat { isCompact ? 8 : 10 }
-
-        var dockHeight: CGFloat { isCompact ? 30 : 34 }
-
-        var dockWidth: CGFloat {
-            if isCompact {
-                return min(cardWidth - 16, max(96, cardWidth * 0.80))
+    /// 无操作 5 秒后收起，与单播 `PlayerChrome.controlsAutoHideDelay` 同源；不新增矩阵专属时长。
+    private func armOverlayAutoHide() {
+        hideOverlayTask?.cancel()
+        let task = DispatchWorkItem {
+            guard focusedCell != nil else { return }
+            hideOverlayTask = nil
+            if reduceMotion {
+                focusedCell = nil
+            } else {
+                withAnimation(.easeInOut(duration: 0.2)) { focusedCell = nil }
             }
-            return min(cardWidth - 16, max(132, cardWidth * 0.72))
         }
-
-        var dockBottomPadding: CGFloat {
-            max(0, 8 - (44 - dockHeight) / 2)
-        }
+        hideOverlayTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + PlayerChrome.controlsAutoHideDelay, execute: task)
     }
 
-    /// 格子叠加控件：左上「通道 N」、右上关闭、底部 dock。
-    /// 可见高度与卡片成比例，透明命中框保持 44pt；左右/上下内缩一致。
-    private func overlayControls(index: Int, player p: LivePlayer,
-                                 cardWidth: CGFloat) -> some View {
-        let m = MatrixOverlayMetrics(cardWidth: cardWidth)
-        return VStack(spacing: 0) {
-            HStack(alignment: .center, spacing: 6) {
+    private func keepOverlayVisible() {
+        guard focusedCell != nil else { return }
+        armOverlayAutoHide()
+    }
+
+    /// 顶栏沿用单播媒体 chrome：固定深色系统玻璃、44pt 圆形按钮、17pt SF Symbol。
+    private func overlayTopControls(index: Int, player p: LivePlayer) -> some View {
+        HStack(alignment: .center, spacing: 4) {
+            HStack(spacing: 4) {
                 Text("通道 \(index + 1)")
-                    .font(.caption2.weight(.semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Theme.playerChromeForeground)
-                    .frame(height: m.channelHeight)
-                    .padding(.horizontal, m.channelHPad)
-                    .playerChromeCapsule()
-
                 if p.isRecordingNow {
-                    HStack(spacing: 4) {
-                        Image(systemName: "record.circle")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(Theme.recordingIndicator)
-                        Text("录制中")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(Theme.playerChromeForeground)
-                    }
-                    .accessibilityLabel("通道 \(index + 1) 正在录制")
-                }
-
-                Spacer()
-
-                Button {
-                    board.detach(index)
-                    updateFocus(nil)
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(Theme.playerChromeForeground)
-                        .frame(width: m.closeDiameter, height: m.closeDiameter)
-                        .playerChromeCircle()
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("关闭通道 \(index + 1)")
-            }
-            .padding(.leading, m.edgeInset)
-
-            Spacer()
-
-            // 底部 dock：音量 / 暂停 / 全屏（录制在单播页里，和 iPlayer 一致）
-            HStack(spacing: 0) {
-                dockButton(board.mutedCells.contains(index) ? "speaker.slash.fill" : "speaker.wave.2.fill",
-                           label: board.mutedCells.contains(index) ? "取消静音" : "静音",
-                           width: m.dockWidth / 3,
-                           compact: m.isCompact) {
-                    board.toggleMute(index)
-                }
-                dockButton(p.paused ? "play.fill" : "pause.fill",
-                           label: p.paused ? "播放" : "暂停",
-                           width: m.dockWidth / 3,
-                           compact: m.isCompact) {
-                    p.togglePlay()
-                }
-                dockButton("arrow.up.left.and.arrow.down.right", label: "全屏查看",
-                           width: m.dockWidth / 3,
-                           compact: m.isCompact) {
-                    guard let player = board.players[index], let item = board.items[index] else { return }
-                    LiveUIKitPresenter.presentAdopting(item: item, player: player, store: store,
-                                                       onItemChanged: { newItem in
-                                                           board.updateItem(newItem, for: index)
-                                                       },
-                                                       onDetach: { [weak board] in
-                                                           if let cellView = board?.cellViews[index] {
-                                                               player.bindDisplayView(cellView)
-                                                           }
-                                                       })
+                    Circle()
+                        .fill(Theme.recordingIndicator)
+                        .frame(width: 6, height: 6)
                 }
             }
-            .frame(width: m.dockWidth, height: 44)
-            .background {
-                Color.clear
-                    .frame(width: m.dockWidth, height: m.dockHeight)
-                    .playerChromeRoundedRect(m.dockHeight / 2)
+            .padding(.horizontal, 8)
+            .frame(height: 44)
+            .playerChromeCapsule()
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(p.isRecordingNow ? "通道 \(index + 1)，正在录制" : "通道 \(index + 1)")
+
+            Spacer(minLength: 0)
+
+            Button {
+                board.detach(index)
+                updateFocus(nil)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(Theme.playerChromeForeground)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
+                    .playerChromeCircle()
             }
-            .padding(.bottom, m.dockBottomPadding)
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭通道 \(index + 1)")
         }
+        .padding(.horizontal, 4)
+        .padding(.top, 6)
+    }
+
+    /// 底栏沿用单播媒体 chrome：60pt 高玻璃胶囊、17pt medium SF Symbol、交互后重置自动隐藏。
+    private func overlayBottomControls(index: Int, player p: LivePlayer, cardWidth: CGFloat) -> some View {
+        let dockWidth = max(0, cardWidth - 16)
+        return HStack(spacing: 0) {
+            dockButton(board.mutedCells.contains(index) ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                       label: board.mutedCells.contains(index) ? "取消静音" : "静音") {
+                board.toggleMute(index)
+                keepOverlayVisible()
+            }
+            dockButton(p.paused ? "play.fill" : "pause.fill",
+                       label: p.paused ? "播放" : "暂停") {
+                p.togglePlay()
+                keepOverlayVisible()
+            }
+            dockButton("iphone.landscape", label: "全屏查看") {
+                guard let player = board.players[index], let item = board.items[index] else { return }
+                updateFocus(nil)
+                LiveUIKitPresenter.presentAdopting(item: item, player: player, store: store,
+                                                   onItemChanged: { newItem in
+                                                       board.updateItem(newItem, for: index)
+                                                   },
+                                                   onDetach: { [weak board] in
+                                                       if let cellView = board?.cellViews[index] {
+                                                           player.bindDisplayView(cellView)
+                                                       }
+                                                   })
+            }
+        }
+        .frame(width: dockWidth, height: 60)
+        .background {
+            Color.clear
+                .frame(width: dockWidth, height: 60)
+                .playerChromeCapsule()
+        }
+        .padding(.bottom, 8)
     }
 
     private func dockButton(_ symbol: String, label: String,
-                            width: CGFloat, compact: Bool,
                             action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(compact ? Font.footnote.weight(.semibold) : Font.subheadline.weight(.semibold))
+                .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(Theme.playerChromeForeground)
-                .frame(width: width)
-                .frame(height: 44)
+                .frame(maxWidth: .infinity)
+                .frame(height: 60)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -700,17 +736,24 @@ struct NativeMatrixView: View {
 
     private func picker(index: Int) -> some View {
         NavigationStack {
-            ScrollView {
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 14),
-                                    GridItem(.flexible(), spacing: 14)],
-                          spacing: 14) {
-                    ForEach(store.visibleItems) { item in
-                        pickerCard(item, index: index)
+            ZStack(alignment: .bottom) {
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 14),
+                                        GridItem(.flexible(), spacing: 14)],
+                              spacing: 14) {
+                        ForEach(store.visibleItems) { item in
+                            pickerCard(item, index: index)
+                        }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 24)
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 24)
+                if let notice = pickerNotice {
+                    FeedbackCapsule(text: notice, surface: .media)
+                        .padding(.bottom, 24)
+                        .allowsHitTesting(false)
+                }
             }
             .background(Theme.bgGradient)
             .navigationTitle("选择第 \(index + 1) 格")
@@ -722,69 +765,85 @@ struct NativeMatrixView: View {
                 }
             }
             .preferredColorScheme(tm.preferredColorScheme)
+            .onAppear {
+                pickerNoticeTask?.cancel()
+                pickerNoticeTask = nil
+                pickerNotice = nil
+            }
+            .onDisappear {
+                pickerNoticeTask?.cancel()
+                pickerNoticeTask = nil
+            }
         }
     }
 
-    /// 选择格子的卡片：封面 + 在线点 + 平台 + 名称（与播放页播放列表一致）
+    private func occupiedSlots(for item: StreamItem) -> [Int] {
+        board.items.compactMap { slot, assigned in
+            guard board.players[slot] != nil, assigned.url == item.url else { return nil }
+            return slot
+        }
+        .sorted()
+    }
+
+    private func assignedHint(_ slots: [Int]) -> String {
+        let positions = slots.map { String($0 + 1) }.joined(separator: "、")
+        return "已添加到第 \(positions) 格"
+    }
+
+    private func showPickerNotice(_ message: String) {
+        pickerNoticeTask?.cancel()
+        pickerNotice = message
+        let task = DispatchWorkItem {
+            pickerNotice = nil
+            pickerNoticeTask = nil
+        }
+        pickerNoticeTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: task)
+    }
+
+    /// 复用单播的固定列宽封面卡；矩阵占用提示独立于单播“正在播放”的粉红音波。
     private func pickerCard(_ item: StreamItem, index: Int) -> some View {
+        let slots = occupiedSlots(for: item)
+        let hint = slots.isEmpty ? nil : assignedHint(slots)
         Button {
+            if let hint {
+                showPickerNotice("该直播\(hint)")
+                return
+            }
             board.attach(item, to: index)
             board.players[index]?.setFillMode(matrixFill)
             picking = nil
         } label: {
-            ZStack(alignment: .topTrailing) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: Theme.cardRadius).fill(Theme.cardFill)
-                    if let url = item.localCoverURL, let img = UIImage(contentsOfFile: url.path) {
-                        Image(uiImage: img).resizable().scaledToFill()
-                    } else if let u = item.coverURL {
-                        AsyncImage(url: u) { ph in
-                            ph.resizable().scaledToFill()
-                        } placeholder: {
-                            Theme.overlay(0.06)
-                        }
-                    } else {
-                        Theme.overlay(0.06)
-                    }
-                }
-                .frame(height: 150)
-                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
-
-                LinearGradient(colors: [.clear, .black.opacity(0.78)],
-                               startPoint: .top, endPoint: .bottom)
-                    .frame(height: 150)
-                    .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
-
-                OnlineStatusBadge(
-                    state: OnlineStatusBadge.state(
-                        for: item,
-                        checking: store.probing.contains(item.url)
-                    )
+            ZStack {
+                LivePlaylistCoverCard(
+                    item: item,
+                    isChecking: store.probing.contains(item.url),
+                    showsCurrentWaveform: false
                 )
-
-                VStack {
-                    Spacer()
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.platform ?? "iPlayer")
-                                .font(.caption2)
-                                .foregroundStyle(.white.opacity(0.85))
-                            Text(item.displayName)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .lineLimit(1)
-                        }
-                        Spacer()
+                if let hint {
+                    RoundedRectangle(cornerRadius: Theme.cardRadius)
+                        .fill(Color.black.opacity(0.50))
+                    HStack(spacing: 5) {
+                        Image(systemName: "checkmark.circle.fill")
+                        Text(hint)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                     }
-                    .padding(10)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .playerChromeCapsule()
+                    .padding(.horizontal, 8)
                 }
             }
-            // 与单播播放列表一致：封面卡片整块圆角区域可点，改善矩阵选源时需要点几次的问题。
             .frame(maxWidth: .infinity)
+            .frame(height: 150)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
             .contentShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("选择 \(item.displayName)")
+        .accessibilityLabel(hint.map { "\(item.displayName)，\($0)，不可重复添加" } ?? "选择 \(item.displayName)")
     }
 
     private func toastView(_ t: String) -> some View {

@@ -44,6 +44,8 @@ final class LivePlayer: NSObject {
     // MARK: 对外状态
 
     private(set) var state: State = .idle
+    /// 本次停止是否由 App 进入后台且后台录播关闭触发；矩阵据此区分“后台停播”与普通断流/手动停止。
+    private(set) var stoppedByBackgroundPolicy = false
     var onState: ((State, String?) -> Void)?
     var onStats: ((Double, Int) -> Void)?      // fps、累计字节
     /// 累计收到的字节数（矩阵算总流量用）
@@ -281,6 +283,7 @@ final class LivePlayer: NSObject {
                 AppLog.shared.log("后台录播关闭：切后台停止播放与录制，不保留后台音频")
                 disableNowPlaying()
                 stop()
+                stoppedByBackgroundPolicy = true
                 onBackgroundStop?()
                 return
             }
@@ -488,6 +491,7 @@ final class LivePlayer: NSObject {
         LivePlayer.startSeq += 1
         AppLog.shared.log("start 第\(LivePlayer.startSeq)次")
         stop()
+        stoppedByBackgroundPolicy = false
         if Self.useKSMEPlayerForNativeLive, StreamRouting.isNativeLive(url.absoluteString) {
             startKSME(url: url)
             return

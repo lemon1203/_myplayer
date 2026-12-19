@@ -36,78 +36,11 @@ struct LivePlaylistSheetView: View {
         Button {
             onPick(it)
         } label: {
-            ZStack(alignment: .topTrailing) {
-                GeometryReader { proxy in
-                    ZStack {
-                        RoundedRectangle(cornerRadius: Theme.cardRadius).fill(Theme.cardFill)
-                        if let url = it.localCoverURL, let img = UIImage(contentsOfFile: url.path) {
-                            Image(uiImage: img)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: proxy.size.width, height: proxy.size.height)
-                                .clipped()
-                        } else if let u = it.coverURL {
-                            AsyncImage(url: u) { ph in
-                                ph.resizable()
-                                    .scaledToFill()
-                                    .frame(width: proxy.size.width, height: proxy.size.height)
-                                    .clipped()
-                            } placeholder: {
-                                audioPlaceholder
-                                    .frame(width: proxy.size.width, height: proxy.size.height)
-                            }
-                        } else {
-                            audioPlaceholder
-                                .frame(width: proxy.size.width, height: proxy.size.height)
-                        }
-
-                        if it.id == currentID, hasArtwork(it) {
-                            // 正在播放：截图中的粉红圆点 + 音波，沿用原 audioPlaceholder 的 SF Symbol。
-                            Image(systemName: "waveform.circle.fill")
-                                .font(.system(size: 46, weight: .semibold))
-                                .foregroundStyle(Color(red: 1.0, green: 0.24, blue: 0.42))
-                                .shadow(color: .black.opacity(0.35), radius: 5, y: 2)
-                                .accessibilityLabel("正在播放")
-                        }
-
-                        LinearGradient(colors: [.clear, .black.opacity(0.78)],
-                                       startPoint: .top, endPoint: .bottom)
-                    }
-                    .frame(width: proxy.size.width, height: proxy.size.height)
-                    .clipped()
-                    .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
-                }
-                .frame(height: 150)
-
-                OnlineStatusBadge(
-                    state: OnlineStatusBadge.state(
-                        for: it,
-                        checking: store.probing.contains(it.url)
-                    )
-                )
-
-                VStack {
-                    Spacer()
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(it.platform ?? "iPlayer")
-                                .font(.caption2)
-                                .foregroundStyle(.white.opacity(0.85))
-                            Text(it.displayName)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .lineLimit(1)
-                        }
-                        Spacer()
-                    }
-                    .padding(10)
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: 150)
-            .clipped()
-            .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
-            .contentShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            LivePlaylistCoverCard(
+                item: it,
+                isChecking: store.probing.contains(it.url),
+                showsCurrentWaveform: it.id == currentID && hasArtwork(it)
+            )
         }
         .buttonStyle(.plain)
         .accessibilityLabel("切换到 \(it.displayName)")
@@ -118,6 +51,91 @@ struct LivePlaylistSheetView: View {
             return true
         }
         return it.coverURL != nil
+    }
+
+}
+
+/// 单播播放列表与矩阵选源共用的固定列宽封面卡；图片只按给定宽高裁切，禁止 scaledToFill 撑宽整列。
+struct LivePlaylistCoverCard: View {
+    let item: StreamItem
+    let isChecking: Bool
+    var showsCurrentWaveform = false
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            GeometryReader { proxy in
+                ZStack {
+                    RoundedRectangle(cornerRadius: Theme.cardRadius).fill(Theme.cardFill)
+                    artwork(width: proxy.size.width, height: proxy.size.height)
+
+                    if showsCurrentWaveform {
+                        // 正在播放（仅单播播放列表使用）：粉红音波，不代表矩阵格占用。
+                        Image(systemName: "waveform.circle.fill")
+                            .font(.system(size: 46, weight: .semibold))
+                            .foregroundStyle(Color(red: 1.0, green: 0.24, blue: 0.42))
+                            .shadow(color: .black.opacity(0.35), radius: 5, y: 2)
+                            .accessibilityLabel("正在播放")
+                    }
+
+                    LinearGradient(colors: [.clear, .black.opacity(0.78)],
+                                   startPoint: .top, endPoint: .bottom)
+                }
+                .frame(width: proxy.size.width, height: proxy.size.height)
+                .clipped()
+                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
+            }
+            .frame(height: 150)
+
+            OnlineStatusBadge(
+                state: OnlineStatusBadge.state(for: item, checking: isChecking)
+            )
+
+            VStack {
+                Spacer()
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.platform ?? "iPlayer")
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.85))
+                        Text(item.displayName)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                }
+                .padding(10)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 150)
+        .clipped()
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
+        .contentShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+    }
+
+    @ViewBuilder
+    private func artwork(width: CGFloat, height: CGFloat) -> some View {
+        if let url = item.localCoverURL, let img = UIImage(contentsOfFile: url.path) {
+            Image(uiImage: img)
+                .resizable()
+                .scaledToFill()
+                .frame(width: width, height: height)
+                .clipped()
+        } else if let u = item.coverURL {
+            AsyncImage(url: u) { ph in
+                ph.resizable()
+                    .scaledToFill()
+                    .frame(width: width, height: height)
+                    .clipped()
+            } placeholder: {
+                audioPlaceholder
+                    .frame(width: width, height: height)
+            }
+        } else {
+            audioPlaceholder
+                .frame(width: width, height: height)
+        }
     }
 
     private var audioPlaceholder: some View {
