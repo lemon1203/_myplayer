@@ -354,7 +354,8 @@ final class StreamStore: ObservableObject {
         guard !probeRoundActive else { return }
 
         let snapshot = items.filter { item in
-            !item.isHidden && isProbeEligible(item) && !probing.contains(item.url)
+            // 普通与隐藏条目都要检测；隐藏只控制列表可见范围，不停止在线状态维护。
+            isProbeEligible(item) && !probing.contains(item.url)
         }
         guard !snapshot.isEmpty else { return }
         probeQueue = snapshot.map(\.url)
@@ -371,7 +372,7 @@ final class StreamStore: ObservableObject {
         return !LivePlayer.isPlaying(url: item.url)
     }
 
-    /// 串行补位：最多 `probeMaxConcurrent` 个在飞；完成一个立刻从队列取下一个，直到整库可见项都覆盖。
+    /// 串行补位：最多 `probeMaxConcurrent` 个在飞；完成一个立刻从队列取下一个，直到普通与隐藏项都覆盖。
     private func pumpProbeQueue() {
         while probeInFlight.count < probeMaxConcurrent, !probeQueue.isEmpty {
             let url = probeQueue.removeFirst()
@@ -464,8 +465,8 @@ final class StreamStore: ObservableObject {
         guard showCover, auto else { return }
 
         let all = items.filter { item in
-            !item.isHidden
-                && item.isOnline == true
+            // 隐藏主页同样开启自动更新封面：隐藏状态不参与刷新资格过滤。
+            item.isOnline == true
                 && (item.coverImage?.isEmpty ?? true)
                 && !LivePlayer.isPlaying(url: item.url)
         }

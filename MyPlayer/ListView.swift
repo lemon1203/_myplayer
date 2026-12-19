@@ -883,7 +883,7 @@ struct AddStreamView: View {
     @State private var name = ""
     @State private var anchor = ""
     @State private var cover = ""
-    @State private var platform = "iPlayer"
+    @State private var platform = "MyPlayer"
     @State private var url = ""
     @State private var remark = ""
 
@@ -897,7 +897,7 @@ struct AddStreamView: View {
         _name = State(initialValue: initial?.roomName ?? "")
         _anchor = State(initialValue: initial?.anchorName ?? "")
         _cover = State(initialValue: initial?.coverImage ?? "")
-        _platform = State(initialValue: initial?.platform ?? "iPlayer")
+        _platform = State(initialValue: initial?.platform ?? "MyPlayer")
         _url = State(initialValue: initial?.url ?? "")
         _remark = State(initialValue: initial?.remark ?? "")
     }
@@ -982,8 +982,12 @@ struct AddStreamView: View {
                 .accessibilityLabel("关闭")
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button("保存") { save() }
+                Button { save() } label: {
+                    Image(systemName: "checkmark")
+                        .font(.body.weight(.semibold))
+                }
                     .buttonStyle(.glassProminent)
+                    .buttonBorderShape(.circle)
                     .tint(canSave ? Theme.accent : Theme.textTertiary)
                     .disabled(!canSave)
                     .accessibilityLabel("保存")

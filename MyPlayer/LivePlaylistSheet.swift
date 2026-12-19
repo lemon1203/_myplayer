@@ -92,7 +92,7 @@ struct LivePlaylistCoverCard: View {
                 Spacer()
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(item.platform ?? "iPlayer")
+                        Text(item.platform ?? "MyPlayer")
                             .font(.caption2)
                             .foregroundStyle(.white.opacity(0.85))
                         Text(item.displayName)

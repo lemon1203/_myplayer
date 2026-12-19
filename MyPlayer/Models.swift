@@ -99,14 +99,14 @@ struct StreamItem: Identifiable, Codable, Equatable {
         if let r = remark, !r.isEmpty { return r }
         if let a = anchorName, !a.isEmpty { return a }
         if let p = platform, !p.isEmpty { return p }
-        return "iPlayer"
+        return "MyPlayer"
     }
 
     /// 卡片第二行（粗体）：房间名，没有就用平台名
     var cardMainLine: String {
         if let r = roomName, !r.isEmpty { return r }
         if let p = platform, !p.isEmpty { return p }
-        return "iPlayer"
+        return "MyPlayer"
     }
 
     /// 副标题：主播 / 备注 / 平台

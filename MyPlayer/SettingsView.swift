@@ -1,5 +1,16 @@
 import SwiftUI
 
+/// 设置里的二级入口：整行都是可点击区域，包含标题与右侧箭头之间的空白。
+private struct SettingsNavigationRowStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .padding(.horizontal, 16)
+            .contentShape(Rectangle())
+            .opacity(configuration.isPressed ? 0.55 : 1)
+    }
+}
+
 struct SettingsView: View {
     @EnvironmentObject var store: StreamStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -46,7 +57,8 @@ struct SettingsView: View {
                                 chevron
                             }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(SettingsNavigationRowStyle())
+                        .listRowInsets(EdgeInsets())
 
                         Toggle(isOn: $readClipboard) {
                             settingsToggleLabel("读取剪贴板", symbol: "doc.on.clipboard")
@@ -61,7 +73,8 @@ struct SettingsView: View {
                                 chevron
                             }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(SettingsNavigationRowStyle())
+                        .listRowInsets(EdgeInsets())
 
                         Button { showOnlineStatus = true } label: {
                             HStack(spacing: 12) {
@@ -71,7 +84,8 @@ struct SettingsView: View {
                                 chevron
                             }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(SettingsNavigationRowStyle())
+                        .listRowInsets(EdgeInsets())
                     }
 
                     Section {
@@ -132,7 +146,8 @@ struct SettingsView: View {
                                 chevron
                             }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(SettingsNavigationRowStyle())
+                        .listRowInsets(EdgeInsets())
                     } header: {
                         Text("播放设置")
                     } footer: {
@@ -147,7 +162,8 @@ struct SettingsView: View {
                                 chevron
                             }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(SettingsNavigationRowStyle())
+                        .listRowInsets(EdgeInsets())
                     }
 
                     Section("消息与通知") {
@@ -158,7 +174,8 @@ struct SettingsView: View {
                                 chevron
                             }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(SettingsNavigationRowStyle())
+                        .listRowInsets(EdgeInsets())
                     }
 
                     Section {
@@ -169,7 +186,8 @@ struct SettingsView: View {
                                 chevron
                             }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(SettingsNavigationRowStyle())
+                        .listRowInsets(EdgeInsets())
 
                         Button { showAbout = true } label: {
                             HStack(spacing: 12) {
@@ -178,7 +196,8 @@ struct SettingsView: View {
                                 chevron
                             }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(SettingsNavigationRowStyle())
+                        .listRowInsets(EdgeInsets())
                     } header: {
                         Text("系统")
                     } footer: {
@@ -295,12 +314,12 @@ struct SettingsView: View {
             .navigationTitle("消息中心")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                // 左侧返回（和其他页面的导航习惯一致）
+                // 设置二级 sheet 统一用圆形 x 关闭，与真正的导航返回区分。
                 ToolbarItem(placement: .cancellationAction) {
                     Button { showMessages = false } label: {
-                        Image(systemName: "chevron.left")
+                        Image(systemName: "xmark")
                     }
-                    .accessibilityLabel("返回")
+                    .accessibilityLabel("关闭")
                 }
                 // 右侧清空
                 ToolbarItem(placement: .confirmationAction) {
@@ -417,9 +436,9 @@ struct SettingsView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { showMatrix = false } label: {
-                        Image(systemName: "chevron.left")
+                        Image(systemName: "xmark")
                     }
-                    .accessibilityLabel("返回")
+                    .accessibilityLabel("关闭")
                 }
             }
         }
@@ -538,9 +557,9 @@ private struct NativeInfoSheet<Content: View>: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: {
-                        Image(systemName: "chevron.left")
+                        Image(systemName: "xmark")
                     }
-                    .accessibilityLabel("返回")
+                    .accessibilityLabel("关闭")
                 }
             }
         }

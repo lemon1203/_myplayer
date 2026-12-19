@@ -770,7 +770,7 @@ struct LiveStreamView: View {
                     Spacer()
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(it.platform ?? "iPlayer")
+                            Text(it.platform ?? "MyPlayer")
                                 .font(.caption2)
                                 .foregroundStyle(.white.opacity(0.85))
                             Text(it.displayName)

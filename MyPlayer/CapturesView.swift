@@ -1252,7 +1252,7 @@ struct FolderRow: View {
         f.dateFormat = "yyyy-MM-dd HH:mm:ss"
         let platform = StreamStore.shared.items
             .first { $0.url.stableHash.prefix(8) == group.tag }?
-            .platform ?? "iPlayer"
+            .platform ?? "MyPlayer"
         return "\(f.string(from: first)) [\(platform)]"
     }
 }
