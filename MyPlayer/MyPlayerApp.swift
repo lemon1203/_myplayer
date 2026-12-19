@@ -19,6 +19,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        BackgroundPlaybackPolicy.migrateLegacyDefaultsIfNeeded()
         // 通知授权改为首次启动就请求；系统已决定过（允许 / 拒绝）时不会再弹。
         Notifier.requestIfNeeded()
         primeNetworkPermissionsIfNeeded()

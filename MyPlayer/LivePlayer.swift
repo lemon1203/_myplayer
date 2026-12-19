@@ -44,7 +44,7 @@ final class LivePlayer: NSObject {
     // MARK: 对外状态
 
     private(set) var state: State = .idle
-    /// 本次停止是否由 App 进入后台且后台录播关闭触发；矩阵据此区分“后台停播”与普通断流/手动停止。
+    /// 本次停止是否由 App 进入后台且“保持后台播放”关闭（无 PiP 接管）触发；矩阵据此区分后台停播与普通断流/手动停止。
     private(set) var stoppedByBackgroundPolicy = false
     var onState: ((State, String?) -> Void)?
     var onStats: ((Double, Int) -> Void)?      // fps、累计字节
@@ -54,9 +54,11 @@ final class LivePlayer: NSObject {
     var onPlaying: ((Bool) -> Void)?
     var onMetrics: ((PlaybackMetrics) -> Void)?
     var onFirstFrame: (() -> Void)?
+    /// 宿主自己的真实首帧观察者（矩阵格封面占位用）；与 onFirstFrame 并行通知，不会被领养单播控制器覆盖。
+    var onFirstFrameObserver: (() -> Void)?
     var onPictureInPictureStarted: (() -> Void)?
     var onPictureInPictureFailed: ((String) -> Void)?
-    /// 后台录播关闭且没有 PiP 接管时，由播放器通知宿主页面立即关闭。
+    /// 后台播放保活关闭且没有 PiP 接管时，由播放器通知宿主页面立即关闭。
     var onBackgroundStop: (() -> Void)?
 
     /// 原生内核只做直播
@@ -276,20 +278,24 @@ final class LivePlayer: NSObject {
     @objc private func appDidEnterBackground() {
         suspended = true
         protectFinishingRecordingInBackground()
-        let bg = backgroundRecordingEnabled()
-        if !bg {
-            // 后台录播关闭：录制一定停止并保存；播放只在 PiP 已激活或即将自动接管时保留。
-            stopRecordingForBackground("后台录播关闭")
-            let keepPlaybackForPiP = isPictureInPictureActiveForBackground() || shouldExpectAutomaticPiP()
-            if !keepPlaybackForPiP {
-                AppLog.shared.log("后台录播关闭：切后台停止播放与录制，不保留后台音频")
-                disableNowPlaying()
-                stop()
-                stoppedByBackgroundPolicy = true
-                onBackgroundStop?()
-                return
-            }
-            AppLog.shared.log("后台录播关闭：PiP 接管画面继续，录制已停止并保存")
+        let keepPlayback = backgroundPlaybackEnabled()
+        let keepRecording = backgroundRecordingEnabled()
+        let wasRecording = isRecordingNow
+        if !keepRecording {
+            // 后台继续录制关闭：正在录的段一定先封存保存；是否继续播放由后台播放开关/PiP 决定。
+            stopRecordingForBackground("后台继续录制关闭")
+        }
+        let keepPlaybackForPiP = isPictureInPictureActiveForBackground() || shouldExpectAutomaticPiP()
+        if !keepPlayback && !keepPlaybackForPiP {
+            AppLog.shared.log("保持后台播放关闭且无 PiP 接管：停止播放；正在录制已保存")
+            disableNowPlaying()
+            stop()
+            stoppedByBackgroundPolicy = true
+            onBackgroundStop?()
+            return
+        }
+        if !keepRecording && wasRecording {
+            AppLog.shared.log("后台继续录制关闭：录制已停止并保存；播放继续（\(keepPlayback ? "保持后台播放" : "PiP 接管")）")
         }
         if backend == .ksme {
             // 后台继续播放/录制时重写系统媒体信息，保证 Now Playing/灵动岛后台音频指示有效。
@@ -308,9 +314,12 @@ final class LivePlayer: NSObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: fallback)
     }
 
+    private func backgroundPlaybackEnabled() -> Bool {
+        BackgroundPlaybackPolicy.keepPlaybackEnabled()
+    }
+
     private func backgroundRecordingEnabled() -> Bool {
-        let d = UserDefaults.standard
-        return d.object(forKey: "bgRecord") == nil ? false : d.bool(forKey: "bgRecord")
+        BackgroundPlaybackPolicy.continueRecordingEnabled()
     }
 
     private func isPictureInPictureActiveForBackground() -> Bool {
@@ -355,10 +364,10 @@ final class LivePlayer: NSObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: fallback)
     }
 
-    /// PiP 开始时若后台录播关闭：只保留 PiP 播放，录制停止并保存。
+    /// PiP 开始时若“后台继续录制”关闭：只保留 PiP 播放，录制停止并保存。
     func handlePictureInPictureStartedForBackgroundPolicy() {
         guard !backgroundRecordingEnabled(), isRecordingNow else { return }
-        stopRecordingForBackground("后台录播关闭（PiP 接管）")
+        stopRecordingForBackground("后台继续录制关闭（PiP 接管）")
     }
 
     @objc private func appDidBecomeActive() {
@@ -586,7 +595,10 @@ final class LivePlayer: NSObject {
             if self?.pictureSize == .zero { self?.pictureSize = image.size }
         }
         ksAdapter.onFirstFrame = { [weak self] in
-            DispatchQueue.main.async { self?.onFirstFrame?() }
+            DispatchQueue.main.async {
+                self?.onFirstFrame?()
+                self?.onFirstFrameObserver?()
+            }
         }
         ksAdapter.onRecordingFinish = { [weak self] url, seconds, failure in
             guard let self else { return }

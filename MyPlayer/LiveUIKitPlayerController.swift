@@ -373,7 +373,7 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
         }
     }
 
-    /// 后台录播关闭且无 PiP 接管：播放器已停止，关闭播放页并保存录制后留在媒体库。
+    /// 后台播放保活关闭且无 PiP 接管：播放器已停止，关闭播放页并保存录制后留在媒体库。
     private func handleBackgroundStop() {
         guard !didFinish else { return }
         cleanupPlayerIfNeeded()
@@ -2073,7 +2073,6 @@ extension LiveUIKitPlayerController {
                     self.view.setNeedsLayout()
                 }
                 self.performSwitch(to: item)
-                if self.controlsVisible { self.scheduleControlsHide() }
             })
             alert.addAction(UIAlertAction(title: "取消", style: .cancel) { [weak self] _ in
                 if self?.controlsVisible == true { self?.scheduleControlsHide() }
@@ -2099,6 +2098,8 @@ extension LiveUIKitPlayerController {
             view.setNeedsLayout()
             onItemChanged?(item)
             showToast("已切换到 \(item.displayName)")
+            // 播放列表关闭后控件通常仍可见；切源完成即重新开始 5s 自动隐藏计时，不再要求用户再点一下屏幕。
+            if controlsVisible { scheduleControlsHide() }
             return
         }
         switchToExternalAV(item)

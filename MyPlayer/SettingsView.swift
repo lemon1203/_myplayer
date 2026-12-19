@@ -14,7 +14,8 @@ struct SettingsView: View {
     @AppStorage("matrixColumns")   private var matrixColumns: Int = 2
     @AppStorage("matrixClosePolicy") private var matrixClosePolicy: Int = 0   // 0 后台继续 / 1 直接销毁
     @AppStorage("forceHWDecode")     private var forceHWDecode: Bool = true
-    @AppStorage("bgRecord")          private var bgRecord: Bool = false
+    @AppStorage("keepBackgroundPlayback")        private var keepBackgroundPlayback: Bool = false
+    @AppStorage("continueRecordingInBackground") private var continueRecordingInBackground: Bool = false
     @AppStorage("exitAutoPiP")       private var exitAutoPiP: Bool = false
     @AppStorage("backgroundAutoPiP") private var backgroundAutoPiP: Bool = false
     @AppStorage("onlineStatusCheckInterval") private var onlineInterval: Int = 60
@@ -88,13 +89,33 @@ struct SettingsView: View {
                         .tint(Theme.accentAccessible)
                         .accessibilityLabel("自动旋转")
 
-                        Toggle(isOn: $bgRecord) {
-                            settingsToggleLabel("后台录播", symbol: "record.circle",
-                                                subtitle: bgRecord
-                                                ? "回桌面继续播放；正在录制也继续"
-                                                : "回桌面停止播放并保存当前录制")
+                        Toggle(isOn: Binding(
+                            get: { keepBackgroundPlayback },
+                            set: { enabled in
+                                keepBackgroundPlayback = enabled
+                                if !enabled { continueRecordingInBackground = false }
+                            }
+                        )) {
+                            settingsToggleLabel("保持后台播放", symbol: "play.circle",
+                                                subtitle: keepBackgroundPlayback
+                                                ? "回桌面继续播放；没有录制也生效"
+                                                : "回桌面停止播放；PiP 接管例外仍保留")
                         }
-                            .tint(Theme.accentAccessible)
+                        .tint(Theme.accentAccessible)
+                        Toggle(isOn: Binding(
+                            get: { keepBackgroundPlayback && continueRecordingInBackground },
+                            set: { continueRecordingInBackground = $0 }
+                        )) {
+                            settingsToggleLabel("后台继续录制", symbol: "record.circle",
+                                                subtitle: keepBackgroundPlayback
+                                                ? (continueRecordingInBackground
+                                                   ? "回桌面后，正在手动录制的当前段继续保存"
+                                                   : "回桌面时正在录制的段会先保存并停止")
+                                                : "需先开启“保持后台播放”")
+                        }
+                        .tint(Theme.accentAccessible)
+                        .disabled(!keepBackgroundPlayback)
+                        .opacity(keepBackgroundPlayback ? 1 : 0.55)
                         Toggle(isOn: $exitAutoPiP) {
                             settingsToggleLabel("退出自动画中画", symbol: "pip.exit")
                         }
@@ -357,8 +378,8 @@ struct SettingsView: View {
             List {
                 Section {
                     matrixOption(
-                        title: "后台继续拉流（隐藏画面）",
-                        subtitle: "保留所有槽位的解码管线与音频任务；但会持续占用带宽与设备电池电量。",
+                        title: "关闭时隐藏并保持拉流（仅应用内）",
+                        subtitle: "矩阵关闭后仍留在应用内运行，保留解码管线；回桌面是否继续由“保持后台播放”决定。",
                         tag: 0, binding: $matrixClosePolicy)
                     matrixOption(
                         title: "直接销毁矩阵（释放资源）",
@@ -367,7 +388,7 @@ struct SettingsView: View {
                 } header: {
                     Text("矩阵关闭策略")
                 } footer: {
-                    Text("设置在多流矩阵界面触发系统返回手势或点击返回按钮时的默认响应策略。")
+                    Text("仅控制矩阵界面触发返回手势或返回按钮时的默认响应；上滑回桌面由后台播放/录制开关决定。")
                 }
 
                 Section {

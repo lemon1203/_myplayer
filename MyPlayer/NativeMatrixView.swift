@@ -16,6 +16,8 @@ final class NativeMatrixBoard: ObservableObject {
     @Published var cellViews: [Int: SBDisplayView] = [:]
     /// 每格对应的条目（点进去要用它的名字/配置）
     @Published var items: [Int: StreamItem] = [:]
+    /// 已收到该格真实视频首帧的槽位；未在集合内时由封面+转圈遮住尚未出帧的渲染层。
+    @Published private(set) var cellFirstFrameReady: Set<Int> = []
     @Published var recordingCells: Set<Int> = []
     @Published var compositeRecording = false
     @Published var compositePath: String = ""
@@ -53,12 +55,12 @@ final class NativeMatrixBoard: ObservableObject {
         lifecycleObservers.forEach { NotificationCenter.default.removeObserver($0) }
     }
 
-    /// Board 在“后台继续（隐藏画面）”时由静态引用保活，生命周期不能挂在 NativeMatrixView.onReceive 上。
+    /// Board 在“隐藏矩阵（应用内继续）”时由静态引用保活，生命周期不能挂在 NativeMatrixView.onReceive 上。
     private func handleDidEnterBackground() {
-        let d = UserDefaults.standard
-        let bg = d.object(forKey: "bgRecord") == nil ? false : d.bool(forKey: "bgRecord")
-        backgroundPolicyArmed = !bg && !players.isEmpty
-        if !bg {
+        let keepPlayback = BackgroundPlaybackPolicy.keepPlaybackEnabled()
+        let keepRecording = BackgroundPlaybackPolicy.continueRecordingEnabled()
+        backgroundPolicyArmed = !keepPlayback && !players.isEmpty
+        if !keepRecording {
             stopRecordingForBackground()
         }
     }
@@ -72,7 +74,7 @@ final class NativeMatrixBoard: ObservableObject {
         }
         guard allStopped else { return }
         if NativeMatrixBoard.keptAlive === self {
-            // “后台继续（隐藏画面）”的矩阵没有 View 接收 token，直接释放静态引用并清理。
+                            // “隐藏矩阵（应用内继续）”的矩阵没有 View 接收 token，直接释放静态引用并清理。
             NativeMatrixBoard.keptAlive = nil
             stopAll()
         } else {
@@ -87,6 +89,11 @@ final class NativeMatrixBoard: ObservableObject {
         mutedCells.remove(index)
         let p = LivePlayer()
         let view = SBDisplayView()
+        cellFirstFrameReady.remove(index)
+        p.onFirstFrameObserver = { [weak self, weak p] in
+            guard let self, let p else { return }
+            self.markCellFirstFrame(index: index, player: p)
+        }
         cellViews[index] = view
         p.bindDisplayView(view)
         p.start(url: URL(string: item.url) ?? URL(string: "rtmp://invalid")!)
@@ -103,6 +110,7 @@ final class NativeMatrixBoard: ObservableObject {
         }
         players[index] = nil
         items[index] = nil
+        cellFirstFrameReady.remove(index)
         cellViews[index] = nil
         mutedCells.remove(index)
         applyMutePolicy()
@@ -111,8 +119,17 @@ final class NativeMatrixBoard: ObservableObject {
     /// 单格全屏切源后把矩阵里的条目元数据同步到实际播放 URL。
     func updateItem(_ item: StreamItem, for index: Int) {
         guard players[index] != nil else { return }
+        // 领养单播切到新直播源后，等待新源真实首帧再撤海报。
+        cellFirstFrameReady.remove(index)
         items[index] = item
         AppLog.shared.log("矩阵格 \(index) 切换播放源 \(item.url.stableHash)")
+    }
+
+    private func markCellFirstFrame(index: Int, player: LivePlayer) {
+        guard players[index] === player else { return }
+        if !cellFirstFrameReady.contains(index) {
+            cellFirstFrameReady.insert(index)
+        }
     }
 
     /// 后台保活：返回/后台继续后把 Board 挂在这里，下次进入矩阵复用
@@ -157,6 +174,7 @@ final class NativeMatrixBoard: ObservableObject {
         }
         players.removeAll()
         items.removeAll()
+        cellFirstFrameReady.removeAll()
         cellViews.removeAll()
         mutedCells.removeAll()
         stopComposite()
@@ -178,7 +196,7 @@ final class NativeMatrixBoard: ObservableObject {
         if p.isRecordingNow { p.stopRecording() }
     }
 
-    /// 后台录播关闭时切后台：各格 LivePlayer 自己停止录制/播放并申请落盘后台任务；
+    /// 后台策略触发切后台：各格 LivePlayer 自己按后台播放/录制开关处理并申请落盘后台任务；
     /// 这里只额外停止矩阵独有的整屏合成录制，避免提前把格录制置为已停导致丢掉后台落盘任务。
     func stopRecordingForBackground() {
         if compositeRecording {
@@ -360,6 +378,48 @@ final class NativeMatrixBoard: ObservableObject {
     }
 }
 
+/// 矩阵格真实首帧出现前的封面占位：本地缓存封面优先，其次远端封面，无封面用中性深色底，绝不让新渲染层先露黑。
+struct MatrixCellPoster: View {
+    let item: StreamItem
+    let size: CGSize
+
+    var body: some View {
+        ZStack {
+            neutralPlaceholder
+            if let url = item.localCoverURL, let image = UIImage(contentsOfFile: url.path) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size.width, height: size.height)
+                    .clipped()
+            } else if let url = item.coverURL {
+                AsyncImage(url: url) { phase in
+                    if let image = phase.image {
+                        image
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: size.width, height: size.height)
+                            .clipped()
+                    }
+                }
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .clipped()
+        .accessibilityHidden(true)
+    }
+
+    private var neutralPlaceholder: some View {
+        ZStack {
+            LinearGradient(colors: [Color(hex: 0x22242A), Color(hex: 0x0B0B0D)],
+                           startPoint: .top, endPoint: .bottom)
+            Image(systemName: "play.rectangle.fill")
+                .font(.system(size: max(20, min(32, size.width * 0.22)), weight: .regular))
+                .foregroundStyle(.white.opacity(0.14))
+        }
+    }
+}
+
 /// 矩阵格独占的录制状态灯：与单播同款绿色 record.circle、2Hz 闪烁；非交互，不加玻璃底板，只靠阴影保证亮画面可读。
 struct MatrixRecordingIndicator: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -472,7 +532,7 @@ struct NativeMatrixView: View {
                             NativeMatrixBoard.keptAlive = board
                             dismiss()
                         } label: {
-                            Label("后台继续（隐藏画面）", systemImage: "eye.slash")
+                            Label("隐藏矩阵（应用内继续）", systemImage: "eye.slash")
                         }
                         Button(role: .destructive) {
                             NativeMatrixBoard.keptAlive = nil
@@ -596,6 +656,22 @@ struct NativeMatrixView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .contentShape(Rectangle())
                     .onTapGesture { handleCellTap(index) }
+
+                if !board.cellFirstFrameReady.contains(index) {
+                    if let item = board.items[index] {
+                        MatrixCellPoster(item: item, size: CGSize(width: w, height: h))
+                            .allowsHitTesting(false)
+                    } else {
+                        Color.black.frame(width: w, height: h).allowsHitTesting(false)
+                    }
+                    ProgressView()
+                        .progressViewStyle(.circular)
+                        .controlSize(.large)
+                        .tint(.white)
+                        .shadow(color: .black.opacity(0.40), radius: 3, y: 1)
+                        .allowsHitTesting(false)
+                        .accessibilityLabel("正在缓冲")
+                }
 
                 // 控件状态沿用单播：仅点画面切换；点击按钮只执行动作并重置自动隐藏计时。
                 if focusedCell == index {

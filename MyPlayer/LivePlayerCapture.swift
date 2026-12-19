@@ -41,8 +41,7 @@ extension LivePlayer {
             let ok = ksStartRecording(to: path)
             if ok {
                 recordStartedAt = Date()
-                let bg = UserDefaults.standard.object(forKey: "bgRecord") == nil
-                    ? false : UserDefaults.standard.bool(forKey: "bgRecord")
+                let bg = BackgroundPlaybackPolicy.continueRecordingEnabled()
                 if bg { Notifier.requestIfNeeded() }
             }
             return ok
@@ -66,9 +65,8 @@ extension LivePlayer {
                                 audioFormat: currentAudioFormat, bitrate: bitrate)
         if ok {
             recordStartedAt = Date()
-            // 开启后台录播时，录像结束需要系统通知；此时才是首次真实需要权限的场景。
-            let bg = UserDefaults.standard.object(forKey: "bgRecord") == nil
-                ? false : UserDefaults.standard.bool(forKey: "bgRecord")
+            // 允许后台继续录制时，录像结束需要系统通知。
+            let bg = BackgroundPlaybackPolicy.continueRecordingEnabled()
             if bg { Notifier.requestIfNeeded() }
         }
         return ok
