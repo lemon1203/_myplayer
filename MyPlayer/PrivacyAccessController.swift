@@ -67,11 +67,18 @@ final class PrivacyAccessController: ObservableObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.isAuthenticating = false
-                if success, UIApplication.shared.applicationState == .active {
+                let appState = UIApplication.shared.applicationState
+                // 面容/密码系统界面显示期间 App 可能是 .inactive，仍属于本次前台验证，不能据此丢弃成功结果；
+                // 只有已经真正进入 .background 时才拒绝解锁。
+                if success, appState != .background {
                     self.isUnlocked = true
-                    AppLog.shared.log("隐私验证成功：本次前台会话解锁")
+                    AppLog.shared.log("隐私验证成功：本次前台会话解锁 appState=\(appState.rawValue)")
                     self.hidePrivacyCover()
                     completion(true)
+                } else if success {
+                    AppLog.shared.log("隐私验证成功但 App 已在后台，不解锁")
+                    self.isUnlocked = false
+                    completion(false)
                 } else {
                     let code = (error as? LAError)?.code
                     let cancelled = code == .userCancel || code == .appCancel || code == .systemCancel || code == .notInteractive
