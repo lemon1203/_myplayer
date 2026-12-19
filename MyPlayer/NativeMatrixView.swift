@@ -40,6 +40,7 @@ final class NativeMatrixBoard: ObservableObject {
     init(columns: Int = 2, scope: LibraryScope = .normal) {
         self.columns = columns
         self.libraryScope = scope
+        AppLog.shared.log("Native矩阵初始化：scope=\(scope == .hidden ? "hidden" : "normal")，columns=\(columns)")
         let center = NotificationCenter.default
         lifecycleObservers.append(center.addObserver(
             forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
@@ -88,6 +89,7 @@ final class NativeMatrixBoard: ObservableObject {
 
     func attach(_ item: StreamItem, to index: Int) {
         detach(index)
+        AppLog.shared.log("矩阵添加：格 \(index + 1)，scope=\(libraryScope == .hidden ? "hidden" : "normal")，条目 isHidden=\(item.isHidden)")
         mutedCells.remove(index)
         let p = LivePlayer()
         let view = SBDisplayView()
@@ -926,6 +928,8 @@ struct NativeMatrixView: View {
             }
             .preferredColorScheme(tm.preferredColorScheme)
             .onAppear {
+                let candidates = store.items(in: board.libraryScope)
+                AppLog.shared.log("矩阵选源：scope=\(board.libraryScope == .hidden ? "hidden" : "normal")，候选 \(candidates.count) 条（隐藏 \(candidates.filter(\.isHidden).count)）")
                 pickerNoticeTask?.cancel()
                 pickerNoticeTask = nil
                 pickerNotice = nil

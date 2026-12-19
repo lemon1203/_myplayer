@@ -165,6 +165,7 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
         self.store = store
         self.current = item
         self.libraryScope = libraryScope
+        AppLog.shared.log("单播控制器：scope=\(libraryScope == .hidden ? "hidden" : "normal")，当前 isHidden=\(item.isHidden)")
         let resolvedPlayer = player ?? LivePlayer()
         self.player = resolvedPlayer
         self.ownsPlayer = player == nil
@@ -2040,6 +2041,8 @@ extension LiveUIKitPlayerController {
 
     @objc private func openPlaylist() {
         guard !showPlaylist else { return }
+        let playlistCount = store.items(in: libraryScope).count
+        AppLog.shared.log("打开播放列表：scope=\(libraryScope == .hidden ? "hidden" : "normal")，候选 \(playlistCount) 条")
         hideControlsTask?.cancel()
         hideControlsTask = nil
         showPlaylist = true

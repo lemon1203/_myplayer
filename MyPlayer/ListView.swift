@@ -9,6 +9,12 @@ struct PlatformGroup: Identifiable {
     let items: [StreamItem]
 }
 
+/// 全屏矩阵的呈现请求：入口范围与这次 presentation 绑定，避免先改 scope 再改 Bool 时读到旧状态。
+private struct MatrixPresentation: Identifiable {
+    let id = UUID()
+    let scope: LibraryScope
+}
+
 /// 排列方式
 /// 媒体库：大标题 + 网格卡片
 struct MediaView: View {
@@ -20,8 +26,7 @@ struct MediaView: View {
     @State private var showFilePicker = false
     @StateObject private var toastCtl = UndoToastController()
     @State private var gridColumns = 3
-    @State private var showNativeMatrix = false
-    @State private var matrixScope: LibraryScope = .normal
+    @State private var matrixPresentation: MatrixPresentation?
     @State private var playingAV: StreamItem?
     @State private var showHiddenMode = false
     @StateObject private var privacy = PrivacyAccessController.shared
@@ -186,12 +191,12 @@ struct MediaView: View {
             if added > 0 { flash("已导入 \(added) 个本地文件") }
             else { flash("所选文件已在媒体库中，未重复添加") }
         }
-        .fullScreenCover(isPresented: $showNativeMatrix) {
+        .fullScreenCover(item: $matrixPresentation) { presentation in
             NativeMatrixView(columns: {
                 let n = UserDefaults.standard.object(forKey: "matrixColumns") == nil
                     ? 2 : UserDefaults.standard.integer(forKey: "matrixColumns")
                 return max(2, min(3, n))
-            }(), scope: matrixScope).environmentObject(store)
+            }(), scope: presentation.scope).environmentObject(store)
         }
         .fullScreenCover(item: $playingAV) { item in
             AVStreamView(item: item, scope: item.isHidden ? .hidden : .normal).environmentObject(store)
@@ -311,8 +316,7 @@ struct MediaView: View {
                     .accessibilityLabel("添加")
 
                     Button {
-                        matrixScope = currentScope
-                        showNativeMatrix = true
+                        presentMatrix(currentScope)
                     } label: {
                         Image(systemName: "square.grid.2x2")
                     }
@@ -417,8 +421,7 @@ struct MediaView: View {
                     HStack(spacing: 8) {
                         headerButton("plus", label: "添加") { showAdd = true }
                         headerButton("square.grid.2x2", label: "矩阵播放") {
-                            matrixScope = currentScope
-                            showNativeMatrix = true
+                            presentMatrix(currentScope)
                         }
 
                         Menu {
@@ -528,6 +531,11 @@ struct MediaView: View {
         }
         NativeMatrixBoard.pruneRetainedBoardsAgainstStore()
         flash(hidden ? "已移出首页 \(changed.count) 条" : "已恢复到首页 \(changed.count) 条")
+    }
+
+    private func presentMatrix(_ scope: LibraryScope) {
+        AppLog.shared.log("矩阵入口：scope=\(scope == .hidden ? "hidden" : "normal")，候选 \(store.items(in: scope).count) 条")
+        matrixPresentation = MatrixPresentation(scope: scope)
     }
 
     private func batchToggleHidden() {
@@ -680,8 +688,7 @@ struct MediaView: View {
                 if !editMode {
                     // 该链接已在后台矩阵里播放 → 打开矩阵，而不是另起一路单播
                     if NativeMatrixBoard.isInMatrix(item.url, scope: currentScope) {
-                        matrixScope = currentScope
-                        showNativeMatrix = true
+                        presentMatrix(currentScope)
                         return
                     }
                     playingAV = nil
