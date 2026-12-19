@@ -603,9 +603,20 @@ extension LiveUIKitPlayerController {
         menuScrim.frame = bounds
         spinner.center = CGPoint(x: bounds.midX, y: bounds.midY)
 
-        let safeTop = view.safeAreaInsets.top
-        let safeBottom = view.safeAreaInsets.bottom
-        setChromeFrame(topBar, CGRect(x: 16, y: safeTop + 4, width: max(0, bounds.width - 32), height: 44))
+        let safeInsets = view.safeAreaInsets
+        let safeTop = safeInsets.top
+        let safeBottom = safeInsets.bottom
+        let safeLeft = safeInsets.left
+        let safeRight = safeInsets.right
+        let safeWidth = max(0, bounds.width - safeLeft - safeRight)
+        let safeCenterX = safeLeft + safeWidth / 2
+        let topBarHeight: CGFloat = 44
+        // 横屏时 safeTop 可为 0；沿用横向 16pt 内容边距，避免顶栏贴住物理屏幕上沿。
+        let topBarY = max(safeTop + 4, 16)
+        let topBarX = safeLeft + 16
+        let topBarWidth = max(0, safeWidth - 32)
+        // 顶栏、…、锁/列表与底栏都必须整体避开四边安全区；灵动岛在横屏位于一侧中部。
+        setChromeFrame(topBar, CGRect(x: topBarX, y: topBarY, width: topBarWidth, height: topBarHeight))
         backButton.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
         moreButton.frame = CGRect(x: max(0, topBar.bounds.width - 44), y: 0, width: 44, height: 44)
         let capsuleMaxWidth = min(300, max(150, topBar.bounds.width - 44 * 2 - 20))
@@ -619,8 +630,8 @@ extension LiveUIKitPlayerController {
         // 严格对齐原 SwiftUI bottomBar：左右各 18pt、胶囊内左右各 4pt、上下各 8pt；
         // 五个按钮等宽平分，不随录制状态改变 dock 大小或挤动图标。
         let dockHeight: CGFloat = 60
-        let dockWidth = max(0, bounds.width - Theme.hPad * 2)
-        let dockX = Theme.hPad
+        let dockWidth = max(0, safeWidth - Theme.hPad * 2)
+        let dockX = safeLeft + Theme.hPad
         let anchorCenter = DockLayout.anchorCenterFromBottom(inset: safeBottom)
         let dockY = bounds.height - anchorCenter - dockHeight / 2
         setChromeFrame(bottomDock, CGRect(x: dockX, y: dockY, width: dockWidth, height: dockHeight))
@@ -637,17 +648,17 @@ extension LiveUIKitPlayerController {
         let leftSize = leftStack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
         let leftHeight = min(98, ceil(leftSize.height))
         // 对齐旧 LiveStreamView / 录像回放页：锁定/播列表、解锁钮都固定在左侧垂直中心。
-        setChromeFrame(leftStack, CGRect(x: 16, y: (bounds.height - leftHeight) / 2, width: 44, height: leftHeight))
-        setChromeFrame(lockOnlyButton, CGRect(x: 16, y: (bounds.height - 44) / 2, width: 44, height: 44))
+        setChromeFrame(leftStack, CGRect(x: safeLeft + 16, y: (bounds.height - leftHeight) / 2, width: 44, height: leftHeight))
+        setChromeFrame(lockOnlyButton, CGRect(x: safeLeft + 16, y: (bounds.height - 44) / 2, width: 44, height: 44))
 
-        let guideTop = safeTop + 66
+        let guideTop = topBarY + topBarHeight + 18
         let guideBottom = max(guideTop + 110, dockY - 44)
         let guideTotal = max(100, guideBottom - guideTop)
         let topZoneHeight = max(58, min(138, guideTotal * 0.205))
         let zoneGap = max(8, min(18, guideTotal * 0.026))
         let lowerZoneTop = guideTop + topZoneHeight + zoneGap
-        let guideLeft: CGFloat = 20
-        let guideWidth = max(0, bounds.width - guideLeft * 2)
+        let guideLeft = safeLeft + 20
+        let guideWidth = max(0, safeWidth - 40)
         gestureTopZoneRect = CGRect(x: guideLeft, y: guideTop, width: guideWidth, height: topZoneHeight)
         gestureLowerZoneRect = CGRect(x: guideLeft, y: lowerZoneTop, width: guideWidth,
                                       height: max(70, guideBottom - lowerZoneTop))
@@ -657,12 +668,12 @@ extension LiveUIKitPlayerController {
 
         errorDim.frame = bounds
         if !errorStack.isHidden {
-            let cardWidth = min(340, max(240, bounds.width - 48))
+            let cardWidth = min(340, max(0, safeWidth - 48))
             let fitting = errorStack.systemLayoutSizeFitting(CGSize(width: cardWidth, height: CGFloat.greatestFiniteMagnitude),
                                                               withHorizontalFittingPriority: .required,
                                                               verticalFittingPriority: .fittingSizeLevel)
             let cardHeight = ceil(fitting.height)
-            errorStack.frame = CGRect(x: (bounds.width - cardWidth) / 2,
+            errorStack.frame = CGRect(x: safeCenterX - cardWidth / 2,
                                       y: max(safeTop + 48, (bounds.height - cardHeight) / 2),
                                       width: cardWidth, height: cardHeight)
         }
@@ -670,7 +681,7 @@ extension LiveUIKitPlayerController {
         layoutMoreMenuIfNeeded()
 
         if showDebug {
-            let maxPanelWidth = min(max(260, bounds.width - 32), 440)
+            let maxPanelWidth = min(440, max(0, safeWidth - 32))
             let text = debugLabel.attributedText
             let natural = text?.boundingRect(with: CGSize(width: CGFloat.greatestFiniteMagnitude,
                                                           height: CGFloat.greatestFiniteMagnitude),
@@ -683,10 +694,10 @@ extension LiveUIKitPlayerController {
                                                   options: [.usesLineFragmentOrigin, .usesFontLeading],
                                                   context: nil).height ?? 150
             let topRowHeight: CGFloat = 46
-            let panelTop = controlsVisible ? safeTop + 56 : safeTop + 8
+            let panelTop = controlsVisible ? topBarY + topBarHeight + 8 : safeTop + 8
             let maxHeight = max(120, bounds.height - panelTop - safeBottom - 12)
             let panelHeight = min(maxHeight, topRowHeight + ceil(fittedHeight) + 14)
-            debugPanel.frame = CGRect(x: (bounds.width - panelWidth) / 2,
+            debugPanel.frame = CGRect(x: safeCenterX - panelWidth / 2,
                                       y: panelTop, width: panelWidth, height: panelHeight)
             debugGlass.frame = debugPanel.bounds
             debugTitleIcon.frame = CGRect(x: 14, y: 10, width: 20, height: 26)
@@ -701,7 +712,7 @@ extension LiveUIKitPlayerController {
         }
 
         if !hintContainer.isHidden {
-            let maxWidth = max(100, bounds.width - 40)
+            let maxWidth = max(100, safeWidth - 40)
             let hPad: CGFloat = 18
             let vPad: CGFloat = 12
             let iconWidth: CGFloat = 18
@@ -713,7 +724,7 @@ extension LiveUIKitPlayerController {
             let contentWidth = max(iconWidth + spacing + textWidth, hasProgress ? 132 : 0)
             let width = min(maxWidth, contentWidth + hPad * 2)
             let height = vPad * 2 + 18 + (hasProgress ? 12 : 0)
-            hintContainer.frame = CGRect(x: (bounds.width - width) / 2,
+            hintContainer.frame = CGRect(x: safeCenterX - width / 2,
                                          y: (bounds.height - height) / 2,
                                          width: width, height: height)
             hintGlass.frame = hintContainer.bounds
@@ -728,7 +739,7 @@ extension LiveUIKitPlayerController {
         }
 
         if !toastContainer.isHidden {
-            let maxWidth = max(80, bounds.width - 40)
+            let maxWidth = max(80, safeWidth - 40)
             let iconWidth: CGFloat = 18
             let spacing: CGFloat = 8
             let horizontalPadding: CGFloat = 16
@@ -738,7 +749,7 @@ extension LiveUIKitPlayerController {
             let width = min(maxWidth, horizontalPadding * 2 + iconWidth + spacing + textWidth)
             let height: CGFloat = 42
             let bottom = dockY - 14
-            toastContainer.frame = CGRect(x: (bounds.width - width) / 2,
+            toastContainer.frame = CGRect(x: safeCenterX - width / 2,
                                           y: max(safeTop + 64, bottom - height),
                                           width: width, height: height)
             toastGlass.frame = toastContainer.bounds
