@@ -57,7 +57,7 @@ final class PrivacyAccessController: ObservableObject {
                 ? "请先为设备设置密码，才能保护隐藏内容"
                 : "当前设备无法验证身份，请先设置设备密码"
             AppLog.shared.log("隐私验证不可用：\(policyError?.localizedDescription ?? "unknown")")
-            HUD.shared.show(message, seconds: 4)
+            Task { @MainActor in HUD.shared.show(message, seconds: 4) }
             completion(false)
             return
         }
@@ -77,7 +77,7 @@ final class PrivacyAccessController: ObservableObject {
                     let cancelled = code == .userCancel || code == .appCancel || code == .systemCancel || code == .notInteractive
                     if let error, !cancelled {
                         AppLog.shared.log("隐私验证失败：\(error.localizedDescription)")
-                        HUD.shared.show("身份验证未通过", seconds: 3)
+                        Task { @MainActor in HUD.shared.show("身份验证未通过", seconds: 3) }
                     } else {
                         AppLog.shared.log("隐私验证取消或未完成")
                     }
