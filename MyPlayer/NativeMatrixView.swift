@@ -805,7 +805,7 @@ struct NativeMatrixView: View {
     private func pickerCard(_ item: StreamItem, index: Int) -> some View {
         let slots = occupiedSlots(for: item)
         let hint = slots.isEmpty ? nil : assignedHint(slots)
-        Button {
+        return Button {
             if let hint {
                 showPickerNotice("该直播\(hint)")
                 return
