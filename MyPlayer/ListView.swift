@@ -18,12 +18,13 @@ struct MediaView: View {
     @State private var showAdd = false
     @State private var editingItem: StreamItem?
     @State private var showFilePicker = false
-    @State private var showJSONImporter = false
     @StateObject private var toastCtl = UndoToastController()
     @State private var gridColumns = 3
     @State private var showNativeMatrix = false
+    @State private var matrixScope: LibraryScope = .normal
     @State private var playingAV: StreamItem?
     @State private var showHiddenMode = false
+    @StateObject private var privacy = PrivacyAccessController.shared
     @State private var editMode = false
     @State private var selected: Set<UUID> = []
     @State private var sharePayload: SharePayload?
@@ -47,10 +48,14 @@ struct MediaView: View {
         if reduceMotion { action() } else { withAnimation(.easeInOut(duration: 0.2), action) }
     }
 
-    /// 正常模式显示未隐藏项；隐藏模式只显示隐藏项（同一套卡片布局）
+    private var currentScope: LibraryScope { showHiddenMode ? .hidden : .normal }
+
+    private var batchHideSymbol: String { currentScope == .normal ? "eye.slash" : "eye" }
+    private var batchHideTitle: String { currentScope == .normal ? "移出首页" : "恢复到首页" }
+
+    /// 正常模式只显示普通项；隐藏模式验证后只显示隐藏项（两者不混排）。
     private var visibleItems: [StreamItem] {
-        // 直接使用 store.items 的持久化顺序：老数据保持既有显示顺序，新添加项已 append 到末尾。
-        store.items.filter { showHiddenMode ? $0.isHidden : !$0.isHidden }
+        store.items(in: currentScope)
     }
 
     /// 当前显示的卡片是否已全部选中（隐藏模式只统计当前显示的隐藏项）。
@@ -130,6 +135,9 @@ struct MediaView: View {
         }
         .onChange(of: coverRefresh) { _ in store.restartTimersWithoutImmediateProbe() }
         .onChange(of: onlineInterval) { _ in store.restartTimersWithoutImmediateProbe() }
+        .onChange(of: privacy.isUnlocked) { unlocked in
+            if !unlocked { resetHiddenScopeForLock() }
+        }
         .alert("发现流地址", isPresented: Binding(
             get: { store.pendingURL != nil },
             set: { if !$0 { store.pendingURL = nil } }
@@ -178,41 +186,15 @@ struct MediaView: View {
             if added > 0 { flash("已导入 \(added) 个本地文件") }
             else { flash("所选文件已在媒体库中，未重复添加") }
         }
-        .fileImporter(isPresented: $showJSONImporter,
-                      allowedContentTypes: [.json],
-                      allowsMultipleSelection: false) { result in
-            if case let .failure(err) = result {
-                flash("JSON 导入失败：\(err.localizedDescription)")
-                return
-            }
-            guard case let .success(urls) = result, let u = urls.first else { return }
-            let ok = u.startAccessingSecurityScopedResource()
-            defer { if ok { u.stopAccessingSecurityScopedResource() } }
-            guard let data = try? Data(contentsOf: u) else {
-                flash("JSON 导入失败：无法读取文件")
-                return
-            }
-            do {
-                let items = try StreamJSON.decode(data)
-                guard !items.isEmpty else {
-                    flash("JSON 导入失败：文件里没有地址")
-                    return
-                }
-                let r = store.addBatch(items)
-                flash("已导入 \(r.added) 条，更新 \(r.updated) 条")
-            } catch {
-                flash("JSON 导入失败：\(error.localizedDescription)")
-            }
-        }
         .fullScreenCover(isPresented: $showNativeMatrix) {
             NativeMatrixView(columns: {
                 let n = UserDefaults.standard.object(forKey: "matrixColumns") == nil
                     ? 2 : UserDefaults.standard.integer(forKey: "matrixColumns")
                 return max(2, min(3, n))
-            }()).environmentObject(store)
+            }(), scope: matrixScope).environmentObject(store)
         }
         .fullScreenCover(item: $playingAV) { item in
-            AVStreamView(item: item).environmentObject(store)
+            AVStreamView(item: item, scope: item.isHidden ? .hidden : .normal).environmentObject(store)
         }
         .sheet(item: $editingItem) { it in
             AddStreamView(initial: it) { url, name, anchor, cover, platform, remark in
@@ -239,7 +221,10 @@ struct MediaView: View {
                 flash(added ? "已添加" : "已存在，已更新")
             }
         }
-        .sheet(item: $sharePayload) { payload in
+        .sheet(item: $sharePayload, onDismiss: {
+            // 系统分享面板已关闭（完成或取消）即结束选择态，左侧勾选与右侧操作栏一起收起。
+            exitEditMode()
+        }) { payload in
             ShareSheet(items: payload.items)
         }
         .alert("批量删除", isPresented: $confirmBatchDelete) {
@@ -295,11 +280,17 @@ struct MediaView: View {
                                           enabled: !visibleItems.isEmpty)
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button { batchToggleHidden() } label: {
+                        Image(systemName: batchHideSymbol)
+                    }
+                    .disabled(selected.isEmpty)
+                    .accessibilityLabel(batchHideTitle)
+
                     Button { shareSelected() } label: {
                         Image(systemName: "square.and.arrow.up")
                     }
                     .disabled(selected.isEmpty)
-                    .accessibilityLabel("分享")
+                    .accessibilityLabel("分享 JSON")
 
                     Button(role: .destructive) { deleteSelected() } label: {
                         Image(systemName: "trash")
@@ -308,7 +299,7 @@ struct MediaView: View {
                     .accessibilityLabel("删除")
 
                     Button { exitEditMode() } label: {
-                        Image(systemName: "xmark")
+                        Image(systemName: PlayerChrome.returnSymbol)
                     }
                     .accessibilityLabel("退出编辑")
                 }
@@ -319,20 +310,23 @@ struct MediaView: View {
                     }
                     .accessibilityLabel("添加")
 
-                    Button { showNativeMatrix = true } label: {
+                    Button {
+                        matrixScope = currentScope
+                        showNativeMatrix = true
+                    } label: {
                         Image(systemName: "square.grid.2x2")
                     }
                     .accessibilityLabel("矩阵播放")
 
                     Menu {
                         Button {
-                            animateUI { showHiddenMode.toggle() }
+                            toggleHiddenModeRequest()
                         } label: {
                             Label(showHiddenMode ? "退出隐藏模式" : "查看隐藏项",
                                   systemImage: showHiddenMode ? "eye.slash" : "eye")
                         }
 
-                        Button { showJSONImporter = true } label: {
+                        Button { presentJSONImporter() } label: {
                             Label("导入 JSON", systemImage: "doc.badge.plus")
                         }
 
@@ -394,13 +388,16 @@ struct MediaView: View {
                     Spacer()
                     GlassEffectContainer(spacing: 8) {
                         HStack(spacing: 8) {
-                            editAction("square.and.arrow.up", label: "分享", enabled: !selected.isEmpty) {
+                            editAction("square.and.arrow.up", label: "分享 JSON", enabled: !selected.isEmpty) {
                                 shareSelected()
+                            }
+                            editAction(batchHideSymbol, label: batchHideTitle, enabled: !selected.isEmpty) {
+                                batchToggleHidden()
                             }
                             editAction("trash", label: "删除", role: .destructive, enabled: !selected.isEmpty) {
                                 deleteSelected()
                             }
-                            editAction("xmark", label: "退出编辑", enabled: true) {
+                            editAction(PlayerChrome.returnSymbol, label: "退出编辑", enabled: true) {
                                 exitEditMode()
                             }
                         }
@@ -419,13 +416,14 @@ struct MediaView: View {
                     GlassEffectContainer(spacing: 8) {
                     HStack(spacing: 8) {
                         headerButton("plus", label: "添加") { showAdd = true }
-                        headerButton("square.grid.2x2", label: "矩阵播放") { showNativeMatrix = true }
+                        headerButton("square.grid.2x2", label: "矩阵播放") {
+                            matrixScope = currentScope
+                            showNativeMatrix = true
+                        }
 
                         Menu {
                             Button {
-                                animateUI {
-                                    showHiddenMode.toggle()
-                                }
+                                toggleHiddenModeRequest()
                             } label: {
                                 Label(showHiddenMode ? "退出隐藏模式" : "查看隐藏项",
                                       systemImage: showHiddenMode ? "eye.slash" : "eye")
@@ -497,6 +495,49 @@ struct MediaView: View {
         }
     }
 
+    private func toggleHiddenModeRequest() {
+        if showHiddenMode {
+            privacy.lock(reason: "用户退出隐藏模式")
+            animateUI { showHiddenMode = false }
+            exitEditMode()
+            return
+        }
+        privacy.requestAccess(reason: "验证身份后查看隐藏内容") { granted in
+            guard granted else { return }
+            AppLog.shared.log("媒体库进入隐藏范围")
+            animateUI { showHiddenMode = true }
+        }
+    }
+
+    private func resetHiddenScopeForLock() {
+        guard showHiddenMode || editMode else { return }
+        showHiddenMode = false
+        editMode = false
+        selected.removeAll()
+        AppLog.shared.log("媒体库隐藏范围已随隐私上锁收起")
+    }
+
+    /// 单个长按与编辑批量共用：条目范围变化时级联隐藏已有衍生媒体，并清理保留矩阵里不再属于该范围的格。
+    private func changeVisibility(items: [StreamItem], hidden: Bool) {
+        let ids = Set(items.map(\.id))
+        let changed = store.setHidden(ids: ids, hidden: hidden)
+        guard !changed.isEmpty else { return }
+        if hidden {
+            let tags = Set(changed.map { String($0.url.stableHash.prefix(8)) })
+            CaptureStore.shared.hideArtifacts(fromSourceTags: tags)
+        }
+        NativeMatrixBoard.pruneRetainedBoardsAgainstStore()
+        flash(hidden ? "已移出首页 \(changed.count) 条" : "已恢复到首页 \(changed.count) 条")
+    }
+
+    private func batchToggleHidden() {
+        guard !selected.isEmpty else { return }
+        let items = store.items.filter { selected.contains($0.id) }
+        let hide = currentScope == .normal
+        exitEditMode()
+        changeVisibility(items: items, hidden: hide)
+    }
+
     private func toggleSelect(_ item: StreamItem) {
         if selected.contains(item.id) { selected.remove(item.id) } else { selected.insert(item.id) }
     }
@@ -517,17 +558,25 @@ struct MediaView: View {
     private func shareSelected() {
         let items = store.items.filter { selected.contains($0.id) }
         guard !items.isEmpty else { return }
-        if items.count == 1 {
-            // 单选：仍走原来的 myplayer:// 链接分享。
-            let link = URLImport.makeLink(for: items[0]) ?? items[0].url
-            sharePayload = SharePayload(items: [link])
-        } else {
-            // 多选：导出一个完整字段的 JSON 文件，一次分享搞定。
-            guard let file = StreamJSON.exportFile(items) else {
-                flash("导出失败：无法生成 JSON 文件")
-                return
-            }
-            sharePayload = SharePayload(items: [file])
+        // 选择分享始终导出 JSON 文件：单选、多选都是同一种可再导入的格式。
+        guard let file = StreamJSON.exportFile(items) else {
+            flash("导出失败：无法生成 JSON 文件")
+            return
+        }
+        AppLog.shared.log("分享 JSON：\(items.count) 条 → \(file.lastPathComponent)")
+        sharePayload = SharePayload(items: [file])
+    }
+
+    private func presentJSONImporter() {
+        guard let presenter = PlayerChrome.topViewController() else {
+            let message = "JSON 导入失败：找不到当前页面"
+            AppLog.shared.log(message)
+            HUD.shared.show(message, seconds: 4)
+            return
+        }
+        // 菜单点击先结束当前展示周期，再打开系统文档选择器，避免“present 时菜单仍在退场”的竞态。
+        DispatchQueue.main.async {
+            JSONDocumentImportCoordinator.shared.present(from: presenter)
         }
     }
 
@@ -549,7 +598,8 @@ struct MediaView: View {
             CoverStore.remove(for: it.url)   // 封面缓存跟着清
             store.remove(it)
         }
-        selected.removeAll()
+        // 删除已经执行完成：退出编辑选择态，顶部操作栏收起；删除提示里的“撤销”仍独立可用。
+        exitEditMode()
         flash("已删除 \(items.count) 个链接（录像和截图已保留）",
               undo: removed.isEmpty ? nil : { store.restore(removed) })
     }
@@ -621,7 +671,6 @@ struct MediaView: View {
                     statusBadge(item)
                 }
             }
-            .opacity(item.isHidden ? 0.45 : 1)
             .onTapGesture {
                 if editMode {
                     if reduceMotion { toggleSelect(item) }
@@ -630,19 +679,21 @@ struct MediaView: View {
                 }
                 if !editMode {
                     // 该链接已在后台矩阵里播放 → 打开矩阵，而不是另起一路单播
-                    if NativeMatrixBoard.isInMatrix(item.url) {
+                    if NativeMatrixBoard.isInMatrix(item.url, scope: currentScope) {
+                        matrixScope = currentScope
                         showNativeMatrix = true
                         return
                     }
                     playingAV = nil
                     store.markPlayed(item)
+                    let playbackScope = currentScope
                     let route = StreamRouting.route(for: item.url)
                     AppLog.shared.log("点击播放 \(item.url.stableHash) → \(route.logName)")
                     StreamProbe.probe(item.url) { ok in
                         if !ok { flash("地址暂时连不上，仍尝试播放") }
                         if route.isNativeLive {
                             // 正常直播：纯 UIKit 播放页模态呈现，KSPlayer 原生 true 路径负责 PiP pop/dismiss/present。
-                            LiveUIKitPresenter.present(item: item, store: store)
+                            LiveUIKitPresenter.present(item: item, store: store, scope: playbackScope)
                         } else {
                             playingAV = item
                         }
@@ -656,15 +707,15 @@ struct MediaView: View {
                     Label("修改配置", systemImage: "pencil")
                 }
 
-                ShareLink(item: URLImport.makeLink(for: item) ?? item.url) {
-                    Label("分享", systemImage: "square.and.arrow.up")
+                if let link = URLImport.makeLink(for: item) {
+                    ShareLink(item: link) {
+                        Label("分享链接", systemImage: "square.and.arrow.up")
+                    }
                 }
 
                 Menu {
                     Button {
-                        var v = item
-                        v.isHidden = !v.isHidden
-                        store.update(v)
+                        changeVisibility(items: [item], hidden: !item.isHidden)
                     } label: {
                         Label(item.isHidden ? "首页显示" : "首页移除",
                               systemImage: item.isHidden ? "eye" : "eye.slash")

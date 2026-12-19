@@ -24,6 +24,8 @@ final class CaptureStore: ObservableObject {
 
     @Published var shots: [URL] = []
     @Published var records: [URL] = []
+    /// 隐藏媒体的元数据索引（键为 `shots/文件名` 或 `rec/文件名`），独立于源条目继续存在。
+    @Published private(set) var hiddenKeys: Set<String> = []
     /// 已移出列表但仍在撤销窗口内的 URL；reload 时仍排除，离页再回来不会“复活”。
     private var pendingUndoDelete: Set<URL> = []
 
@@ -31,10 +33,63 @@ final class CaptureStore: ObservableObject {
     private var docs: URL { fm.urls(for: .documentDirectory, in: .userDomainMask)[0] }
     var shotsDir: URL { docs.appendingPathComponent("shots") }
     var recordsDir: URL { docs.appendingPathComponent("rec") }
+    private var visibilityFile: URL { docs.appendingPathComponent("capture_visibility.json") }
 
     private init() {
         ensureDirs()
+        loadVisibility()
         reload()
+        // 一次性迁移：升级前已存在的隐藏条目，其历史录制/截图也归入隐藏；之后尊重用户显式恢复，不反复改回。
+        let migrationKey = "captureHiddenInheritanceMigratedV1"
+        if !UserDefaults.standard.bool(forKey: migrationKey) {
+            let tags = Set(StreamStore.shared.items.filter { $0.isHidden }
+                .map { String($0.url.stableHash.prefix(8)) })
+            hideArtifacts(fromSourceTags: tags)
+            UserDefaults.standard.set(true, forKey: migrationKey)
+        }
+    }
+
+    private func visibilityKey(_ url: URL) -> String {
+        url.deletingLastPathComponent().lastPathComponent + "/" + url.lastPathComponent
+    }
+
+    private func loadVisibility() {
+        guard let data = try? Data(contentsOf: visibilityFile),
+              let list = try? JSONDecoder().decode([String].self, from: data) else { return }
+        hiddenKeys = Set(list)
+    }
+
+    private func saveVisibility() {
+        guard let data = try? JSONEncoder().encode(hiddenKeys.sorted()) else { return }
+        try? data.write(to: visibilityFile, options: .atomic)
+    }
+
+    func isHidden(_ url: URL) -> Bool {
+        hiddenKeys.contains(visibilityKey(url))
+    }
+
+    func items(_ kind: Kind, scope: LibraryScope) -> [URL] {
+        let source = kind == .shots ? shots : records
+        return source.filter { scope.includes(isHidden: isHidden($0)) }
+    }
+
+    private func markHiddenIfNeeded(_ url: URL, isHiddenSource: Bool) {
+        guard isHiddenSource else { return }
+        var next = hiddenKeys
+        next.insert(visibilityKey(url))
+        if next != hiddenKeys {
+            hiddenKeys = next
+            saveVisibility()
+        }
+    }
+
+    private func forgetVisibility(_ urls: [URL]) {
+        var next = hiddenKeys
+        for url in urls { next.remove(visibilityKey(url)) }
+        if next != hiddenKeys {
+            hiddenKeys = next
+            saveVisibility()
+        }
     }
 
     private func ensureDirs() {
@@ -65,7 +120,8 @@ final class CaptureStore: ObservableObject {
     // MARK: 写入
 
     @discardableResult
-    func addShot(_ image: UIImage, tag: String = "", room: String = "") -> URL? {
+    func addShot(_ image: UIImage, tag: String = "", room: String = "",
+                 isHiddenSource: Bool = false) -> URL? {
         ensureDirs()
         let ms = Int(Date().timeIntervalSince1970 * 1000)
         let rnd = Int.random(in: 1000...9999)
@@ -74,6 +130,7 @@ final class CaptureStore: ObservableObject {
         guard let data = image.jpegData(compressionQuality: 0.92) else { return nil }
         do {
             try data.write(to: url, options: .atomic)
+            markHiddenIfNeeded(url, isHiddenSource: isHiddenSource)
             reload()
             return url
         } catch {
@@ -89,12 +146,30 @@ final class CaptureStore: ObservableObject {
         return recordsDir.appendingPathComponent("\(prefix)_\(ms)_\(rnd).ts")
     }
 
+    func registerRecording(_ url: URL, isHiddenSource: Bool) {
+        markHiddenIfNeeded(url, isHiddenSource: isHiddenSource)
+    }
+
+    /// 源条目移出首页时，将它已经产生的截图/录像一并归入隐藏；恢复源条目不自动公开历史媒体。
+    func hideArtifacts(fromSourceTags tags: Set<String>) {
+        guard !tags.isEmpty else { return }
+        let matches = (shots + records).filter { tags.contains(tag(of: $0)) }
+        var next = hiddenKeys
+        for url in matches { next.insert(visibilityKey(url)) }
+        if next != hiddenKeys {
+            hiddenKeys = next
+            saveVisibility()
+            AppLog.shared.log("衍生媒体继承隐藏：\(matches.count) 个")
+        }
+    }
+
     /// 按条目哈希删除它的录像或截图（对应长按菜单的"删除录像 / 删除截图"）
     func deleteMedia(tag: String, kind: Kind) {
         guard !tag.isEmpty else { return }
         let dir = kind == .shots ? shotsDir : recordsDir
         for u in list(dir) where u.lastPathComponent.contains("_\(tag)_") {
             try? fm.removeItem(at: u)
+            forgetVisibility([u])
         }
         reload()
     }
@@ -109,11 +184,13 @@ final class CaptureStore: ObservableObject {
 
     func delete(_ url: URL) {
         try? fm.removeItem(at: url)
+        forgetVisibility([url])
         reload()
     }
 
     func delete(_ urls: [URL]) {
         for u in urls { try? fm.removeItem(at: u) }
+        forgetVisibility(urls)
         pendingUndoDelete.subtract(urls)
         reload()
     }
@@ -126,10 +203,12 @@ final class CaptureStore: ObservableObject {
         pendingUndoDelete.subtract(urls)
     }
 
-    func deleteAll(_ kind: Kind) {
+    func deleteAll(_ kind: Kind, scope: LibraryScope = .normal) {
         let dir = kind == .shots ? shotsDir : recordsDir
-        let items = list(dir)
-        for u in items { try? fm.removeItem(at: u) }
+        let target = Set(items(kind, scope: scope))
+        let targets = list(dir).filter { target.contains($0) }
+        for u in targets { try? fm.removeItem(at: u) }
+        forgetVisibility(targets)
         reload()
     }
 
@@ -147,13 +226,14 @@ final class CaptureStore: ObservableObject {
         return String(format: "%.0f KB", max(1, b / 1024))
     }
 
-    func totalSize(_ kind: Kind) -> Int64 {
-        let items = kind == .shots ? shots : records
-        return items.reduce(0) { $0 + sizeBytes($1) }
+    func totalSize(_ kind: Kind, scope: LibraryScope? = nil) -> Int64 {
+        let source = kind == .shots ? shots : records
+        let target = scope.map { s in source.filter { s.includes(isHidden: isHidden($0)) } } ?? source
+        return target.reduce(0) { $0 + sizeBytes($1) }
     }
 
-    func totalText(_ kind: Kind) -> String {
-        let b = Double(totalSize(kind))
+    func totalText(_ kind: Kind, scope: LibraryScope = .normal) -> String {
+        let b = Double(totalSize(kind, scope: scope))
         if b >= 1024 * 1024 * 1024 { return String(format: "%.2f GB", b / 1024 / 1024 / 1024) }
         if b >= 1024 * 1024 { return String(format: "%.1f MB", b / 1024 / 1024) }
         return String(format: "%.0f KB", b / 1024)
@@ -193,8 +273,8 @@ final class CaptureStore: ObservableObject {
     }
 
     /// 按 tag 分组，并从列表按 url 反查房间/主播名
-    func groups(_ kind: Kind) -> [Group] {
-        let files = kind == .shots ? shots : records
+    func groups(_ kind: Kind, scope: LibraryScope = .normal) -> [Group] {
+        let files = items(kind, scope: scope)
         var byTag: [String: [URL]] = [:]
         for u in files { byTag[tag(of: u), default: []].append(u) }
         let items = StreamStore.shared.items
@@ -430,7 +510,7 @@ struct CaptureFolderHeader: View {
                     .accessibilityLabel("更多操作")
 
                     Button(action: onExitSelection) {
-                        Image(systemName: "xmark")
+                        Image(systemName: PlayerChrome.returnSymbol)
                             .font(.body.weight(.semibold))
                             .foregroundStyle(Theme.accentAccessible)
                     }
@@ -515,6 +595,8 @@ struct PreviewItem: Identifiable {
 
 struct ShotsView: View {
     @ObservedObject private var store = CaptureStore.shared
+    @StateObject private var privacy = PrivacyAccessController.shared
+    @State private var showHiddenScope = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var toastCtl = UndoToastController()
     @State private var preview: PreviewItem?
@@ -531,6 +613,9 @@ struct ShotsView: View {
 
     // 系统相册风格：3 列、窄间距
     private let cols = Array(repeating: GridItem(.flexible(), spacing: 2), count: 3)
+    private var scope: LibraryScope { showHiddenScope ? .hidden : .normal }
+    private var scopedShots: [URL] { store.items(.shots, scope: scope) }
+    private var libraryTitle: String { showHiddenScope ? "隐藏截图" : "截图册" }
 
     var body: some View {
         NavigationStack {
@@ -558,16 +643,16 @@ struct ShotsView: View {
             }
         }
         .fullScreenCover(item: $preview) { p in
-            ShotPreview(url: p.url, all: selectedGroup?.urls ?? store.shots, onToast: { flash($0) })
+            ShotPreview(url: p.url, all: selectedGroup?.urls ?? scopedShots, onToast: { flash($0) })
         }
-        .alert("清空全部截图？", isPresented: $confirmClear) {
+        .alert(showHiddenScope ? "清空隐藏截图？" : "清空全部截图？", isPresented: $confirmClear) {
             Button("清空", role: .destructive) {
-                store.deleteAll(.shots)
+                store.deleteAll(.shots, scope: scope)
                 flash("已清空")
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("将永久删除全部 \(store.shots.count) 张截图，此操作不可撤销。")
+            Text("将永久删除当前列表全部 \(scopedShots.count) 张截图，此操作不可撤销。")
         }
         .sheet(item: $sharePayload) { payload in
             ShareSheet(items: payload.items)
@@ -592,11 +677,14 @@ struct ShotsView: View {
                  ? "确认要删除这张截图吗？"
                  : "确认要删除选中的 \(pendingDeleteURLs.count) 张截图吗？")
         }
-        .navigationTitle(selectedGroup == nil ? "截图册" : "详情")
+        .navigationTitle(selectedGroup == nil ? libraryTitle : "详情")
         .navigationBarTitleDisplayMode(selectedGroup == nil ? .large : .inline)
         .background(Theme.bgGradient.ignoresSafeArea())
         .tint(Theme.accentAccessible)
         .toolbar { shotsToolbar }
+        .onChange(of: privacy.isUnlocked) { unlocked in
+            if !unlocked { resetHiddenScopeForLock() }
+        }
         }
     }
 
@@ -606,17 +694,17 @@ struct ShotsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text(store.totalText(.shots))
+                    Text(store.totalText(.shots, scope: scope))
                         .font(.caption)
                         .foregroundStyle(Theme.textTertiary)
                     Spacer()
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 4)
-                if !store.shots.isEmpty {
+                if !scopedShots.isEmpty {
                     // 首页：按房间分组的列表行（照 iPlayer）
                     LazyVStack(spacing: 10) {
-                        ForEach(store.groups(.shots)) { g in
+                        ForEach(store.groups(.shots, scope: scope)) { g in
                             FolderRow(group: g, kind: "截图", isShot: true) {
                                 openFolder(g)
                             }
@@ -628,7 +716,7 @@ struct ShotsView: View {
             .padding(.bottom, 110)
         }
         .scrollIndicators(.hidden)
-            if store.shots.isEmpty {
+            if scopedShots.isEmpty {
                 // 原生系统空状态：在导航栏与 tab bar 之间自动居中。
                 emptyBlock
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -764,7 +852,7 @@ struct ShotsView: View {
                         picked.removeAll()
                         selecting = false
                     } label: {
-                        Image(systemName: "xmark")
+                        Image(systemName: PlayerChrome.returnSymbol)
                     }
                     .accessibilityLabel("退出选择")
                 }
@@ -782,13 +870,17 @@ struct ShotsView: View {
         } else {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Button(role: .destructive) { confirmClear = true } label: {
-                        Label("清空全部截图", systemImage: "trash")
+                    Button { toggleHiddenScopeRequest() } label: {
+                        Label(showHiddenScope ? "退出隐藏截图" : "查看隐藏截图",
+                              systemImage: showHiddenScope ? "eye.slash" : "eye")
                     }
+                    Button(role: .destructive) { confirmClear = true } label: {
+                        Label(showHiddenScope ? "清空隐藏截图" : "清空全部截图", systemImage: "trash")
+                    }
+                    .disabled(scopedShots.isEmpty)
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
-                .disabled(store.shots.isEmpty)
                 .accessibilityLabel("截图库更多操作")
             }
         }
@@ -796,23 +888,27 @@ struct ShotsView: View {
 
     private var header: some View {
         HStack(alignment: .firstTextBaseline) {
-            Text("截图册")
+            Text(libraryTitle)
                 .font(.largeTitle.weight(.bold))
                 .foregroundStyle(Theme.textPrimary)
             Spacer()
-            Text(store.totalText(.shots))
+            Text(store.totalText(.shots, scope: scope))
                 .font(.caption).foregroundStyle(Theme.textTertiary)
             Menu {
-                Button(role: .destructive) { confirmClear = true } label: {
-                    Label("清空全部截图", systemImage: "trash")
+                Button { toggleHiddenScopeRequest() } label: {
+                    Label(showHiddenScope ? "退出隐藏截图" : "查看隐藏截图",
+                          systemImage: showHiddenScope ? "eye.slash" : "eye")
                 }
+                Button(role: .destructive) { confirmClear = true } label: {
+                    Label(showHiddenScope ? "清空隐藏截图" : "清空全部截图", systemImage: "trash")
+                }
+                .disabled(scopedShots.isEmpty)
             } label: {
                 Image(systemName: "ellipsis.circle")
                     .font(.body.weight(.semibold))
                     .foregroundStyle(Theme.textPrimary)
             }
             .buttonStyle(.glass)
-            .disabled(store.shots.isEmpty)
             .accessibilityLabel("截图库更多操作")
         }
         .padding(.horizontal, 20)
@@ -822,6 +918,28 @@ struct ShotsView: View {
     private func shareSelectedShots() {
         guard !picked.isEmpty else { return }
         sharePayload = SharePayload(items: Array(picked))
+    }
+
+    private func toggleHiddenScopeRequest() {
+        if showHiddenScope {
+            privacy.lock(reason: "用户退出隐藏截图")
+            resetHiddenScopeForLock()
+            return
+        }
+        privacy.requestAccess(reason: "验证身份后查看隐藏截图") { granted in
+            guard granted else { return }
+            AppLog.shared.log("截图册进入隐藏范围")
+            showHiddenScope = true
+        }
+    }
+
+    private func resetHiddenScopeForLock() {
+        guard showHiddenScope || selecting || selectedGroup != nil else { return }
+        showHiddenScope = false
+        selecting = false
+        picked.removeAll()
+        selectedGroup = nil
+        AppLog.shared.log("截图册隐藏范围已收起")
     }
 
     private func exportSelectedShots() {
@@ -870,7 +988,7 @@ struct ShotsView: View {
 
     private func refreshedSelectedGroup() -> CaptureStore.Group? {
         guard let tag = selectedGroup?.tag else { return nil }
-        return store.groups(.shots).first { $0.tag == tag }
+        return store.groups(.shots, scope: scope).first { $0.tag == tag }
     }
 
     /// 房间文件夹格子：封面用该组第一张，角标显示张数
@@ -1039,7 +1157,7 @@ struct ShotsView: View {
         selecting = false
         // 删除后刷新文件夹快照；删空则退回文件夹首页。
         if let tag = oldGroup?.tag {
-            selectedGroup = store.groups(.shots).first { $0.tag == tag }
+            selectedGroup = store.groups(.shots, scope: scope).first { $0.tag == tag }
         } else {
             selectedGroup = nil
         }
@@ -1373,6 +1491,8 @@ struct ShotPreview: View {
 
 struct RecordsView: View {
     @ObservedObject private var store = CaptureStore.shared
+    @StateObject private var privacy = PrivacyAccessController.shared
+    @State private var showHiddenScope = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var toastCtl = UndoToastController()
     @State private var playing: PreviewItem?
@@ -1386,6 +1506,9 @@ struct RecordsView: View {
     @State private var pendingDeleteURLs: [URL] = []
     @State private var confirmDeleteURLs = false
     @State private var sharePayload: SharePayload?
+    private var scope: LibraryScope { showHiddenScope ? .hidden : .normal }
+    private var scopedRecords: [URL] { store.items(.records, scope: scope) }
+    private var libraryTitle: String { showHiddenScope ? "隐藏录像" : "录像库" }
 
     var body: some View {
         NavigationStack {
@@ -1418,14 +1541,14 @@ struct RecordsView: View {
         .sheet(item: $sharePayload) { payload in
             ShareSheet(items: payload.items)
         }
-        .alert("清空全部录像？", isPresented: $confirmClear) {
+        .alert(showHiddenScope ? "清空隐藏录像？" : "清空全部录像？", isPresented: $confirmClear) {
             Button("清空", role: .destructive) {
-                store.deleteAll(.records)
+                store.deleteAll(.records, scope: scope)
                 flash("已清空")
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("将永久删除全部 \(store.records.count) 个录像，此操作不可撤销。")
+            Text("将永久删除当前列表全部 \(scopedRecords.count) 个录像，此操作不可撤销。")
         }
         .alert("删除文件夹", isPresented: $confirmFolderDelete) {
             Button("取消", role: .cancel) { pendingFolderDelete = nil }
@@ -1447,11 +1570,14 @@ struct RecordsView: View {
                  ? "确认要删除这个录像吗？"
                  : "确认要删除选中的 \(pendingDeleteURLs.count) 个录像吗？")
         }
-        .navigationTitle(selectedGroup == nil ? "录像库" : "详情")
+        .navigationTitle(selectedGroup == nil ? libraryTitle : "详情")
         .navigationBarTitleDisplayMode(selectedGroup == nil ? .large : .inline)
         .background(Theme.bgGradient.ignoresSafeArea())
         .tint(Theme.accentAccessible)
         .toolbar { recordsToolbar }
+        .onChange(of: privacy.isUnlocked) { unlocked in
+            if !unlocked { resetHiddenScopeForLock() }
+        }
         }
     }
 
@@ -1461,16 +1587,16 @@ struct RecordsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text(store.totalText(.records))
+                    Text(store.totalText(.records, scope: scope))
                         .font(.caption)
                         .foregroundStyle(Theme.textTertiary)
                     Spacer()
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 4)
-                if !store.records.isEmpty {
+                if !scopedRecords.isEmpty {
                     LazyVStack(spacing: 10) {
-                        ForEach(store.groups(.records)) { g in
+                        ForEach(store.groups(.records, scope: scope)) { g in
                             FolderRow(group: g, kind: "录像", isShot: false) {
                                 openFolder(g)
                             }
@@ -1482,7 +1608,7 @@ struct RecordsView: View {
             .padding(.bottom, 110)
         }
         .scrollIndicators(.hidden)
-            if store.records.isEmpty {
+            if scopedRecords.isEmpty {
                 emptyBlock
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -1619,7 +1745,7 @@ struct RecordsView: View {
                         picked.removeAll()
                         selecting = false
                     } label: {
-                        Image(systemName: "xmark")
+                        Image(systemName: PlayerChrome.returnSymbol)
                     }
                     .accessibilityLabel("退出选择")
                 }
@@ -1637,13 +1763,17 @@ struct RecordsView: View {
         } else {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Button(role: .destructive) { confirmClear = true } label: {
-                        Label("清空全部录像", systemImage: "trash")
+                    Button { toggleHiddenScopeRequest() } label: {
+                        Label(showHiddenScope ? "退出隐藏录像" : "查看隐藏录像",
+                              systemImage: showHiddenScope ? "eye.slash" : "eye")
                     }
+                    Button(role: .destructive) { confirmClear = true } label: {
+                        Label(showHiddenScope ? "清空隐藏录像" : "清空全部录像", systemImage: "trash")
+                    }
+                    .disabled(scopedRecords.isEmpty)
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
-                .disabled(store.records.isEmpty)
                 .accessibilityLabel("录像库更多操作")
             }
         }
@@ -1651,23 +1781,27 @@ struct RecordsView: View {
 
     private var header: some View {
         HStack(alignment: .firstTextBaseline) {
-            Text("录像库")
+            Text(libraryTitle)
                 .font(.largeTitle.weight(.bold))
                 .foregroundStyle(Theme.textPrimary)
             Spacer()
-            Text(store.totalText(.records))
+            Text(store.totalText(.records, scope: scope))
                 .font(.caption).foregroundStyle(Theme.textTertiary)
             Menu {
-                Button(role: .destructive) { confirmClear = true } label: {
-                    Label("清空全部录像", systemImage: "trash")
+                Button { toggleHiddenScopeRequest() } label: {
+                    Label(showHiddenScope ? "退出隐藏录像" : "查看隐藏录像",
+                          systemImage: showHiddenScope ? "eye.slash" : "eye")
                 }
+                Button(role: .destructive) { confirmClear = true } label: {
+                    Label(showHiddenScope ? "清空隐藏录像" : "清空全部录像", systemImage: "trash")
+                }
+                .disabled(scopedRecords.isEmpty)
             } label: {
                 Image(systemName: "ellipsis.circle")
                     .font(.body.weight(.semibold))
                     .foregroundStyle(Theme.textPrimary)
             }
             .buttonStyle(.glass)
-            .disabled(store.records.isEmpty)
             .accessibilityLabel("录像库更多操作")
         }
         .padding(.horizontal, 20)
@@ -1677,6 +1811,28 @@ struct RecordsView: View {
     private func shareSelectedRecords() {
         guard !picked.isEmpty else { return }
         sharePayload = SharePayload(items: Array(picked))
+    }
+
+    private func toggleHiddenScopeRequest() {
+        if showHiddenScope {
+            privacy.lock(reason: "用户退出隐藏录像")
+            resetHiddenScopeForLock()
+            return
+        }
+        privacy.requestAccess(reason: "验证身份后查看隐藏录像") { granted in
+            guard granted else { return }
+            AppLog.shared.log("录像库进入隐藏范围")
+            showHiddenScope = true
+        }
+    }
+
+    private func resetHiddenScopeForLock() {
+        guard showHiddenScope || selecting || selectedGroup != nil else { return }
+        showHiddenScope = false
+        selecting = false
+        picked.removeAll()
+        selectedGroup = nil
+        AppLog.shared.log("录像库隐藏范围已收起")
     }
 
     private func exportSelectedRecords() {
@@ -1725,7 +1881,7 @@ struct RecordsView: View {
 
     private func refreshedSelectedGroup() -> CaptureStore.Group? {
         guard let tag = selectedGroup?.tag else { return nil }
-        return store.groups(.records).first { $0.tag == tag }
+        return store.groups(.records, scope: scope).first { $0.tag == tag }
     }
 
     /// 房间文件夹格子：视频图标 + 名字 + 个数
@@ -1891,7 +2047,7 @@ struct RecordsView: View {
         picked.removeAll()
         selecting = false
         if let tag = oldGroup?.tag {
-            selectedGroup = store.groups(.records).first { $0.tag == tag }
+            selectedGroup = store.groups(.records, scope: scope).first { $0.tag == tag }
         } else {
             selectedGroup = nil
         }
@@ -2427,7 +2583,8 @@ struct RecordPlayerView: View {
             DispatchQueue.main.async {
                 let tag = CaptureStore.shared.tag(of: url)
                 let room = CaptureStore.shared.room(of: url)
-                if CaptureStore.shared.addShot(img, tag: tag, room: room) != nil {
+                if CaptureStore.shared.addShot(img, tag: tag, room: room,
+                                                isHiddenSource: CaptureStore.shared.isHidden(url)) != nil {
                     scheduleLocalToast("已存入截图册", seconds: 1.8)
                 } else {
                     scheduleLocalToast("截图失败：当前帧无法导出为图片，请换个时间点重试", seconds: 1.8)

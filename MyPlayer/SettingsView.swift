@@ -98,8 +98,8 @@ struct SettingsView: View {
                         )) {
                             settingsToggleLabel("保持后台播放", symbol: "play.circle",
                                                 subtitle: keepBackgroundPlayback
-                                                ? "回桌面继续播放；没有录制也生效"
-                                                : "回桌面停止播放；PiP 接管例外仍保留")
+                                                ? "返回桌面后继续播放"
+                                                : "返回桌面停止播放")
                         }
                         .tint(Theme.accentAccessible)
                         Toggle(isOn: Binding(
@@ -109,9 +109,9 @@ struct SettingsView: View {
                             settingsToggleLabel("后台继续录制", symbol: "record.circle",
                                                 subtitle: keepBackgroundPlayback
                                                 ? (continueRecordingInBackground
-                                                   ? "回桌面后，正在手动录制的当前段继续保存"
-                                                   : "回桌面时正在录制的段会先保存并停止")
-                                                : "需先开启“保持后台播放”")
+                                                   ? "返回桌面后，正在录制的视频不会中断"
+                                                   : "返回桌面时，正在录制的视频会先保存并停止")
+                                                : "请先开启“保持后台播放”")
                         }
                         .tint(Theme.accentAccessible)
                         .disabled(!keepBackgroundPlayback)
@@ -378,8 +378,8 @@ struct SettingsView: View {
             List {
                 Section {
                     matrixOption(
-                        title: "关闭时隐藏并保持拉流（仅应用内）",
-                        subtitle: "矩阵关闭后仍留在应用内运行，保留解码管线；回桌面是否继续由“保持后台播放”决定。",
+                        title: "隐藏并保持播放",
+                        subtitle: "只在应用内隐藏矩阵，画面继续播放；返回桌面后是否继续，由“保持后台播放”决定。",
                         tag: 0, binding: $matrixClosePolicy)
                     matrixOption(
                         title: "直接销毁矩阵（释放资源）",
@@ -388,7 +388,7 @@ struct SettingsView: View {
                 } header: {
                     Text("矩阵关闭策略")
                 } footer: {
-                    Text("仅控制矩阵界面触发返回手势或返回按钮时的默认响应；上滑回桌面由后台播放/录制开关决定。")
+                    Text("只影响在矩阵页点返回时的行为；返回桌面后是否继续，由“保持后台播放”和“后台继续录制”决定。")
                 }
 
                 Section {

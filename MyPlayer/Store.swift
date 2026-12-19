@@ -16,8 +16,12 @@ final class StreamStore: ObservableObject {
     /// 只有首次添加后的探测才扫光条；冷启动 / 周期检测不再闪封面。
     @Published var firstAddProbing: Set<String> = []
 
-    /// 未隐藏的项（列表与矩阵选择器共用）
-    var visibleItems: [StreamItem] { items.filter { !$0.isHidden } }
+    /// 未隐藏的普通项；隐藏范围必须显式取 `items(in: .hidden)`，不能从全局混入。
+    var visibleItems: [StreamItem] { items(in: .normal) }
+
+    func items(in scope: LibraryScope) -> [StreamItem] {
+        items.filter { scope.includes(isHidden: $0.isHidden) }
+    }
 
     /// 最近一次导入的结果文案。前台由界面内 toast 显示（HIG：反馈放在界面里，不要用弹窗）
     @Published var importMessage: String?
@@ -259,6 +263,22 @@ final class StreamStore: ObservableObject {
         guard let idx = items.firstIndex(where: { $0.id == item.id }) else { return }
         items[idx].isHidden.toggle()
         save()
+    }
+
+    /// 批量移出/恢复首页：只写一次磁盘，返回实际改变的条目供衍生媒体做对应的隐藏级联。
+    @discardableResult
+    func setHidden(ids: Set<UUID>, hidden: Bool) -> [StreamItem] {
+        guard !ids.isEmpty else { return [] }
+        var changed: [StreamItem] = []
+        for idx in items.indices where ids.contains(items[idx].id) && items[idx].isHidden != hidden {
+            items[idx].isHidden = hidden
+            changed.append(items[idx])
+        }
+        if !changed.isEmpty {
+            save()
+            AppLog.shared.log("媒体库批量\(hidden ? "移出首页" : "恢复到首页")：\(changed.count) 条")
+        }
+        return changed
     }
 
     /// 在线且未自定义封面时，抓一次首帧（对应封面设置里的"自动更新封面"）

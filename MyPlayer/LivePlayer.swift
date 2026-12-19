@@ -2071,8 +2071,12 @@ final class LivePlayer: NSObject {
                     HUD.shared.show(visible, seconds: 3)
                     if UIApplication.shared.applicationState != .active {
                         Notifier.requestIfNeeded()
-                        Notifier.post(title: "录像已保存",
-                                      body: String(format: "%.0f 秒 · %@", seconds, u.lastPathComponent))
+                        if CaptureStore.shared.isHidden(u) {
+                            Notifier.post(title: "媒体已保存", body: "内容已保存到隐藏录像")
+                        } else {
+                            Notifier.post(title: "录像已保存",
+                                          body: String(format: "%.0f 秒 · %@", seconds, u.lastPathComponent))
+                        }
                     }
                 } else {
                     let detail = failure ?? "没有写出数据，请检查存储空间后重试"

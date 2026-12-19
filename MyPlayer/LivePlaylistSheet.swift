@@ -6,6 +6,7 @@ import UIKit
 struct LivePlaylistSheetView: View {
     @EnvironmentObject var store: StreamStore
     let currentID: UUID
+    let scope: LibraryScope
     let onPick: (StreamItem) -> Void
 
     var body: some View {
@@ -21,7 +22,7 @@ struct LivePlaylistSheetView: View {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 14),
                                     GridItem(.flexible(), spacing: 14)],
                           spacing: 14) {
-                    ForEach(store.visibleItems) { it in
+                    ForEach(store.items(in: scope)) { it in
                         playlistCard(it)
                     }
                 }
@@ -152,19 +153,22 @@ struct LivePlaylistCoverCard: View {
 final class LivePlaylistSheetCoordinator: NSObject, UIAdaptivePresentationControllerDelegate {
     private let store: StreamStore
     private let currentID: UUID
+    private let scope: LibraryScope
     private var onFinished: ((StreamItem?) -> Void)?
     private weak var presentedController: UIViewController?
     private var finished = false
 
-    init(store: StreamStore, currentID: UUID, onFinished: @escaping (StreamItem?) -> Void) {
+    init(store: StreamStore, currentID: UUID, scope: LibraryScope,
+         onFinished: @escaping (StreamItem?) -> Void) {
         self.store = store
         self.currentID = currentID
+        self.scope = scope
         self.onFinished = onFinished
         super.init()
     }
 
     func makeController() -> UIViewController {
-        let root = LivePlaylistSheetView(currentID: currentID) { [weak self] item in
+        let root = LivePlaylistSheetView(currentID: currentID, scope: scope) { [weak self] item in
             self?.finish(with: item)
         }
         .environmentObject(store)

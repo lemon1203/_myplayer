@@ -238,6 +238,7 @@ struct AVSurfaceRepresentable: UIViewRepresentable {
 /// 对应 iPlayer 的 PXPlayer 门面里"非直播"那一路
 struct AVStreamView: View {
     let item: StreamItem
+    let scope: LibraryScope
     @State private var current: StreamItem
 
     @EnvironmentObject var store: StreamStore
@@ -253,8 +254,9 @@ struct AVStreamView: View {
     @State private var toastClearTask: DispatchWorkItem?
     @State private var showPlaylist = false
 
-    init(item: StreamItem) {
+    init(item: StreamItem, scope: LibraryScope) {
         self.item = item
+        self.scope = scope
         _current = State(initialValue: item)
     }
 
@@ -352,7 +354,9 @@ struct AVStreamView: View {
                         barButton("arrow.up.left.and.arrow.down.right", label: "全屏") {
                             toggleFullscreen()
                         }
-                        barButton("list.bullet", label: "播放列表") { showPlaylist = true }
+                        if store.items(in: scope).count > 1 {
+                            barButton("list.bullet", label: "播放列表") { showPlaylist = true }
+                        }
                         barButton("pip", label: "画中画") {
                             guard ctl.pipSupported else {
                                 showToast("设备不支持画中画：请换用支持画中画的系统版本或设备", seconds: 3)
@@ -410,7 +414,7 @@ struct AVStreamView: View {
     private var playlistSheet: some View {
         NavigationStack {
             List {
-                ForEach(store.visibleItems) { it in
+                ForEach(store.items(in: scope)) { it in
                     Button {
                         current = it
                         store.markPlayed(it)

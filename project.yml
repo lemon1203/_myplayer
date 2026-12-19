@@ -43,6 +43,7 @@ targets:
       - sdk: AVFoundation.framework
       - sdk: MediaPlayer.framework
       - sdk: UserNotifications.framework
+      - sdk: LocalAuthentication.framework
       - package: FFmpegKit
         product: FFmpegKit
       # 完整移植 KSPlayer 08d3150 核心源码（MyPlayer/KSPlayerCore）后，直接链接它 import 的 libav* 模块。

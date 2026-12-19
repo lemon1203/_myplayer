@@ -21,9 +21,10 @@ extension LivePlayer {
 
     /// 截图并存进截图册；返回是否成功
     @discardableResult
-    func captureSnapshot() -> Bool {
+    func captureSnapshot(isHiddenSource: Bool = false) -> Bool {
         guard let img = snapshotImage() else { return false }
-        return CaptureStore.shared.addShot(img, tag: itemTag, room: itemRoom) != nil
+        return CaptureStore.shared.addShot(img, tag: itemTag, room: itemRoom,
+                                           isHiddenSource: isHiddenSource) != nil
     }
 
     // MARK: 录制
@@ -74,7 +75,7 @@ extension LivePlayer {
 
     /// 录到默认目录，返回生成的文件地址
     @discardableResult
-    func startRecordingDefault() -> URL? {
+    func startRecordingDefault(isHiddenSource: Bool = false) -> URL? {
         // 文件名带上条目哈希，长按菜单才能"删除这个条目的录像"
         let ms = Int(Date().timeIntervalSince1970 * 1000)
         let rnd = Int.random(in: 1000...9999)
@@ -82,7 +83,9 @@ extension LivePlayer {
         let room = itemRoom
         let path = CaptureStore.shared.recordsDir
             .appendingPathComponent("rec_\(tag)_\(room)_\(ms)_\(rnd).mp4")
-        return startRecording(to: path) ? path : nil
+        guard startRecording(to: path) else { return nil }
+        CaptureStore.shared.registerRecording(path, isHiddenSource: isHiddenSource)
+        return path
     }
 
     /// 画面填充方式：适应 / 填充 / 拉伸

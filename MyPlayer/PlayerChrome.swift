@@ -29,6 +29,8 @@ enum PlayerChrome {
     /// 自绘播放页控件自动淡出的统一时长（对齐 iPlayer 的无操作 5 秒）。
     /// 完整控件与锁定后临时露出的解锁按钮共用同一规范值。
     static let controlsAutoHideDelay: TimeInterval = 5
+    /// 媒体库/录像库/截图册退出编辑或选择模式的弯钩返回箭头；普通二级页关闭仍用 xmark，页面返回仍用直三角。
+    static let returnSymbol = "arrow.uturn.backward"
 
     /// 切换横竖屏。与「自动旋转」设置解耦：手动全屏始终生效。
     static func toggleFullscreen() {

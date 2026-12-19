@@ -15,6 +15,7 @@ import UIKit
 final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationControllerDelegate {
     private let store: StreamStore
     private var current: StreamItem
+    private let libraryScope: LibraryScope
     private let player: LivePlayer
     private let ownsPlayer: Bool
     private let externalDisplay: SBDisplayView?
@@ -156,12 +157,14 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
     // MARK: - 生命周期
 
     init(item: StreamItem, store: StreamStore = .shared, adopting player: LivePlayer? = nil,
+         libraryScope: LibraryScope = .normal,
          externalDisplay: SBDisplayView? = nil,
          onItemChanged: ((StreamItem) -> Void)? = nil,
          onDetach: (() -> Void)? = nil,
          onSwitchToAV: ((StreamItem) -> Void)? = nil) {
         self.store = store
         self.current = item
+        self.libraryScope = libraryScope
         let resolvedPlayer = player ?? LivePlayer()
         self.player = resolvedPlayer
         self.ownsPlayer = player == nil
@@ -245,7 +248,8 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
             updatePlayPauseButton()
             updateRecordButton()
         }
-        player.enableNowPlaying(title: current.displayName)
+        // 隐藏来源的标题/来源不能在锁屏、控制中心或灵动岛泄露。
+        player.enableNowPlaying(title: current.isHidden ? "正在播放媒体" : current.displayName)
         AppLog.shared.log("直播开播 \(current.url.stableHash)")
         // 首次进入只显示画面/封面占位与缓冲：不主动弹出任何按钮、菜单或状态栏；首次点屏幕才滑入 chrome。
         controlsVisible = false
@@ -805,7 +809,7 @@ private extension LiveUIKitPlayerController {
         styleCircleButton(playlistButton, symbol: "list.bullet.rectangle", label: "播放列表")
         lockButton.addTarget(self, action: #selector(toggleGesturesLock), for: .touchUpInside)
         playlistButton.addTarget(self, action: #selector(openPlaylist), for: .touchUpInside)
-        playlistButton.isHidden = store.items.count <= 1
+        playlistButton.isHidden = store.items(in: libraryScope).count <= 1
         leftStack.axis = .vertical
         leftStack.alignment = .center
         leftStack.spacing = 10
@@ -1134,7 +1138,7 @@ extension LiveUIKitPlayerController {
     }
 
     @objc private func takeScreenshot() {
-        let saved = player.captureSnapshot()
+        let saved = player.captureSnapshot(isHiddenSource: current.isHidden)
         showToast(saved ? "已存入截图册" : "截图失败：画面还没解出可保存的帧，请等画面出现后重试",
                   seconds: saved ? 1.8 : 3)
         if controlsVisible { scheduleControlsHide() }
@@ -1148,7 +1152,7 @@ extension LiveUIKitPlayerController {
             updateRecordButton()
             view.setNeedsLayout()
             showToast("正在保存录制…", seconds: 8)
-        } else if player.startRecordingDefault() != nil {
+        } else if player.startRecordingDefault(isHiddenSource: current.isHidden) != nil {
             recording = true
             recordStartedAt = Date()
             updateRecordButton()
@@ -2039,7 +2043,8 @@ extension LiveUIKitPlayerController {
         hideControlsTask?.cancel()
         hideControlsTask = nil
         showPlaylist = true
-        let coordinator = LivePlaylistSheetCoordinator(store: store, currentID: current.id) { [weak self] picked in
+        let coordinator = LivePlaylistSheetCoordinator(store: store, currentID: current.id,
+                                                       scope: libraryScope) { [weak self] picked in
             guard let self else { return }
             self.playlistCoordinator = nil
             self.showPlaylist = false

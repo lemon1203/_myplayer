@@ -11,6 +11,7 @@ import UIKit
 ///   · 单格录制：每格写自己的 mp4
 ///   · 整屏录制：定时把各格最新画面拼到一张画布上，再编码成一个 mp4
 final class NativeMatrixBoard: ObservableObject {
+    let libraryScope: LibraryScope
     @Published var players: [Int: LivePlayer] = [:]
     /// 每格独立的显示层：不随 player 在矩阵/单播间转移，返回后不空白
     @Published var cellViews: [Int: SBDisplayView] = [:]
@@ -36,8 +37,9 @@ final class NativeMatrixBoard: ObservableObject {
     /// 已从画面/字典移除、但录像 finishWriting 尚未回调的格；保活到真实结果，避免关闭即丢文件。
     private var retiringPlayers: [LivePlayer] = []
 
-    init(columns: Int = 2) {
+    init(columns: Int = 2, scope: LibraryScope = .normal) {
         self.columns = columns
+        self.libraryScope = scope
         let center = NotificationCenter.default
         lifecycleObservers.append(center.addObserver(
             forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
@@ -73,13 +75,13 @@ final class NativeMatrixBoard: ObservableObject {
             p.stoppedByBackgroundPolicy || p.state == .idle || p.state == .failed || p.state == .closed
         }
         guard allStopped else { return }
-        if NativeMatrixBoard.keptAlive === self {
-                            // “隐藏矩阵（应用内继续）”的矩阵没有 View 接收 token，直接释放静态引用并清理。
-            NativeMatrixBoard.keptAlive = nil
+        if NativeMatrixBoard.retainedBoard(for: libraryScope) === self {
+            // “隐藏矩阵（应用内继续）”的矩阵没有 View 接收 token，直接释放静态引用并清理。
+            NativeMatrixBoard.release(self)
             stopAll()
         } else {
             // 可见矩阵由 NativeMatrixView onChange 收尾并 dismiss 回媒体库。
-            NativeMatrixBoard.keptAlive = nil
+            NativeMatrixBoard.release(self)
             backgroundExitToken &+= 1
         }
     }
@@ -132,8 +134,38 @@ final class NativeMatrixBoard: ObservableObject {
         }
     }
 
-    /// 后台保活：返回/后台继续后把 Board 挂在这里，下次进入矩阵复用
-    static var keptAlive: NativeMatrixBoard?
+    /// 应用内隐藏保持的矩阵按普通/隐藏范围分开，普通入口不得恢复隐藏矩阵。
+    private static var retainedBoards: [LibraryScope: NativeMatrixBoard] = [:]
+
+    static func retainedBoard(for scope: LibraryScope) -> NativeMatrixBoard? {
+        retainedBoards[scope]
+    }
+
+    static func retain(_ board: NativeMatrixBoard) {
+        retainedBoards[board.libraryScope] = board
+    }
+
+    static func release(_ board: NativeMatrixBoard) {
+        if retainedBoards[board.libraryScope] === board {
+            retainedBoards.removeValue(forKey: board.libraryScope)
+        }
+    }
+
+    static func releaseAll() {
+        retainedBoards.removeAll()
+    }
+
+    /// 隐藏/恢复条目后，把保留矩阵里已经不属于该范围的格移除，避免范围串台；正在落盘的录制走保活。
+    static func pruneRetainedBoardsAgainstStore() {
+        let all = StreamStore.shared.items
+        for (scope, board) in Array(retainedBoards) {
+            let stale = board.items.compactMap { index, item -> Int? in
+                let currentHidden = all.first(where: { $0.id == item.id })?.isHidden ?? item.isHidden
+                return scope.includes(isHidden: currentHidden) ? nil : index
+            }
+            for index in stale { board.detach(index) }
+        }
+    }
 
     /// 各格静音状态（dock 音量按钮用）
     @Published var mutedCells: Set<Int> = []
@@ -150,8 +182,8 @@ final class NativeMatrixBoard: ObservableObject {
     }
 
     /// 某个 URL 是否已在后台矩阵里播放（首页点击时用来决定跳矩阵还是单播）
-    static func isInMatrix(_ url: String) -> Bool {
-        guard let b = keptAlive else { return false }
+    static func isInMatrix(_ url: String, scope: LibraryScope = .normal) -> Bool {
+        guard let b = retainedBoard(for: scope) else { return false }
         return b.players.values.contains { $0.currentURL == url }
     }
 
@@ -241,7 +273,7 @@ final class NativeMatrixBoard: ObservableObject {
         if p.isRecordingNow {
             p.stopRecording()
             recordingCells.remove(index)
-        } else if p.startRecordingDefault() != nil {
+        } else if p.startRecordingDefault(isHiddenSource: libraryScope == .hidden) != nil {
             recordingCells.insert(index)
         }
     }
@@ -468,12 +500,12 @@ struct NativeMatrixView: View {
     @AppStorage("matrixClosePolicy") private var closePolicy: Int = 0   // 0 后台继续 / 1 关闭前确认
     @AppStorage("matrixFillMode")    private var matrixFill: Int = 0   // 默认适应（格子按 9:16 算，适应也铺满）
 
-    init(columns: Int = 2) {
-        if let alive = NativeMatrixBoard.keptAlive {
+    init(columns: Int = 2, scope: LibraryScope = .normal) {
+        if let alive = NativeMatrixBoard.retainedBoard(for: scope) {
             _board = StateObject(wrappedValue: alive)
-            NativeMatrixBoard.keptAlive = nil
+            NativeMatrixBoard.release(alive)
         } else {
-            _board = StateObject(wrappedValue: NativeMatrixBoard(columns: columns))
+            _board = StateObject(wrappedValue: NativeMatrixBoard(columns: columns, scope: scope))
         }
     }
 
@@ -529,13 +561,13 @@ struct NativeMatrixView: View {
                 Menu {
                     Section("矩阵控制") {
                         Button {
-                            NativeMatrixBoard.keptAlive = board
+                            NativeMatrixBoard.retain(board)
                             dismiss()
                         } label: {
-                            Label("隐藏矩阵（应用内继续）", systemImage: "eye.slash")
+                            Label("保持（隐藏画面）", systemImage: "eye.slash")
                         }
                         Button(role: .destructive) {
-                            NativeMatrixBoard.keptAlive = nil
+                            NativeMatrixBoard.release(board)
                             board.stopAll()
                             dismiss()
                         } label: {
@@ -586,7 +618,7 @@ struct NativeMatrixView: View {
         }
         .onChange(of: board.backgroundExitToken) { _, token in
             guard token > 0 else { return }
-            NativeMatrixBoard.keptAlive = nil
+            NativeMatrixBoard.release(board)
             board.stopAll()
             dismiss()
         }
@@ -595,11 +627,11 @@ struct NativeMatrixView: View {
 
     private func requestClose() {
         if board.players.isEmpty {
-            NativeMatrixBoard.keptAlive = nil
+            NativeMatrixBoard.release(board)
             board.stopAll()
             dismiss()
         } else if closePolicy == 0 {
-            NativeMatrixBoard.keptAlive = board
+            NativeMatrixBoard.retain(board)
             dismiss()
         } else {
             confirmClose = true
@@ -607,7 +639,7 @@ struct NativeMatrixView: View {
     }
 
     private func confirmCloseMatrix() {
-        NativeMatrixBoard.keptAlive = nil
+        NativeMatrixBoard.release(board)
         board.stopAll()
         dismiss()
     }
@@ -827,6 +859,7 @@ struct NativeMatrixView: View {
                 guard let player = board.players[index], let item = board.items[index] else { return }
                 updateFocus(nil)
                 LiveUIKitPresenter.presentAdopting(item: item, player: player, store: store,
+                                                   scope: board.libraryScope,
                                                    onItemChanged: { newItem in
                                                        board.updateItem(newItem, for: index)
                                                    },
@@ -868,7 +901,7 @@ struct NativeMatrixView: View {
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 14),
                                         GridItem(.flexible(), spacing: 14)],
                               spacing: 14) {
-                        ForEach(store.visibleItems) { item in
+                        ForEach(store.items(in: board.libraryScope)) { item in
                             pickerCard(item, index: index)
                         }
                     }
