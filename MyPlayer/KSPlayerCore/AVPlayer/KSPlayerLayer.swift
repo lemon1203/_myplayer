@@ -487,6 +487,7 @@ extension KSPlayerLayer: MediaPlayerDelegate {
 @available(tvOS 14.0, *)
 extension KSPlayerLayer: AVPictureInPictureControllerDelegate {
     public func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
+        (controller as? KSPictureInPictureController)?.notePictureInPictureWillStart()
         let manualRequest = isPipActive
         let allowsAutomatic = options.canStartPictureInPictureAutomaticallyFromInline
         AppLog.shared.log("系统 PiP 即将开始 manual=\(manualRequest) backgroundAutoPiP=\(allowsAutomatic)")
@@ -499,6 +500,7 @@ extension KSPlayerLayer: AVPictureInPictureControllerDelegate {
     }
 
     public func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
+        (controller as? KSPictureInPictureController)?.notePictureInPictureDidStart()
         AppLog.shared.log("系统 PiP 已开始 manual=\(isPipActive)")
         if !isPipActive, !options.canStartPictureInPictureAutomaticallyFromInline {
             controller.stopPictureInPicture()
@@ -513,7 +515,8 @@ extension KSPlayerLayer: AVPictureInPictureControllerDelegate {
     public func pictureInPictureController(_ controller: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
         AppLog.shared.log("系统 PiP 启动失败：\(error.localizedDescription)")
         if let controller = controller as? KSPictureInPictureController {
-            controller.resetAfterFailedStart()
+            controller.noteStartAttemptFailed(error)
+            return
         }
         if isPipActive { isPipActive = false }
         if !options.canStartPictureInPictureAutomaticallyFromInline {

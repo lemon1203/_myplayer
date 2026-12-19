@@ -21,10 +21,37 @@ public class KSPictureInPictureController: AVPictureInPictureController {
     private var shouldLeavePageWhenPiPStarts = false
     private var didLeavePageForPiP = false
     private var isRestoringUserInterface = false
+    // 参考 OneKeyHQ/app-monorepo #15001：AVKit 可能在系统服务尚未应答时静默拒绝单次 start；
+    // 0.05s 重试直到 willStart 确认，5s 仍无确认才判定失败。
+    private static let startRetryInterval: TimeInterval = 0.05
+    private static let startTimeout: TimeInterval = 5.0
+    private var startRetryWork: DispatchWorkItem?
+    private var startAttempts = 0
+    private var startBeganAt: Date?
+    private var startAccepted = false
+    private var lastStartError: Error?
 
     var isBusy: Bool {
         isRestoringUserInterface || restoreCompletion != nil
             || (shouldLeavePageWhenPiPStarts && view != nil)
+    }
+
+    private func cancelStartRetry() {
+        startRetryWork?.cancel()
+        startRetryWork = nil
+    }
+
+    /// KSPicture 的 delegate 回调仍先经过 KSPlayerLayer；由该层通知启动已被系统接受。
+    func notePictureInPictureWillStart() {
+        startAccepted = true
+        cancelStartRetry()
+    }
+
+    func notePictureInPictureDidStart() {
+        startAccepted = true
+        startBeganAt = nil
+        lastStartError = nil
+        cancelStartRetry()
     }
 
     /// Apple: restoreUserInterfaceForPiPStop 必须持有并在界面恢复完成后调用 completionHandler(true)。
@@ -46,11 +73,21 @@ public class KSPictureInPictureController: AVPictureInPictureController {
         shouldLeavePageWhenPiPStarts = false
         didLeavePageForPiP = false
         isRestoringUserInterface = false
+        cancelStartRetry()
+        startAttempts = 0
+        startBeganAt = nil
+        startAccepted = false
+        lastStartError = nil
     }
 
     func stop(restoreUserInterface: Bool) {
         let completion = restoreCompletion
         restoreCompletion = nil
+        cancelStartRetry()
+        startAttempts = 0
+        startBeganAt = nil
+        startAccepted = false
+        lastStartError = nil
         AppLog.shared.log("KSPicture stop restore=\(restoreUserInterface) hasCompletion=\(completion != nil) busy=\(isBusy)")
         stopPictureInPicture()
         delegate = nil
@@ -152,7 +189,11 @@ public class KSPictureInPictureController: AVPictureInPictureController {
                 pre.view?.isPipActive = false
             }
             KSPictureInPictureController.pipController = self
-            startPictureInPicture()
+            startAttempts = 0
+            startAccepted = false
+            startBeganAt = Date()
+            lastStartError = nil
+            requestStartAttempt()
         } else {
             delegate = view
             startPictureInPicture()
@@ -163,6 +204,57 @@ public class KSPictureInPictureController: AVPictureInPictureController {
             }
             #endif
         }
+    }
+
+    private func scheduleStartRetry() {
+        cancelStartRetry()
+        let work = DispatchWorkItem { [weak self] in self?.requestStartAttempt() }
+        startRetryWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.startRetryInterval, execute: work)
+    }
+
+    /// 单次 startPictureInPicture 可能被 AVKit 静默拒绝；只有 willStart 回调才算系统受理。
+    private func requestStartAttempt() {
+        guard shouldLeavePageWhenPiPStarts, view != nil, !isRestoringUserInterface,
+              KSPictureInPictureController.pipController === self else { return }
+        if startAccepted || isPictureInPictureActive {
+            cancelStartRetry()
+            return
+        }
+        guard let began = startBeganAt, Date().timeIntervalSince(began) < Self.startTimeout else {
+            finishStartFailureAfterTimeout()
+            return
+        }
+        if isPictureInPicturePossible {
+            startAttempts += 1
+            AppLog.shared.log("PiP start 第\(startAttempts)次请求 possible=true")
+            startPictureInPicture()
+        } else if startAttempts == 0 {
+            AppLog.shared.log("PiP start 等待 possible=true")
+        }
+        if startAccepted || isPictureInPictureActive {
+            cancelStartRetry()
+            return
+        }
+        scheduleStartRetry()
+    }
+
+    func noteStartAttemptFailed(_ error: Error) {
+        lastStartError = error
+        startAccepted = false
+        AppLog.shared.log("PiP start 被系统拒绝，继续在超时内重试：\(error.localizedDescription)")
+        guard startBeganAt != nil else { return }
+        scheduleStartRetry()
+    }
+
+    private func finishStartFailureAfterTimeout() {
+        let attempts = startAttempts
+        let message = lastStartError?.localizedDescription ?? "系统未响应 willStart"
+        AppLog.shared.log("PiP start 超时：请求\(attempts)次，\(message)")
+        let layerView = view
+        resetAfterFailedStart()
+        layerView?.isPipActive = false
+        (layerView?.player as? KSMEPlayer)?.releasePictureInPictureControllerIfAutomaticDisabled()
     }
 
     private func capturePlayerControllersIfNeeded(from playerView: KSPlayerLayer) {
