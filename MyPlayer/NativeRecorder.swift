@@ -253,8 +253,9 @@ final class NativeRecorder {
     // MARK: 结束
 
     func stop() {
-        queue.async { [weak self] in
-            guard let self = self, self.isRecording, let w = self.writer else { return }
+        // 关闭矩阵格会立刻释放其 owner；录制器必须自己保活到 finishWriting 真正回调，不能依赖外部强引用。
+        queue.async { [self] in
+            guard self.isRecording, let w = self.writer else { return }
             self.isRecording = false
             self.isFinishing = true
             let sid = self.sessionID
@@ -265,8 +266,7 @@ final class NativeRecorder {
             self.videoInput?.markAsFinished()
             self.audioInput?.markAsFinished()
             w.endSession(atSourceTime: end)
-            w.finishWriting { [weak self] in
-                guard let self = self else { return }
+            w.finishWriting { [self] in
                 self.queue.async {
                     guard self.sessionID == sid else { return }
                     let wroteFrames = self.frameCount > 0

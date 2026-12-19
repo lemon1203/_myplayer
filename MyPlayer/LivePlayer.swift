@@ -166,6 +166,8 @@ final class LivePlayer: NSObject {
 
     // 录制 / 截图 / 画中画（扩展文件会用到，必须是存储属性）
     var recorder = NativeRecorder()
+    /// KSME 当前段真实 finish 结果（矩阵关闭/缩容时用它保活 player 直到落盘回调，不代替现有 HUD 回调）。
+    var onRecordingResult: ((URL?, Double, String?) -> Void)?
     private(set) var lastPixel: CVPixelBuffer?
     /// 解码当场生成的快照，避免截图时 VT 缓冲已被复用导致画面错乱
     var lastSnapshot: UIImage?
@@ -590,6 +592,7 @@ final class LivePlayer: NSObject {
             guard let self else { return }
             self.finishBackgroundFinishTask()
             self.recorder.onFinish?(url, seconds, failure)
+            self.onRecordingResult?(url, seconds, failure)
         }
         ksAdapter.onPictureInPictureStarted = { [weak self] in
             guard let self else { return }
@@ -626,6 +629,7 @@ final class LivePlayer: NSObject {
     // MARK: - KSMEPlayer 后端桥接（供 LivePlayerCapture 调用）
 
     var ksIsRecordingNow: Bool { ksAdapter.isRecordingNow }
+    var ksIsRecordingFinishing: Bool { ksAdapter.hasFinishingActiveRecording }
 
     @discardableResult
     func ksStartRecording(to url: URL) -> Bool { ksAdapter.startRecording(to: url) }

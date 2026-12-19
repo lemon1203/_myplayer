@@ -31,6 +31,8 @@ final class NativeMatrixBoard: ObservableObject {
     private var compositeFinishFallback: DispatchWorkItem?
     private var backgroundPolicyArmed = false
     private var lifecycleObservers: [NSObjectProtocol] = []
+    /// 已从画面/字典移除、但录像 finishWriting 尚未回调的格；保活到真实结果，避免关闭即丢文件。
+    private var retiringPlayers: [LivePlayer] = []
 
     init(columns: Int = 2) {
         self.columns = columns
@@ -95,7 +97,7 @@ final class NativeMatrixBoard: ObservableObject {
 
     func detach(_ index: Int) {
         if let p = players[index] {
-            if p.isRecordingNow { p.stopRecording() }
+            keepUntilRecordingFinishes(p)
             p.stop()
             recordingCells.remove(index)
         }
@@ -140,13 +142,8 @@ final class NativeMatrixBoard: ObservableObject {
     func setColumns(_ n: Int) {
         guard n != columns, n == 2 || n == 3 else { return }
         let cap = n * n
-        for (idx, p) in players where idx >= cap {
-            p.stop()
-            players.removeValue(forKey: idx)
-            recordingCells.remove(idx)
-            cellViews.removeValue(forKey: idx)
-            items.removeValue(forKey: idx)
-            mutedCells.remove(idx)
+        for idx in players.keys.filter({ $0 >= cap }) {
+            detach(idx)
         }
         columns = n
         AppLog.shared.log("矩阵切换为 \(n)x\(n)")
@@ -154,7 +151,7 @@ final class NativeMatrixBoard: ObservableObject {
 
     func stopAll() {
         for (i, p) in players {
-            if p.isRecordingNow { p.stopRecording() }
+            keepUntilRecordingFinishes(p)
             p.stop()
             recordingCells.remove(i)
         }
@@ -163,6 +160,22 @@ final class NativeMatrixBoard: ObservableObject {
         cellViews.removeAll()
         mutedCells.removeAll()
         stopComposite()
+    }
+
+    /// 关闭格/缩容/销毁矩阵时，先让本路录制走真实封存，并把玩家保活到 finishWriting 回调释放。
+    private func keepUntilRecordingFinishes(_ p: LivePlayer) {
+        guard p.isRecordingNow || p.isRecordingFinishing else { return }
+        if !retiringPlayers.contains(where: { $0 === p }) {
+            retiringPlayers.append(p)
+        }
+        p.onRecordingResult = { [weak self, weak p] _, _, _ in
+            DispatchQueue.main.async {
+                guard let self, let p else { return }
+                self.retiringPlayers.removeAll { $0 === p }
+            }
+        }
+        // 已封存但尚在落盘的（例如刚手动暂停就关格）只保活，不重复请求 stop。
+        if p.isRecordingNow { p.stopRecording() }
     }
 
     /// 后台录播关闭时切后台：各格 LivePlayer 自己停止录制/播放并申请落盘后台任务；
@@ -347,23 +360,24 @@ final class NativeMatrixBoard: ObservableObject {
     }
 }
 
-/// 矩阵格独占的录制提醒：与单播录制按钮同款绿色 record.circle、2Hz 闪烁；只让图标闪，不对玻璃底做 alpha。
+/// 矩阵格独占的录制状态灯：与单播同款绿色 record.circle、2Hz 闪烁；非交互，不加玻璃底板，只靠阴影保证亮画面可读。
 struct MatrixRecordingIndicator: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var size: CGFloat = 17
+
+    init(size: CGFloat = 17) {
+        self.size = size
+    }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.25)) { context in
             let isBright = reduceMotion || Int(context.date.timeIntervalSince1970 * 2) % 2 == 0
             Image(systemName: "record.circle")
-                .font(.system(size: 17, weight: .medium))
+                .font(.system(size: size, weight: .semibold))
                 .foregroundStyle(Theme.recordingIndicatorGreen)
+                .shadow(color: .black.opacity(0.65), radius: 2, y: 1)
                 .opacity(isBright ? 1 : 0.30)
-                .frame(width: 44, height: 44)
-                .background {
-                    Color.clear
-                        .frame(width: 44, height: 44)
-                        .playerChromeCircle()
-                }
+                .frame(width: 32, height: 32)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("正在录制")
         }
@@ -587,7 +601,7 @@ struct NativeMatrixView: View {
                 if focusedCell == index {
                     // 位移量只取控件自身高度；外格裁切，进退都限制在本格顶部/底部，绝不按整屏边缘移动。
                     VStack(spacing: 0) {
-                        overlayTopControls(index: index, player: p)
+                        overlayTopControls(index: index, player: p, cardWidth: w)
                             .frame(maxWidth: .infinity)
                             .transition(reduceMotion ? AnyTransition.identity : AnyTransition.offset(x: 0, y: -58))
                         Spacer(minLength: 0)
@@ -600,12 +614,13 @@ struct NativeMatrixView: View {
                     if p.isRecordingNow {
                         VStack {
                             HStack {
-                                MatrixRecordingIndicator()
+                                MatrixRecordingIndicator(size: MatrixOverlayMetrics(cardWidth: w).indicatorSize)
                                 Spacer()
                             }
                             Spacer()
                         }
-                        .padding(6)
+                        .padding(.horizontal, 6)
+                        .padding(.top, 12)
                     }
                 }
             } else {
@@ -636,6 +651,30 @@ struct NativeMatrixView: View {
         if index != nil { armOverlayAutoHide() }
     }
 
+    /// 矩阵是 2×2/3×3 小画布：沿用同一玻璃语言，但可见按钮按格子密度缩小；交互命中区仍尽量保持 44pt。
+    private struct MatrixOverlayMetrics {
+        let cardWidth: CGFloat
+
+        var isCompact: Bool { cardWidth < 160 }
+        var closeDiameter: CGFloat { isCompact ? 28 : 32 }
+        var closeIconSize: CGFloat { isCompact ? 15 : 16 }
+        var indicatorSize: CGFloat { isCompact ? 16 : 17 }
+        var dockHeight: CGFloat { isCompact ? 38 : 44 }
+        var dockIconSize: CGFloat { isCompact ? 15 : 16 }
+
+        var dockWidth: CGFloat {
+            if isCompact {
+                return min(cardWidth - 16, max(96, cardWidth * 0.80))
+            }
+            return min(cardWidth - 16, max(132, cardWidth * 0.72))
+        }
+
+        /// 可见胶囊在 44pt 命中行内垂直居中，底边距离与顶部图标视觉留白一致。
+        var dockBottomPadding: CGFloat {
+            max(0, 8 - (44 - dockHeight) / 2)
+        }
+    }
+
     private func handleCellTap(_ index: Int) {
         updateFocus(focusedCell == index ? nil : index)
     }
@@ -662,10 +701,11 @@ struct NativeMatrixView: View {
     }
 
     /// 顶栏沿用单播媒体 chrome；静态通道标签已移除，左上仅在某路正在录制时显示闪烁录制图标。
-    private func overlayTopControls(index: Int, player p: LivePlayer) -> some View {
-        HStack(alignment: .center, spacing: 4) {
+    private func overlayTopControls(index: Int, player p: LivePlayer, cardWidth: CGFloat) -> some View {
+        let m = MatrixOverlayMetrics(cardWidth: cardWidth)
+        return HStack(alignment: .center, spacing: 4) {
             if p.isRecordingNow {
-                MatrixRecordingIndicator()
+                MatrixRecordingIndicator(size: m.indicatorSize)
             }
 
             Spacer(minLength: 0)
@@ -675,11 +715,13 @@ struct NativeMatrixView: View {
                 updateFocus(nil)
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: m.closeIconSize, weight: .semibold))
                     .foregroundStyle(Theme.playerChromeForeground)
-                    .frame(width: 44, height: 44)
+                    .frame(width: m.closeDiameter, height: m.closeDiameter)
                     .contentShape(Circle())
                     .playerChromeCircle()
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("关闭通道 \(index + 1)")
@@ -688,21 +730,24 @@ struct NativeMatrixView: View {
         .padding(.top, 6)
     }
 
-    /// 底栏沿用单播媒体 chrome：60pt 高玻璃胶囊、17pt medium SF Symbol、交互后重置自动隐藏。
+    /// 底栏沿用单播媒体 chrome 的胶囊/图标语言，但可见高度按格子密度收为 44/38pt；交互后重置自动隐藏。
     private func overlayBottomControls(index: Int, player p: LivePlayer, cardWidth: CGFloat) -> some View {
-        let dockWidth = max(0, cardWidth - 16)
+        let m = MatrixOverlayMetrics(cardWidth: cardWidth)
+        let dockWidth = m.dockWidth
         return HStack(spacing: 0) {
             dockButton(board.mutedCells.contains(index) ? "speaker.slash.fill" : "speaker.wave.2.fill",
-                       label: board.mutedCells.contains(index) ? "取消静音" : "静音") {
+                       label: board.mutedCells.contains(index) ? "取消静音" : "静音",
+                       iconSize: m.dockIconSize) {
                 board.toggleMute(index)
                 keepOverlayVisible()
             }
             dockButton(p.paused ? "play.fill" : "pause.fill",
-                       label: p.paused ? "播放" : "暂停") {
+                       label: p.paused ? "播放" : "暂停",
+                       iconSize: m.dockIconSize) {
                 p.togglePlay()
                 keepOverlayVisible()
             }
-            dockButton("iphone.landscape", label: "全屏查看") {
+            dockButton("iphone.landscape", label: "全屏查看", iconSize: m.dockIconSize) {
                 guard let player = board.players[index], let item = board.items[index] else { return }
                 updateFocus(nil)
                 LiveUIKitPresenter.presentAdopting(item: item, player: player, store: store,
@@ -716,23 +761,24 @@ struct NativeMatrixView: View {
                                                    })
             }
         }
-        .frame(width: dockWidth, height: 60)
+        .frame(width: dockWidth, height: 44)
         .background {
             Color.clear
-                .frame(width: dockWidth, height: 60)
+                .frame(width: dockWidth, height: m.dockHeight)
                 .playerChromeCapsule()
         }
-        .padding(.bottom, 8)
+        .padding(.bottom, m.dockBottomPadding)
     }
 
     private func dockButton(_ symbol: String, label: String,
+                            iconSize: CGFloat,
                             action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 17, weight: .medium))
+                .font(.system(size: iconSize, weight: .medium))
                 .foregroundStyle(Theme.playerChromeForeground)
                 .frame(maxWidth: .infinity)
-                .frame(height: 60)
+                .frame(height: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

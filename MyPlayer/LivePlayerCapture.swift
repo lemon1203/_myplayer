@@ -29,6 +29,8 @@ extension LivePlayer {
     // MARK: 录制
 
     var isRecordingNow: Bool { isKSBackend ? ksIsRecordingNow : recorder.isRecording }
+    /// 当前主动录制段已请求结束、但 finishWriting 尚未回调；矩阵释放格前据此保活到真实结果。
+    var isRecordingFinishing: Bool { isKSBackend && ksIsRecordingFinishing }
 
     /// 开始录制到指定路径；尺寸取当前画面尺寸
     @discardableResult

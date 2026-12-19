@@ -202,7 +202,8 @@ final class KSMEPlayerAdapter: NSObject {
     }
 
     func stop() {
-        Task { @MainActor [weak self] in self?.stopOnMain() }
+        // 矩阵关闭格可能立即丢弃外部引用；至少让清理在主线程真正执行一次，调用方无需用延时赌生命周期。
+        Task { @MainActor in self.stopOnMain() }
     }
 
     @MainActor
@@ -465,7 +466,7 @@ final class KSMEPlayerAdapter: NSObject {
     }
 
     func stopRecording() {
-        Task { @MainActor [weak self] in self?.stopRecordingOnMain() }
+        Task { @MainActor in self.stopRecordingOnMain() }
     }
 
     @MainActor
