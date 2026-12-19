@@ -605,7 +605,7 @@ extension LiveUIKitPlayerController {
 
         let safeTop = view.safeAreaInsets.top
         let safeBottom = view.safeAreaInsets.bottom
-        topBar.frame = CGRect(x: 16, y: safeTop + 4, width: max(0, bounds.width - 32), height: 44)
+        setChromeFrame(topBar, CGRect(x: 16, y: safeTop + 4, width: max(0, bounds.width - 32), height: 44))
         backButton.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
         moreButton.frame = CGRect(x: max(0, topBar.bounds.width - 44), y: 0, width: 44, height: 44)
         let capsuleMaxWidth = min(300, max(150, topBar.bounds.width - 44 * 2 - 20))
@@ -623,7 +623,7 @@ extension LiveUIKitPlayerController {
         let dockX = Theme.hPad
         let anchorCenter = DockLayout.anchorCenterFromBottom(inset: safeBottom)
         let dockY = bounds.height - anchorCenter - dockHeight / 2
-        bottomDock.frame = CGRect(x: dockX, y: dockY, width: dockWidth, height: dockHeight)
+        setChromeFrame(bottomDock, CGRect(x: dockX, y: dockY, width: dockWidth, height: dockHeight))
         dockGlass.frame = bottomDock.bounds
         let innerInset: CGFloat = 4
         let buttonWidth = max(0, (dockWidth - innerInset * 2) / CGFloat(dockButtons.count))
@@ -637,8 +637,8 @@ extension LiveUIKitPlayerController {
         let leftSize = leftStack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
         let leftHeight = min(98, ceil(leftSize.height))
         // 对齐旧 LiveStreamView / 录像回放页：锁定/播列表、解锁钮都固定在左侧垂直中心。
-        leftStack.frame = CGRect(x: 16, y: (bounds.height - leftHeight) / 2, width: 44, height: leftHeight)
-        lockOnlyButton.frame = CGRect(x: 16, y: (bounds.height - 44) / 2, width: 44, height: 44)
+        setChromeFrame(leftStack, CGRect(x: 16, y: (bounds.height - leftHeight) / 2, width: 44, height: leftHeight))
+        setChromeFrame(lockOnlyButton, CGRect(x: 16, y: (bounds.height - 44) / 2, width: 44, height: 44))
 
         let guideTop = safeTop + 66
         let guideBottom = max(guideTop + 110, dockY - 44)
@@ -1188,24 +1188,36 @@ extension LiveUIKitPlayerController {
 // MARK: - 手势、控件显隐、提示
 
 extension LiveUIKitPlayerController {
+    /// 显隐动画期间状态栏安全区变化会再次进入 layoutChrome；带 transform 的视图不能直接写 frame。
+    /// 用 bounds + center 保留模型坐标，避免 UIKit 把 frame 换算成错误 center 造成“先弹出再强隐”。
+    private func setChromeFrame(_ chrome: UIView, _ rect: CGRect) {
+        chrome.bounds = CGRect(origin: .zero, size: rect.size)
+        chrome.center = CGPoint(x: rect.midX, y: rect.midY)
+    }
+
     private func hiddenChromeTransform(for chrome: UIView) -> CGAffineTransform {
         if chrome === topBar {
-            return CGAffineTransform(translationX: 0, y: -(chrome.frame.maxY + 8))
+            return CGAffineTransform(translationX: 0, y: -(chrome.center.y + chrome.bounds.height / 2 + 8))
         }
         if chrome === leftStack {
-            return CGAffineTransform(translationX: -(chrome.frame.maxX + 8), y: 0)
+            return CGAffineTransform(translationX: -(chrome.center.x + chrome.bounds.width / 2 + 8), y: 0)
         }
         if chrome === bottomDock {
-            return CGAffineTransform(translationX: 0, y: view.bounds.height - chrome.frame.minY + 8)
+            return CGAffineTransform(translationX: 0, y: view.bounds.height - (chrome.center.y - chrome.bounds.height / 2) + 8)
         }
         return .identity
     }
 
     private func hiddenLockTransform() -> CGAffineTransform {
-        CGAffineTransform(translationX: -(lockOnlyButton.frame.maxX + 8), y: 0)
+        CGAffineTransform(translationX: -(lockOnlyButton.center.x + lockOnlyButton.bounds.width / 2 + 8), y: 0)
     }
 
     private func setControlsVisible(_ visible: Bool, animated: Bool) {
+        if !visible {
+            // 菜单不是 chromeViews 子视图，隐藏控件时必须先让 UIKit 收起系统菜单。
+            dismissNativeMoreMenuIfNeeded()
+            if !gestureGuideView.isHidden { hideGestureGuide(animated: false) }
+        }
         guard controlsVisible != visible || chromeViews.contains(where: { $0.isHidden == visible }) else { return }
         controlsVisible = visible
         // 对齐 iPlayer 观察：顶栏从上、锁定/列表从左、底栏从下进出；沿用原播放器 0.2s easeInOut。
@@ -1290,6 +1302,14 @@ extension LiveUIKitPlayerController {
             lockOnlyButton.isHidden = !visible
             lockOnlyButton.isUserInteractionEnabled = visible
         }
+    }
+
+    /// 原生 UIMenu 由系统 Window 承载，不会随 chrome 的 transform/hidden 一起消失。
+    /// Apple 公开 API：UIButton.isHeld 表示菜单可见；contextMenuInteraction.dismissMenu() 主动收起。
+    private func dismissNativeMoreMenuIfNeeded() {
+        guard moreButton.isHeld else { return }
+        AppLog.shared.log("控件隐藏：收起原生更多菜单")
+        moreButton.contextMenuInteraction?.dismissMenu()
     }
 
     @objc private func handleTap(_ gesture: UITapGestureRecognizer) {

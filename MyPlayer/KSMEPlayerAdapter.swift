@@ -309,6 +309,11 @@ final class KSMEPlayerAdapter: NSObject {
     @MainActor
     private func setPictureInPictureOnMain(_ active: Bool) {
         guard let layer, layer.isPipActive != active else { return }
+        if active, let mePlayer = layer.player as? KSMEPlayer,
+           mePlayer.existingPipController?.isBusy == true {
+            AppLog.shared.log("PiP 正在恢复原播放页，忽略过早的再次启动")
+            return
+        }
         // 完整使用 KSPlayerLayer 原生 PiP：isPipActive 的 didSet 会调用 KSPictureInPictureController.start(view:) /
         // stop(restoreUserInterface:)，由 KSPlayer 自己处理 delegate 和页面 pop/dismiss/present。
         KSOptions.isPipPopViewController = usesNavigationPiP

@@ -20,6 +20,12 @@ public class KSPictureInPictureController: AVPictureInPictureController {
     private var restoreCompletion: ((Bool) -> Void)?
     private var shouldLeavePageWhenPiPStarts = false
     private var didLeavePageForPiP = false
+    private var isRestoringUserInterface = false
+
+    var isBusy: Bool {
+        isRestoringUserInterface || restoreCompletion != nil
+            || (shouldLeavePageWhenPiPStarts && view != nil)
+    }
 
     /// Apple: restoreUserInterfaceForPiPStop 必须持有并在界面恢复完成后调用 completionHandler(true)。
     func installRestoreCompletion(_ completion: @escaping (Bool) -> Void) {
@@ -39,11 +45,13 @@ public class KSPictureInPictureController: AVPictureInPictureController {
         view = nil
         shouldLeavePageWhenPiPStarts = false
         didLeavePageForPiP = false
+        isRestoringUserInterface = false
     }
 
     func stop(restoreUserInterface: Bool) {
         let completion = restoreCompletion
         restoreCompletion = nil
+        AppLog.shared.log("KSPicture stop restore=\(restoreUserInterface) hasCompletion=\(completion != nil) busy=\(isBusy)")
         stopPictureInPicture()
         delegate = nil
         if KSPictureInPictureController.pipController === self {
@@ -58,6 +66,7 @@ public class KSPictureInPictureController: AVPictureInPictureController {
             return
         }
         if restoreUserInterface {
+            isRestoringUserInterface = true
             #if canImport(UIKit)
             runOnMainThread { [weak self] in
                 guard let self else {
@@ -68,13 +77,17 @@ public class KSPictureInPictureController: AVPictureInPictureController {
                     // 系统自动 PiP：页面从未退场，界面已经在原位。
                     self.view?.player.isMuted = false
                     self.view?.play()
+                    self.isRestoringUserInterface = false
+                    AppLog.shared.log("KSPicture 自动 PiP 恢复完成：页面原位")
                     completion?(true)
                     return
                 }
                 let resumeView = self.view
-                let restoreFinished: (Bool) -> Void = { resumed in
+                let restoreFinished: (Bool) -> Void = { [weak self] resumed in
                     resumeView?.player.isMuted = false
                     resumeView?.play()
+                    self?.isRestoringUserInterface = false
+                    AppLog.shared.log("KSPicture 恢复界面完成 resumed=\(resumed)")
                     completion?(resumed)
                 }
                 if let nav = self.viewController as? UINavigationController,
@@ -107,9 +120,11 @@ public class KSPictureInPictureController: AVPictureInPictureController {
                 }
             }
             #else
+            isRestoringUserInterface = false
             completion?(true)
             #endif
         } else {
+            isRestoringUserInterface = false
             completion?(true)
         }
 
@@ -124,10 +139,12 @@ public class KSPictureInPictureController: AVPictureInPictureController {
 
     func start(view: KSPlayerLayer) {
         let shouldPop = KSOptions.isPipPopViewController
+        AppLog.shared.log("KSPicture start shouldPop=\(shouldPop) busy=\(isBusy)")
         if shouldPop {
             self.view = view
             shouldLeavePageWhenPiPStarts = true
             didLeavePageForPiP = false
+            isRestoringUserInterface = false
             capturePlayerControllersIfNeeded(from: view)
             delegate = view
             if let pre = KSPictureInPictureController.pipController, pre !== self {
@@ -167,6 +184,7 @@ public class KSPictureInPictureController: AVPictureInPictureController {
     func leavePlayerPageAfterPictureInPictureDidStart() {
         guard shouldLeavePageWhenPiPStarts, !didLeavePageForPiP, let view else { return }
         didLeavePageForPiP = true
+        AppLog.shared.log("KSPicture didStart 后退出原播放页")
         runOnMainThread { [weak self, weak view] in
             guard let self, let view else { return }
             self.capturePlayerControllersIfNeeded(from: view)
