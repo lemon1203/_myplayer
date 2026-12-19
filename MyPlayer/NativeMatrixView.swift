@@ -347,6 +347,29 @@ final class NativeMatrixBoard: ObservableObject {
     }
 }
 
+/// 矩阵格独占的录制提醒：与单播录制按钮同款绿色 record.circle、2Hz 闪烁；只让图标闪，不对玻璃底做 alpha。
+struct MatrixRecordingIndicator: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.25)) { context in
+            let isBright = reduceMotion || Int(context.date.timeIntervalSince1970 * 2) % 2 == 0
+            Image(systemName: "record.circle")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(Theme.recordingIndicatorGreen)
+                .opacity(isBright ? 1 : 0.30)
+                .frame(width: 44, height: 44)
+                .background {
+                    Color.clear
+                        .frame(width: 44, height: 44)
+                        .playerChromeCircle()
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("正在录制")
+        }
+    }
+}
+
 // MARK: - 矩阵界面
 
 struct NativeMatrixView: View {
@@ -562,35 +585,28 @@ struct NativeMatrixView: View {
 
                 // 控件状态沿用单播：仅点画面切换；点击按钮只执行动作并重置自动隐藏计时。
                 if focusedCell == index {
-                    overlayTopControls(index: index, player: p)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .transition(reduceMotion ? AnyTransition.identity : AnyTransition.move(edge: .top))
-                    overlayBottomControls(index: index, player: p, cardWidth: w)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                        .transition(reduceMotion ? AnyTransition.identity : AnyTransition.move(edge: .bottom))
+                    // 位移量只取控件自身高度；外格裁切，进退都限制在本格顶部/底部，绝不按整屏边缘移动。
+                    VStack(spacing: 0) {
+                        overlayTopControls(index: index, player: p)
+                            .frame(maxWidth: .infinity)
+                            .transition(reduceMotion ? AnyTransition.identity : AnyTransition.offset(x: 0, y: -58))
+                        Spacer(minLength: 0)
+                        overlayBottomControls(index: index, player: p, cardWidth: w)
+                            .transition(reduceMotion ? AnyTransition.identity : AnyTransition.offset(x: 0, y: 76))
+                    }
+                    .frame(width: w, height: h)
                 } else {
-                    // 未聚焦时保留录制状态，但用文字/无障碍标签表达，不只依赖颜色
-                    VStack {
-                        HStack {
-                            if p.isRecordingNow {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "record.circle")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(Theme.recordingIndicator)
-                                    Text("录制中")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(Theme.playerChromeForeground)
-                                }
-                                .padding(.horizontal, 6)
-                                .frame(height: 24)
-                                .playerChromeCapsule()
-                                .accessibilityLabel("通道 \(index + 1) 正在录制")
+                    // 未聚焦/未录制时左上角为空；已录制只留闪烁录制图标，无通道标签、无计时。
+                    if p.isRecordingNow {
+                        VStack {
+                            HStack {
+                                MatrixRecordingIndicator()
+                                Spacer()
                             }
                             Spacer()
                         }
-                        Spacer()
+                        .padding(6)
                     }
-                    .padding(8)
                 }
             } else {
                 Button {
@@ -606,6 +622,7 @@ struct NativeMatrixView: View {
             }
         }
         .frame(width: w, height: h)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func updateFocus(_ index: Int?) {
@@ -644,24 +661,12 @@ struct NativeMatrixView: View {
         armOverlayAutoHide()
     }
 
-    /// 顶栏沿用单播媒体 chrome：固定深色系统玻璃、44pt 圆形按钮、17pt SF Symbol。
+    /// 顶栏沿用单播媒体 chrome；静态通道标签已移除，左上仅在某路正在录制时显示闪烁录制图标。
     private func overlayTopControls(index: Int, player p: LivePlayer) -> some View {
         HStack(alignment: .center, spacing: 4) {
-            HStack(spacing: 4) {
-                Text("通道 \(index + 1)")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Theme.playerChromeForeground)
-                if p.isRecordingNow {
-                    Circle()
-                        .fill(Theme.recordingIndicator)
-                        .frame(width: 6, height: 6)
-                }
+            if p.isRecordingNow {
+                MatrixRecordingIndicator()
             }
-            .padding(.horizontal, 8)
-            .frame(height: 44)
-            .playerChromeCapsule()
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(p.isRecordingNow ? "通道 \(index + 1)，正在录制" : "通道 \(index + 1)")
 
             Spacer(minLength: 0)
 
@@ -679,7 +684,7 @@ struct NativeMatrixView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("关闭通道 \(index + 1)")
         }
-        .padding(.horizontal, 4)
+        .padding(.horizontal, 6)
         .padding(.top, 6)
     }
 

@@ -287,6 +287,8 @@ final class KSMEPlayerAdapter: NSObject {
         guard let layer, paused != value else { return }
         paused = value
         if paused {
+            // 手动暂停等同停止当前采集：先解绑旁路并封存已有帧；恢复播放不自动续录，重新点录制会新建 writer。
+            finishActiveRecordingOnMain(reason: "手动暂停播放")
             layer.pause()
             onPlaying?(false)
             AppLog.shared.log("KSMEPlayer 暂停")
