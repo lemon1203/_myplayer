@@ -40,18 +40,12 @@ struct LivePlaylistSheetView: View {
             LivePlaylistCoverCard(
                 item: it,
                 isChecking: store.probing.contains(it.url),
-                showsCurrentWaveform: it.id == currentID && hasArtwork(it)
+                showsCurrentWaveform: it.id == currentID,
+                showsOnlineStatus: false
             )
         }
         .buttonStyle(.plain)
         .accessibilityLabel("切换到 \(it.displayName)")
-    }
-
-    private func hasArtwork(_ it: StreamItem) -> Bool {
-        if let local = it.localCoverURL, FileManager.default.fileExists(atPath: local.path) {
-            return true
-        }
-        return it.coverURL != nil
     }
 
 }
@@ -61,6 +55,7 @@ struct LivePlaylistCoverCard: View {
     let item: StreamItem
     let isChecking: Bool
     var showsCurrentWaveform = false
+    var showsOnlineStatus = true
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -87,9 +82,11 @@ struct LivePlaylistCoverCard: View {
             }
             .frame(height: 150)
 
-            OnlineStatusBadge(
-                state: OnlineStatusBadge.state(for: item, checking: isChecking)
-            )
+            if showsOnlineStatus {
+                OnlineStatusBadge(
+                    state: OnlineStatusBadge.state(for: item, checking: isChecking)
+                )
+            }
 
             VStack {
                 Spacer()
@@ -141,10 +138,14 @@ struct LivePlaylistCoverCard: View {
 
     private var audioPlaceholder: some View {
         ZStack {
-            Theme.overlay(0.06)
-            Image(systemName: "waveform.circle.fill")
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(Color(red: 1.0, green: 0.24, blue: 0.42))
+            LinearGradient(colors: [Color(hex: 0x22242A), Color(hex: 0x0B0B0D)],
+                           startPoint: .top, endPoint: .bottom)
+            // 中性无封面占位：不能再用红色音波，否则会和独占的“正在播放”标记混淆。
+            if !showsCurrentWaveform {
+                Image(systemName: "play.rectangle.fill")
+                    .font(.system(size: 30, weight: .regular))
+                    .foregroundStyle(.white.opacity(0.14))
+            }
         }
     }
 }
