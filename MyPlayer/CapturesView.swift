@@ -2580,11 +2580,6 @@ struct RecordPlayerView: View {
         }
         pendingExitToPiP = false
         detachedToPiP = true
-        // PiP 已启动，播放器由系统接管；把 AVPlayerLayer 从视图层级移走，
-        // 系统画在它上面的「正在以画中画播放」黑底占位就不会显示。
-        // 会话仍强持有 layer 保活；恢复界面时会新建 VideoLayerHost，不依赖旧 layer。
-        layer.removeFromSuperlayer()
-        RecordAppLog.shared.log("录屏回放 PiP 退出已将视频层移出视图层级")
         RecordPlaybackPiPSession.shared.adopt(
             player: player,
             layer: layer,
