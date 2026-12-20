@@ -1,4 +1,5 @@
 import AVFoundation
+import AVKit
 import CoreMedia
 import CoreVideo
 import Darwin
@@ -319,7 +320,25 @@ enum RecordPlaybackDiagnostics {
 /// 录屏回放页调试面板：固定深色玻璃 UI 对齐直播页，参数按本地回放截图。
 struct RecordDebugPanel: View {
     let rows: [(String, String)]
+    let maxWidth: CGFloat
     let onClose: () -> Void
+
+    private var panelWidth: CGFloat {
+        let rowFont = UIFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
+        let attributes: [NSAttributedString.Key: Any] = [.font: rowFont]
+        let labelWidth = rows.map {
+            ceil(($0.0 as NSString).size(withAttributes: attributes).width)
+        }.max() ?? 0
+        let valueWidth = rows.map {
+            ceil(($0.1 as NSString).size(withAttributes: attributes).width)
+        }.max() ?? 0
+        let gridWidth = labelWidth + 10 + valueWidth + 28
+
+        let titleFont = UIFont.systemFont(ofSize: 16, weight: .semibold)
+        let titleWidth = ceil(("调试信息" as NSString).size(withAttributes: [.font: titleFont]).width)
+        let headerWidth = 17 + 8 + titleWidth + 44 + 28
+        return min(maxWidth, max(180, max(gridWidth, headerWidth)))
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -330,7 +349,9 @@ struct RecordDebugPanel: View {
                 Text("调试信息")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.white)
-                Spacer(minLength: 8)
+            }
+            .padding(.trailing, 44)
+            .overlay(alignment: .trailing) {
                 Button(action: onClose) {
                     Image(systemName: "xmark")
                         .font(.system(size: 13, weight: .semibold))
@@ -345,13 +366,12 @@ struct RecordDebugPanel: View {
             .padding(.horizontal, 14)
             .padding(.top, 4)
 
-            VStack(alignment: .leading, spacing: 6) {
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    GridRow(alignment: .firstTextBaseline) {
                         Text(row.0)
-                            .frame(width: 136, alignment: .trailing)
+                            .gridColumnAlignment(.trailing)
                         Text(row.1)
-                            .frame(maxWidth: .infinity, alignment: .leading)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -362,6 +382,7 @@ struct RecordDebugPanel: View {
             .padding(.top, 10)
             .padding(.bottom, 14)
         }
+        .frame(width: panelWidth)
         .background(PlayerGlassSurface(radiusRule: .fixed(24)))
         .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
@@ -395,6 +416,7 @@ struct PlayerMediaToast: View {
 struct RecordPlaybackRequest: Identifiable {
     let url: URL
     let files: [URL]
+    var startTime: Double? = nil
     var id: String { url.path }
 }
 
@@ -417,6 +439,19 @@ struct RecordGestureLayout {
 
     var verticalCenterCorrection: CGFloat {
         -(insets.top - insets.bottom) / 2
+    }
+
+    var hiddenTopOffset: CGFloat {
+        -(insets.top + topBarY + 44 + 8)
+    }
+
+    var hiddenLeadingOffset: CGFloat {
+        -(insets.leading + 16 + 44 + 8)
+    }
+
+    var hiddenBottomOffset: CGFloat {
+        let panelHeight = bottomPanelFrame.height > 0 ? bottomPanelFrame.height : 106
+        return insets.bottom + bottomPanelBottomInset + panelHeight + 8
     }
 
     var capsuleMaxWidth: CGFloat {
@@ -618,5 +653,120 @@ struct RecordGestureGuide: UIViewRepresentable {
         view.progressZone = progressZone
         view.isHidden = false
         view.alpha = 1
+    }
+}
+
+/// AVPlayerLayer 的 PiP 回调：只负责把系统受理/失败/结束状态回传给回放页。
+final class RecordPlaybackPiPDelegate: NSObject, AVPictureInPictureControllerDelegate {
+    var onWillStart: (() -> Void)?
+    var onDidStart: (() -> Void)?
+    var onFailed: ((String) -> Void)?
+    var onDidStop: (() -> Void)?
+    var onRestore: (() -> Void)?
+
+    func pictureInPictureControllerWillStartPictureInPicture(
+        _ pictureInPictureController: AVPictureInPictureController
+    ) {
+        onWillStart?()
+    }
+
+    func pictureInPictureControllerDidStartPictureInPicture(
+        _ pictureInPictureController: AVPictureInPictureController
+    ) {
+        onDidStart?()
+    }
+
+    func pictureInPictureController(
+        _ pictureInPictureController: AVPictureInPictureController,
+        failedToStartPictureInPictureWithError error: Error
+    ) {
+        onFailed?(error.localizedDescription)
+    }
+
+    func pictureInPictureControllerDidStopPictureInPicture(
+        _ pictureInPictureController: AVPictureInPictureController
+    ) {
+        onDidStop?()
+    }
+
+    func pictureInPictureController(
+        _ pictureInPictureController: AVPictureInPictureController,
+        restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
+    ) {
+        onRestore?()
+        completionHandler(true)
+    }
+}
+
+struct RecordPlaybackRestoreRequest: Identifiable {
+    let id = UUID()
+    let url: URL
+    let files: [URL]
+    let startTime: Double?
+}
+
+/// 退出型 PiP 的页面外保活：页面 dismiss 后继续持有 AVPlayer、AVPlayerLayer 与
+/// AVPictureInPictureController；系统恢复界面时发回同一录像与播放位置。
+final class RecordPlaybackPiPSession: ObservableObject {
+    static let shared = RecordPlaybackPiPSession()
+
+    @Published var pendingRestore: RecordPlaybackRestoreRequest?
+    private var retainedPlayer: AVPlayer?
+    private var retainedLayer: AVPlayerLayer?
+    private var retainedController: AVPictureInPictureController?
+    private var retainedDelegate: RecordPlaybackPiPDelegate?
+    private var files: [URL] = []
+    private var url: URL?
+    private var restoring = false
+
+    private init() {}
+
+    func adopt(player: AVPlayer,
+               layer: AVPlayerLayer,
+               controller: AVPictureInPictureController,
+               files: [URL],
+               url: URL) {
+        retainedPlayer = player
+        retainedLayer = layer
+        retainedController = controller
+        self.files = files
+        self.url = url
+        restoring = false
+
+        let delegate = RecordPlaybackPiPDelegate()
+        delegate.onRestore = { [weak self] in
+            self?.prepareRestore()
+        }
+        delegate.onDidStop = { [weak self] in
+            self?.releaseAfterStop()
+        }
+        retainedDelegate = delegate
+        controller.delegate = delegate
+        AppLog.shared.log("录屏回放 PiP 退出保活：\(url.lastPathComponent)")
+    }
+
+    private func prepareRestore() {
+        guard let player = retainedPlayer, let url else { return }
+        restoring = true
+        let seconds = player.currentTime().seconds
+        let start = seconds.isFinite && seconds > 0 ? seconds : nil
+        pendingRestore = RecordPlaybackRestoreRequest(url: url, files: files, startTime: start)
+        AppLog.shared.log("录屏回放 PiP 恢复界面：start=\(start.map { String(format: "%.2f", $0) } ?? "0")")
+    }
+
+    private func releaseAfterStop() {
+        let wasRestoring = restoring
+        retainedPlayer?.pause()
+        retainedLayer = nil
+        retainedController = nil
+        retainedDelegate = nil
+        retainedPlayer = nil
+        files = []
+        url = nil
+        restoring = false
+        if !wasRestoring {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+        AppLog.shared.log("录屏回放 PiP 保活结束 restoring=\(wasRestoring)")
     }
 }

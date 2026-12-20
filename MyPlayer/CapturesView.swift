@@ -1,6 +1,7 @@
 import SwiftUI
 import AVFoundation
 import AVKit
+import Combine
 import Photos
 import UIKit
 
@@ -1491,6 +1492,7 @@ struct ShotPreview: View {
 
 struct RecordsView: View {
     @ObservedObject private var store = CaptureStore.shared
+    @ObservedObject private var playbackPiP = RecordPlaybackPiPSession.shared
     @StateObject private var privacy = PrivacyAccessController.shared
     @State private var showHiddenScope = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1536,7 +1538,12 @@ struct RecordsView: View {
             }
         }
         .fullScreenCover(item: $playing) { p in
-            RecordPlayerView(url: p.url, files: p.files, onToast: { flash($0) })
+            RecordPlayerView(url: p.url, files: p.files, startTime: p.startTime, onToast: { flash($0) })
+        }
+        .onReceive(playbackPiP.$pendingRestore) { request in
+            guard let request else { return }
+            playing = RecordPlaybackRequest(url: request.url, files: request.files, startTime: request.startTime)
+            playbackPiP.pendingRestore = nil
         }
         .sheet(item: $sharePayload) { payload in
             ShareSheet(items: payload.items)
@@ -2077,8 +2084,11 @@ struct RecordPlayerView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("exitAutoPiP") private var exitAutoPiP: Bool = false
+    @AppStorage("backgroundAutoPiP") private var backgroundAutoPiP: Bool = false
     @State private var player = AVPlayer()
     @State private var currentURL: URL
+    @State private var resumeTime: Double?
     @State private var isPlaying = true
     @State private var current: Double = 0
     @State private var duration: Double = 0
@@ -2090,6 +2100,11 @@ struct RecordPlayerView: View {
     @State private var hideTask: DispatchWorkItem?
     @State private var rate: Float = 1.0
     @State private var pip: AVPictureInPictureController?
+    @State private var pipDelegate: RecordPlaybackPiPDelegate?
+    @State private var pipStartWorkItem: DispatchWorkItem?
+    @State private var pipStartAccepted = false
+    @State private var pendingExitToPiP = false
+    @State private var detachedToPiP = false
     @State private var seeking = false
     /// 拖动进度条时的「最新目标优先」串行 seek 状态：
     /// 同一时刻只允许一个 seek 在路上，拖动产生的新值覆盖 pending，不会被丢弃或堆积。
@@ -2121,12 +2136,18 @@ struct RecordPlayerView: View {
     @State private var guideVisible = false
     @State private var guideHideTask: DispatchWorkItem?
     @State private var bottomPanelFrame: CGRect = .zero
+    /// 左边缘交互式返回：跟手位移根视图；位移量用增量累加，松手完成/取消。
+    @State private var edgeDismissX: CGFloat = 0
+    @State private var edgeDismissProgress: CGFloat = 0
 
     private enum PlaybackGestureAxis {
-        case dismiss, brightness, volume, progress
+        case dismiss, edgeBack, brightness, volume, progress
     }
 
-    init(url: URL, files: [URL] = [], onToast: @escaping (String) -> Void) {
+    /// 左边缘返回手势带：系统边缘右滑约 20pt，与亮度/音量区（x≥20）不重叠。
+    private let edgeBackWidth: CGFloat = 20
+
+    init(url: URL, files: [URL] = [], startTime: Double? = nil, onToast: @escaping (String) -> Void) {
         let ordered: [URL]
         if files.contains(url) {
             ordered = files
@@ -2136,6 +2157,7 @@ struct RecordPlayerView: View {
         self.files = ordered
         self.onToast = onToast
         _currentURL = State(initialValue: url)
+        _resumeTime = State(initialValue: startTime)
     }
 
     private var url: URL { currentURL }
@@ -2151,9 +2173,13 @@ struct RecordPlayerView: View {
                 Color.black.ignoresSafeArea()
                 VideoLayerHost(player: player, onLayer: { layer in
                     playerLayer = layer
-                    guard let layer = layer,
-                          AVPictureInPictureController.isPictureInPictureSupported() else { return }
-                    pip = AVPictureInPictureController(playerLayer: layer)
+                    if layer == nil {
+                        cancelPictureInPictureStart()
+                        pip = nil
+                        pipDelegate = nil
+                    } else {
+                        syncAutomaticPictureInPicture()
+                    }
                 })
                 .ignoresSafeArea()
 
@@ -2176,34 +2202,41 @@ struct RecordPlayerView: View {
                         .zIndex(0.5)
                 }
 
-                if controlsVisible {
-                    topChrome(layout: layout)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .transition(.move(edge: .top))
-                        .zIndex(1)
-                    leftChrome(layout: layout)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                        .offset(y: layout.verticalCenterCorrection)
-                        .transition(.move(edge: .leading))
-                        .zIndex(1)
-                    bottomChrome(layout: layout)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                        .transition(.move(edge: .bottom))
-                        .zIndex(1)
-                }
+                // 与直播 UIKit chrome 同一套位移：顶栏从上、左侧从左、底栏从下，0.2s easeInOut，玻璃不淡出。
+                topChrome(layout: layout)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .offset(y: controlsVisible ? 0 : layout.hiddenTopOffset)
+                    .allowsHitTesting(controlsVisible)
+                    .accessibilityHidden(!controlsVisible)
+                    .zIndex(1)
 
-                if !gesturesOn && lockOnlyVisible {
-                    unlockOnlyChrome(layout: layout)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                        .offset(y: layout.verticalCenterCorrection)
-                        .transition(.move(edge: .leading))
-                        .zIndex(1)
-                }
+                leftChrome(layout: layout)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                    .offset(y: layout.verticalCenterCorrection)
+                    .offset(x: controlsVisible ? 0 : layout.hiddenLeadingOffset)
+                    .allowsHitTesting(controlsVisible)
+                    .accessibilityHidden(!controlsVisible)
+                    .zIndex(1)
+
+                bottomChrome(layout: layout)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .offset(y: controlsVisible ? 0 : layout.hiddenBottomOffset)
+                    .allowsHitTesting(controlsVisible)
+                    .accessibilityHidden(!controlsVisible)
+                    .zIndex(1)
+
+                unlockOnlyChrome(layout: layout)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                    .offset(y: layout.verticalCenterCorrection)
+                    .offset(x: (!gesturesOn && lockOnlyVisible) ? 0 : layout.hiddenLeadingOffset)
+                    .allowsHitTesting(!gesturesOn && lockOnlyVisible)
+                    .accessibilityHidden(gesturesOn || !lockOnlyVisible)
+                    .zIndex(1)
 
                 if showDebug {
                     RecordDebugPanel(rows: debugRows,
+                                     maxWidth: min(440, max(0, layout.safeWidth - 32)),
                                      onClose: { closeDebugPanel() })
-                        .frame(maxWidth: min(440, max(0, layout.safeWidth - 32)))
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                         .padding(.top, debugPanelTop(layout))
                         .zIndex(2)
@@ -2227,11 +2260,18 @@ struct RecordPlayerView: View {
                 }
             }
             .coordinateSpace(name: "recordPlayerRoot")
+            .offset(x: edgeDismissX)
             .onPreferenceChange(RecordBottomPanelFrameKey.self) { frame in
-                bottomPanelFrame = frame
+                // 控件隐藏时只是位移到屏外；保留最后一次可见时的面板几何供提示/图例定位。
+                if controlsVisible && frame.height > 0 {
+                    bottomPanelFrame = frame
+                }
             }
             .onAppear { startPlayback() }
             .onDisappear { stopPlayback() }
+            .onChange(of: backgroundAutoPiP) { _ in
+                syncAutomaticPictureInPicture()
+            }
         }
         .statusBarHidden(!controlsVisible)
         .preferredColorScheme(.dark)
@@ -2254,6 +2294,7 @@ struct RecordPlayerView: View {
 
     private func startPlayback() {
         guard timeObserver == nil else { return }
+        activatePlaybackAudioSession()
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main
         ) { t in
@@ -2261,7 +2302,10 @@ struct RecordPlayerView: View {
             let seconds = CMTimeGetSeconds(t)
             if seconds.isFinite { current = seconds }
         }
-        loadItem(currentURL, autoplay: true)
+        let resume = resumeTime
+        resumeTime = nil
+        loadItem(currentURL, autoplay: true, resumeAt: resume)
+        syncAutomaticPictureInPicture()
     }
 
     private func stopPlayback() {
@@ -2273,6 +2317,14 @@ struct RecordPlayerView: View {
         lockHideTask = nil
         debugRefreshTask?.cancel()
         debugRefreshTask = nil
+        cancelPictureInPictureStart()
+        if !detachedToPiP {
+            if pip?.isPictureInPictureActive == true {
+                pip?.stopPictureInPicture()
+            }
+            player.pause()
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
         guideHideTask?.cancel()
         guideHideTask = nil
         localToastToken &+= 1
@@ -2289,10 +2341,9 @@ struct RecordPlayerView: View {
             player.removeTimeObserver(o)
             timeObserver = nil
         }
-        player.pause()
     }
 
-    private func loadItem(_ target: URL, autoplay: Bool) {
+    private func loadItem(_ target: URL, autoplay: Bool, resumeAt: Double? = nil) {
         itemGeneration &+= 1
         let generation = itemGeneration
         scrubSession &+= 1
@@ -2308,9 +2359,18 @@ struct RecordPlayerView: View {
         let item = AVPlayerItem(url: target)
         player.replaceCurrentItem(with: item)
         isPlaying = autoplay
+        if let resumeAt, resumeAt > 0 {
+            current = resumeAt
+        }
         if autoplay {
             player.play()
             player.rate = rate
+            if let resumeAt, resumeAt > 0 {
+                player.seek(to: CMTime(seconds: resumeAt, preferredTimescale: 600),
+                            toleranceBefore: .zero, toleranceAfter: .zero) { [self] _ in
+                    if isPlaying { player.rate = rate }
+                }
+            }
         } else {
             player.pause()
         }
@@ -2341,6 +2401,7 @@ struct RecordPlayerView: View {
 
     private func switchRecording(to target: URL) {
         guard target != currentURL else { return }
+        cancelPictureInPictureStart()
         if pip?.isPictureInPictureActive == true {
             pip?.stopPictureInPicture()
         }
@@ -2349,10 +2410,178 @@ struct RecordPlayerView: View {
         if controlsVisible { scheduleHide() }
     }
 
+    private func activatePlaybackAudioSession() {
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.playback, mode: .default, options: [])
+            try session.setActive(true)
+        } catch {
+            AppLog.shared.log("录屏回放音频会话激活失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func cancelPictureInPictureStart() {
+        pipStartWorkItem?.cancel()
+        pipStartWorkItem = nil
+        pipStartAccepted = false
+    }
+
+    private func preparePictureInPictureController() -> AVPictureInPictureController? {
+        if let pip { return pip }
+        guard AVPictureInPictureController.isPictureInPictureSupported(),
+              let layer = playerLayer,
+              let controller = AVPictureInPictureController(playerLayer: layer) else {
+            return nil
+        }
+        let delegate = RecordPlaybackPiPDelegate()
+        delegate.onWillStart = { [self] in
+            DispatchQueue.main.async { [self] in
+                pipStartAccepted = true
+                pipStartWorkItem?.cancel()
+                pipStartWorkItem = nil
+                AppLog.shared.log("录屏回放 PiP 已受理")
+            }
+        }
+        delegate.onDidStart = { [self] in
+            DispatchQueue.main.async { [self] in
+                pipStartAccepted = true
+                pipStartWorkItem?.cancel()
+                pipStartWorkItem = nil
+                AppLog.shared.log("录屏回放 PiP 已开始")
+                if pendingExitToPiP {
+                    detachToPictureInPictureAndDismiss()
+                }
+            }
+        }
+        delegate.onFailed = { [self] message in
+            DispatchQueue.main.async { [self] in
+                pendingExitToPiP = false
+                cancelPictureInPictureStart()
+                AppLog.shared.log("录屏回放 PiP 启动失败：\(message)")
+                scheduleLocalToast("画中画启动失败：\(message)", seconds: 3)
+            }
+        }
+        delegate.onDidStop = { [self] in
+            DispatchQueue.main.async { [self] in
+                pipStartAccepted = false
+            }
+        }
+        controller.delegate = delegate
+        controller.canStartPictureInPictureAutomaticallyFromInline = backgroundAutoPiP
+        pipDelegate = delegate
+        pip = controller
+        return controller
+    }
+
+    private func syncAutomaticPictureInPicture() {
+        guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
+        if backgroundAutoPiP {
+            guard let controller = preparePictureInPictureController() else { return }
+            controller.canStartPictureInPictureAutomaticallyFromInline = true
+            AppLog.shared.log("录屏回放后台自动 PiP=true")
+        } else if let controller = pip {
+            controller.canStartPictureInPictureAutomaticallyFromInline = false
+            AppLog.shared.log("录屏回放后台自动 PiP=false")
+        }
+    }
+
+    private func togglePictureInPicture() {
+        if let controller = pip, controller.isPictureInPictureActive {
+            cancelPictureInPictureStart()
+            controller.stopPictureInPicture()
+            return
+        }
+        guard let controller = preparePictureInPictureController() else {
+            scheduleLocalToast("设备不支持画中画：请换用支持画中画的系统版本或设备", seconds: 1.8)
+            return
+        }
+        guard !controller.isPictureInPictureActive else { return }
+        pendingExitToPiP = false
+        cancelPictureInPictureStart()
+        scheduleLocalToast("正在请求画中画…", seconds: 1.8)
+        AppLog.shared.log("录屏回放 PiP 请求 possible=\(controller.isPictureInPicturePossible)")
+        attemptPictureInPictureStart(controller, deadline: Date().addingTimeInterval(5))
+    }
+
+    private func attemptPictureInPictureStart(
+        _ controller: AVPictureInPictureController,
+        deadline: Date
+    ) {
+        guard let current = pip, controller === current else { return }
+        guard !pipStartAccepted, !controller.isPictureInPictureActive else { return }
+        guard Date() < deadline else {
+            pendingExitToPiP = false
+            pipStartAccepted = false
+            pipStartWorkItem = nil
+            AppLog.shared.log("录屏回放 PiP 启动超时")
+            scheduleLocalToast("画中画启动超时：请确认系统设置已开启画中画后重试", seconds: 3)
+            return
+        }
+        if controller.isPictureInPicturePossible {
+            controller.startPictureInPicture()
+        }
+        guard !pipStartAccepted else { return }
+        let task = DispatchWorkItem { [self] in
+            attemptPictureInPictureStart(controller, deadline: deadline)
+        }
+        pipStartWorkItem = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: task)
+    }
+
+    private func requestExit() {
+        guard exitAutoPiP else {
+            dismiss()
+            return
+        }
+        if let controller = pip, controller.isPictureInPictureActive {
+            pendingExitToPiP = true
+            detachToPictureInPictureAndDismiss()
+            return
+        }
+        guard AVPictureInPictureController.isPictureInPictureSupported(),
+              playerLayer != nil else {
+            dismiss()
+            return
+        }
+        pendingExitToPiP = true
+        cancelPictureInPictureStart()
+        guard let controller = preparePictureInPictureController() else {
+            pendingExitToPiP = false
+            scheduleLocalToast("画中画启动失败：请确认系统设置已开启画中画后重试", seconds: 3)
+            return
+        }
+        guard !controller.isPictureInPictureActive else {
+            detachToPictureInPictureAndDismiss()
+            return
+        }
+        scheduleLocalToast("正在进入画中画…", seconds: 1.8)
+        AppLog.shared.log("录屏回放退出自动 PiP 请求 possible=\(controller.isPictureInPicturePossible)")
+        attemptPictureInPictureStart(controller, deadline: Date().addingTimeInterval(5))
+    }
+
+    private func detachToPictureInPictureAndDismiss() {
+        guard pendingExitToPiP,
+              let controller = pip,
+              let layer = playerLayer else {
+            pendingExitToPiP = false
+            return
+        }
+        pendingExitToPiP = false
+        detachedToPiP = true
+        RecordPlaybackPiPSession.shared.adopt(
+            player: player,
+            layer: layer,
+            controller: controller,
+            files: files,
+            url: currentURL
+        )
+        dismiss()
+    }
+
     private func topChrome(layout: RecordGestureLayout) -> some View {
         HStack(spacing: 0) {
             PlayerGlassCircleButton(symbol: "chevron.backward", label: "返回") {
-                dismiss()
+                requestExit()
             }
             .frame(width: 44, height: 44)
 
@@ -2456,16 +2685,7 @@ struct RecordPlayerView: View {
                     seek(by: 10)
                 }
                 PlayerIconButton(symbol: "pip.enter", label: "画中画") {
-                    if let pip = pip {
-                        if pip.isPictureInPictureActive {
-                            pip.stopPictureInPicture()
-                        } else {
-                            scheduleLocalToast("正在请求画中画…", seconds: 1.8)
-                            pip.startPictureInPicture()
-                        }
-                    } else {
-                        scheduleLocalToast("设备不支持画中画：请换用支持画中画的系统版本或设备", seconds: 1.8)
-                    }
+                    togglePictureInPicture()
                     if controlsVisible { scheduleHide() }
                 }
                 PlayerIconButton(symbol: "iphone.landscape", label: "全屏") {
@@ -2647,6 +2867,11 @@ struct RecordPlayerView: View {
 
     private func handlePlaybackDragChanged(_ value: DragGesture.Value, layout: RecordGestureLayout) {
         guard gesturesOn else {
+            // 系统式左边缘返回是导航手势，锁定播放控制时仍可用；边缘窄带内直接判定，不弹锁定提示。
+            if gestureAxis == nil, value.startLocation.x <= edgeBackWidth {
+                gestureAxis = .edgeBack
+                return
+            }
             if !gestureLockedHintShown {
                 gestureLockedHintShown = true
                 scheduleLocalToast("控制手势已锁定，点锁按钮解锁", seconds: 1.6)
@@ -2657,7 +2882,9 @@ struct RecordPlayerView: View {
 
         if gestureAxis == nil {
             let start = value.startLocation
-            if layout.topZone.contains(start) {
+            if start.x <= edgeBackWidth {
+                gestureAxis = .edgeBack
+            } else if layout.topZone.contains(start) {
                 gestureAxis = .dismiss
             } else if layout.lowerZone.contains(start) {
                 gestureStartBrightness = UIScreen.main.brightness
@@ -2675,6 +2902,11 @@ struct RecordPlayerView: View {
         switch gestureAxis {
         case .dismiss:
             break
+        case .edgeBack:
+            let dx = max(0, value.translation.width)
+            edgeDismissX = dx
+            edgeDismissProgress = EdgeDismissController.progress(
+                translationX: dx, width: max(1, layout.size.width))
         case .brightness:
             guard abs(value.translation.height) >= abs(value.translation.width) else { return }
             let delta = CGFloat(-value.translation.height / 200)
@@ -2701,17 +2933,40 @@ struct RecordPlayerView: View {
         }
     }
 
-    private func handlePlaybackDragEnded(_ value: DragGesture.Value, layout _: RecordGestureLayout) {
+    private func handlePlaybackDragEnded(_ value: DragGesture.Value, layout: RecordGestureLayout) {
         gestureLockedHintShown = false
-        guard gesturesOn else { return }
         let axis = gestureAxis
         gestureAxis = nil
+        if axis == .edgeBack {
+            let dx = max(0, value.translation.width)
+            let predicted = EdgeDismissController.progress(
+                translationX: value.predictedEndTranslation.width, width: max(1, layout.size.width))
+            let complete = EdgeDismissController.shouldCompleteSwiftUI(
+                progress: edgeDismissProgress, predictedEndX: predicted, translationX: dx)
+            if complete {
+                AppLog.shared.log("录屏回放左边缘右滑返回完成 progress=\(String(format: "%.2f", edgeDismissProgress))")
+                // 先动画推进到屏宽再退出，跟手位移与系统退出动画衔接，不会中途回弹。
+                withAnimation(.easeOut(duration: EdgeDismissController.completionDuration)) {
+                    edgeDismissX = layout.size.width
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + EdgeDismissController.completionDuration) {
+                    requestExit()
+                }
+            } else {
+                withAnimation(.easeOut(duration: EdgeDismissController.completionDuration)) {
+                    edgeDismissX = 0
+                }
+                edgeDismissProgress = 0
+            }
+            return
+        }
+        guard gesturesOn else { return }
         if axis == .progress {
             endScrub()
         } else if axis == .dismiss,
                   value.translation.height >= 64,
                   abs(value.translation.height) > abs(value.translation.width) {
-            dismiss()
+            requestExit()
         }
     }
 
@@ -2852,7 +3107,7 @@ struct RecordPlayerView: View {
         showDebug = false
         debugRefreshTask?.cancel()
         debugRefreshTask = nil
-        higAnimate(reduceMotion, .easeInOut(duration: 0.2)) {
+        animateChrome {
             gesturesOn = false
             controlsVisible = false
             lockOnlyVisible = true
@@ -2864,7 +3119,7 @@ struct RecordPlayerView: View {
     private func unlockPlaybackGestures() {
         lockHideTask?.cancel()
         lockHideTask = nil
-        higAnimate(reduceMotion, .easeInOut(duration: 0.2)) {
+        animateChrome {
             gesturesOn = true
             lockOnlyVisible = false
             controlsVisible = true
@@ -2894,19 +3149,24 @@ struct RecordPlayerView: View {
 
     private func revealLockOnlyTemporarily() {
         guard !gesturesOn else { return }
-        higAnimate(reduceMotion, .easeInOut(duration: 0.2)) { lockOnlyVisible = true }
+        animateChrome { lockOnlyVisible = true }
         scheduleLockOnlyHide()
+    }
+
+    /// 与直播 UIKit `UIView.animate(0.2, .curveEaseInOut)` 一致；chrome 位移不因 Reduce Motion 退化成硬切。
+    private func animateChrome(_ changes: @escaping () -> Void) {
+        withAnimation(.easeInOut(duration: 0.2), changes)
     }
 
     /// 点画面：未锁定切换整套控件；锁定后只显示 / 隐藏解锁圆钮，不弹出其它控件。
     private func toggleControls() {
         if !gesturesOn {
-            higAnimate(reduceMotion, .easeInOut(duration: 0.2)) { lockOnlyVisible.toggle() }
+            animateChrome { lockOnlyVisible.toggle() }
             if lockOnlyVisible { scheduleLockOnlyHide() }
             else { lockHideTask?.cancel(); lockHideTask = nil }
             return
         }
-        higAnimate(reduceMotion, .easeInOut(duration: 0.2)) { controlsVisible.toggle() }
+        animateChrome { controlsVisible.toggle() }
         if controlsVisible {
             scheduleHide()
         } else {
@@ -2921,7 +3181,7 @@ struct RecordPlayerView: View {
         let task = DispatchWorkItem { [self] in
             guard controlsVisible, gesturesOn, !showPlaylist else { return }
             hideGestureGuide()
-            higAnimate(reduceMotion, .easeInOut(duration: 0.2)) { controlsVisible = false }
+            animateChrome { controlsVisible = false }
         }
         hideTask = task
         DispatchQueue.main.asyncAfter(deadline: .now() + PlayerChrome.controlsAutoHideDelay, execute: task)
@@ -2932,7 +3192,7 @@ struct RecordPlayerView: View {
         lockHideTask?.cancel()
         let task = DispatchWorkItem { [self] in
             guard !gesturesOn, lockOnlyVisible else { return }
-            higAnimate(reduceMotion, .easeInOut(duration: 0.2)) { lockOnlyVisible = false }
+            animateChrome { lockOnlyVisible = false }
         }
         lockHideTask = task
         DispatchQueue.main.asyncAfter(deadline: .now() + PlayerChrome.controlsAutoHideDelay, execute: task)

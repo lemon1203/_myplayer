@@ -12,7 +12,7 @@ import UIKit
 ///   · PiP 恢复：KSPlayer 原生重新 present 同一个 UIKit 页面；
 ///   · 从 PiP 关闭：页面释放、播放器随之清理，不需要自定义恢复通知/轮询/播放器托管。
 /// 这里是原 SwiftUI LiveStreamView 业务控件的 UIKit 移植，不包含自研播放或 PiP 状态机。
-final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationControllerDelegate {
+final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationControllerDelegate, UIGestureRecognizerDelegate {
     private let store: StreamStore
     private var current: StreamItem
     private let libraryScope: LibraryScope
@@ -75,6 +75,9 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
     private var feedbackCancellable: AnyCancellable?
     private var posterGeneration = 0
     private var waitingForFirstFrame = false
+    /// 左边缘交互式返回：手指起点（window 坐标，避免根视图 transform 干扰位移计算）。
+    private var edgeDismissStartX: CGFloat?
+    private var edgeDismissProgress: CGFloat = 0
 
     private static let debugDateFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -225,6 +228,10 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
         super.viewDidAppear(animated)
         guard !didStartPlayback else {
             // 从 PiP 恢复时是同一个 VC 重新被 KSPlayer present：不重复 start，只恢复控件可见性。
+            // 左边缘交互返回若曾位移根视图，恢复时先归位，避免页面停在右侧。
+            view.transform = .identity
+            edgeDismissStartX = nil
+            edgeDismissProgress = 0
             if ownsPlayer {
                 setControlsVisible(true, animated: true)
                 scheduleControlsHide()
@@ -775,6 +782,10 @@ private extension LiveUIKitPlayerController {
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
         pan.maximumNumberOfTouches = 1
         gestureLayer.addGestureRecognizer(pan)
+        let edgeBack = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(handleEdgeBack(_:)))
+        edgeBack.edges = .left
+        edgeBack.delegate = self
+        gestureLayer.addGestureRecognizer(edgeBack)
 
         spinner.color = .white
         spinner.hidesWhenStopped = true
@@ -1183,6 +1194,60 @@ extension LiveUIKitPlayerController {
 
     @objc private func toggleBack() {
         handleBackButton()
+    }
+
+    /// 系统式左边缘交互式返回：began 记录起点、changed 跟手位移根视图、ended 按阈值完成或取消。
+    /// 与返回按钮、顶部下拉走同一退出路径（含退出自动画中画），无图标/文案提示。
+    /// 用 window 坐标取位移，避免 view 自身 transform 干扰；根视图位移不触碰 chrome 各自 transform。
+    @objc private func handleEdgeBack(_ gesture: UIScreenEdgePanGestureRecognizer) {
+        let window = gesture.view?.window
+        switch gesture.state {
+        case .began:
+            guard let window else { return }
+            edgeDismissStartX = gesture.location(in: window).x
+            edgeDismissProgress = 0
+        case .changed:
+            guard let window, let startX = edgeDismissStartX else { return }
+            let dx = gesture.location(in: window).x - startX
+            guard dx > 0 else { return }
+            edgeDismissProgress = EdgeDismissController.progress(
+                translationX: dx, width: max(1, window.bounds.width))
+            view.transform = CGAffineTransform(translationX: dx, y: 0)
+        case .ended:
+            guard let startX = edgeDismissStartX else { return }
+            edgeDismissStartX = nil
+            let dx = window.map { gesture.location(in: $0).x - startX } ?? 0
+            let velocity = gesture.velocity(in: gesture.view).x
+            let complete = EdgeDismissController.shouldComplete(
+                progress: edgeDismissProgress, velocityX: velocity, translationX: dx)
+            if complete {
+                AppLog.shared.log("左边缘右滑返回完成 progress=\(String(format: "%.2f", edgeDismissProgress))")
+                // 归位后交给系统退出动画：直播页可能与 KSPlayer 退出型 PiP 交叉，
+                // 根视图位移若残留会污染 PiP 恢复后重新 present 的同一 VC。
+                view.transform = .identity
+                edgeDismissProgress = 0
+                handleBackButton()
+            } else {
+                UIView.animate(withDuration: EdgeDismissController.completionDuration,
+                               delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+                    self.view.transform = .identity
+                }
+                edgeDismissProgress = 0
+            }
+        case .cancelled, .failed:
+            edgeDismissStartX = nil
+            edgeDismissProgress = 0
+            view.transform = .identity
+        default:
+            break
+        }
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        // 边缘返回与画面 pan/tap 共存；边缘窄带内 pan 的 zone 判定为 none，不会重复触发动作。
+        gestureRecognizer is UIScreenEdgePanGestureRecognizer
+            || otherGestureRecognizer is UIScreenEdgePanGestureRecognizer
     }
 
     @objc private func reconnectStream() {
