@@ -2183,6 +2183,7 @@ struct RecordPlayerView: View {
                         .zIndex(1)
                     leftChrome(layout: layout)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                        .offset(y: layout.verticalCenterCorrection)
                         .transition(.move(edge: .leading))
                         .zIndex(1)
                     bottomChrome(layout: layout)
@@ -2194,13 +2195,13 @@ struct RecordPlayerView: View {
                 if !gesturesOn && lockOnlyVisible {
                     unlockOnlyChrome(layout: layout)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                        .offset(y: layout.verticalCenterCorrection)
                         .transition(.move(edge: .leading))
                         .zIndex(1)
                 }
 
                 if showDebug {
                     RecordDebugPanel(rows: debugRows,
-                                     onCopy: { copyDebugLog() },
                                      onClose: { closeDebugPanel() })
                         .frame(maxWidth: min(440, max(0, layout.safeWidth - 32)))
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -2380,8 +2381,7 @@ struct RecordPlayerView: View {
                 .accessibilityLabel("文件名")
                 .accessibilityValue(currentURL.lastPathComponent)
         }
-        .padding(.leading, layout.insets.leading + 16)
-        .padding(.trailing, layout.insets.trailing + 16)
+        .padding(.horizontal, 16)
         .padding(.top, layout.topBarY)
     }
 
@@ -2402,7 +2402,7 @@ struct RecordPlayerView: View {
                 .frame(width: 44, height: 44)
             }
         }
-        .padding(.leading, layout.insets.leading + 16)
+        .padding(.leading, 16)
     }
 
     private func unlockOnlyChrome(layout: RecordGestureLayout) -> some View {
@@ -2410,7 +2410,7 @@ struct RecordPlayerView: View {
             unlockPlaybackGestures()
         }
         .frame(width: 44, height: 44)
-        .padding(.leading, layout.insets.leading + 16)
+        .padding(.leading, 16)
     }
 
     private func bottomChrome(layout: RecordGestureLayout) -> some View {
@@ -2513,13 +2513,13 @@ struct RecordPlayerView: View {
     }
 
     private func debugPanelTop(_ layout: RecordGestureLayout) -> CGFloat {
-        controlsVisible ? layout.topBarY + 44 + 8 : layout.insets.top + 8
+        controlsVisible ? layout.topBarY + 44 + 8 : 8
     }
 
     private func toastBottomPadding(_ layout: RecordGestureLayout) -> CGFloat {
         let panelTop = layout.bottomPanelFrame.height > 0
             ? layout.bottomPanelFrame.minY
-            : layout.size.height - layout.insets.bottom - 150
+            : layout.size.height - 150
         return max(0, layout.size.height - (panelTop - 14))
     }
 
@@ -2558,11 +2558,6 @@ struct RecordPlayerView: View {
         }
         debugRefreshTask = task
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: task)
-    }
-
-    private func copyDebugLog() {
-        UIPasteboard.general.string = AppLog.shared.trace(120)
-        scheduleLocalToast("日志已复制", seconds: 1.8, symbol: "checkmark.circle.fill")
     }
 
     // MARK: 拖动进度条：暂停 → 跟手预览帧 → 松手精确落点 → 恢复播放

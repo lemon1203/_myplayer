@@ -72,6 +72,8 @@ struct NativePlayerMenuButton: UIViewRepresentable {
         var onRate: (Float) -> Void
         var onFill: (Int) -> Void
         var onDebug: () -> Void
+        var lastRate: Float?
+        var lastFillMode: Int?
 
         init(owner: NativePlayerMenuButton) {
             onRate = owner.onRate
@@ -99,6 +101,8 @@ struct NativePlayerMenuButton: UIViewRepresentable {
         button.configuration = config
         button.showsMenuAsPrimaryAction = true
         button.accessibilityLabel = "更多操作"
+        context.coordinator.lastRate = rate
+        context.coordinator.lastFillMode = fillMode
         button.menu = makeMenu(coordinator: context.coordinator)
         return button
     }
@@ -107,6 +111,13 @@ struct NativePlayerMenuButton: UIViewRepresentable {
         context.coordinator.onRate = onRate
         context.coordinator.onFill = onFill
         context.coordinator.onDebug = onDebug
+        // `current` refreshes every 0.25s and re-renders the parent. Reassigning
+        // `menu` on those ticks tears down an open submenu; only rebuild when a
+        // checked option actually changes.
+        guard context.coordinator.lastRate != rate
+                || context.coordinator.lastFillMode != fillMode else { return }
+        context.coordinator.lastRate = rate
+        context.coordinator.lastFillMode = fillMode
         button.menu = makeMenu(coordinator: context.coordinator)
     }
 
@@ -272,21 +283,21 @@ enum RecordPlaybackDiagnostics {
             ? "\(info.width)x\(info.height)@\(String(format: "%.1f", fps))"
             : "--"
         let memory = memoryMB()
-        let memoryText = memory.map { "\($0.used) MB used · \($0.headroom) MB headroom" } ?? "--"
+        let memoryText = memory.map { "\($0.used) MB 已用 · \($0.headroom) MB 可用" } ?? "--"
 
         return [
-            ("Item ID", url.lastPathComponent),
-            ("FPS", String(format: "%.1f", fps)),
-            ("Viewport / Frames", "\(Int(viewport.width.rounded()))x\(Int(viewport.height.rounded())) / \(dropped) dropped"),
-            ("Current / Source", "\(currentVideo) / \(source)"),
-            ("Codecs", "\(info.videoCodec) / \(info.audioCodec)"),
-            ("Color", info.color),
-            ("Connection Speed", "Local I/O"),
-            ("Network Activity", "Local File"),
-            ("Buffer Health", String(format: "%.2f s", bufferHealth)),
-            ("Preload Head", String(format: "%.0f%%", preload)),
-            ("Memory", memoryText),
-            ("Date", dateFormatter.string(from: now)),
+            ("条目 ID", url.lastPathComponent),
+            ("帧率", String(format: "%.1f fps", fps)),
+            ("视口 / 丢帧", "\(Int(viewport.width.rounded()))x\(Int(viewport.height.rounded())) / \(dropped) 丢帧"),
+            ("当前 / 来源", "\(currentVideo) / \(source)"),
+            ("编码格式", "\(info.videoCodec) / \(info.audioCodec)"),
+            ("色彩空间", info.color),
+            ("连接速度", "本地 I/O"),
+            ("网络活动", "本地文件"),
+            ("缓冲时长", String(format: "%.2f 秒", bufferHealth)),
+            ("预加载进度", String(format: "%.0f%%", preload)),
+            ("内存占用", memoryText),
+            ("日期", dateFormatter.string(from: now)),
         ]
     }
 
@@ -308,7 +319,6 @@ enum RecordPlaybackDiagnostics {
 /// 录屏回放页调试面板：固定深色玻璃 UI 对齐直播页，参数按本地回放截图。
 struct RecordDebugPanel: View {
     let rows: [(String, String)]
-    let onCopy: () -> Void
     let onClose: () -> Void
 
     var body: some View {
@@ -321,25 +331,19 @@ struct RecordDebugPanel: View {
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.white)
                 Spacer(minLength: 8)
-                Button(action: onCopy) {
-                    Text("复制日志")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 92, height: 32)
-                        .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-                }
-                .buttonStyle(.plain)
                 Button(action: onClose) {
                     Image(systemName: "xmark")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.white)
-                        .frame(width: 32, height: 32)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .highPriorityGesture(TapGesture().onEnded { onClose() })
                 .accessibilityLabel("关闭调试面板")
             }
             .padding(.horizontal, 14)
-            .padding(.top, 8)
+            .padding(.top, 4)
 
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
@@ -359,6 +363,7 @@ struct RecordDebugPanel: View {
             .padding(.bottom, 14)
         }
         .background(PlayerGlassSurface(radiusRule: .fixed(24)))
+        .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
 }
 
@@ -401,11 +406,17 @@ struct RecordGestureLayout {
     let bottomPanelFrame: CGRect
 
     var safeWidth: CGFloat {
-        max(0, size.width - insets.leading - insets.trailing)
+        max(0, size.width)
     }
 
     var topBarY: CGFloat {
-        max(insets.top + 4, 16)
+        // GeometryReader is already laid out inside the safe area. Convert the
+        // live page's screen-space `max(safeTop + 4, 16)` to this local space.
+        max(4, 16 - insets.top)
+    }
+
+    var verticalCenterCorrection: CGFloat {
+        -(insets.top - insets.bottom) / 2
     }
 
     var capsuleMaxWidth: CGFloat {
@@ -413,8 +424,9 @@ struct RecordGestureLayout {
     }
 
     var bottomPanelBottomInset: CGFloat {
-        max(0, DockLayout.anchorCenterFromBottom(inset: insets.bottom)
-            - (12 + DockLayout.controlHeight / 2))
+        DockLayout.anchorCenterFromBottom(inset: insets.bottom)
+            - (12 + DockLayout.controlHeight / 2)
+            - insets.bottom
     }
 
     private var guideTop: CGFloat {
@@ -424,7 +436,7 @@ struct RecordGestureLayout {
     private var guideBottom: CGFloat {
         let measuredTop = bottomPanelFrame.height > 0
             ? bottomPanelFrame.minY - 16
-            : size.height - insets.bottom - 180
+            : size.height - 180
         return max(guideTop + 202, measuredTop)
     }
 
@@ -441,19 +453,19 @@ struct RecordGestureLayout {
     }
 
     var topZone: CGRect {
-        CGRect(x: insets.leading + 20, y: guideTop,
+        CGRect(x: 20, y: guideTop,
                width: max(0, safeWidth - 40), height: edgeZoneHeight)
     }
 
     var progressZone: CGRect {
-        CGRect(x: insets.leading + 20, y: guideBottom - edgeZoneHeight,
+        CGRect(x: 20, y: guideBottom - edgeZoneHeight,
                width: max(0, safeWidth - 40), height: edgeZoneHeight)
     }
 
     var lowerZone: CGRect {
         let top = topZone.maxY + zoneGap
         let bottom = progressZone.minY - zoneGap
-        return CGRect(x: insets.leading + 20, y: top,
+        return CGRect(x: 20, y: top,
                       width: max(0, safeWidth - 40), height: max(70, bottom - top))
     }
 }
