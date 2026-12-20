@@ -2109,8 +2109,6 @@ struct RecordPlayerView: View {
     @State private var pipDelegate: RecordPlaybackPiPDelegate?
     @State private var pipStartWorkItem: DispatchWorkItem?
     @State private var pipStartAccepted = false
-    /// PiP willStart 后先隐藏视频层，避免系统占位黑底在前台显示；didStart 成功再关页，失败则恢复。
-    @State private var pipStartingOffscreen = false
     @State private var pendingExitToPiP = false
     @State private var detachedToPiP = false
     @State private var seeking = false
@@ -2173,12 +2171,6 @@ struct RecordPlayerView: View {
             )
             ZStack {
                 Color.black.ignoresSafeArea()
-                RecordPopGestureBridge(
-                    shouldStartPiP: { exitAutoPiP && AVPictureInPictureController.isPictureInPictureSupported() },
-                    startPiP: { startPiPForSystemPop() }
-                )
-                .frame(width: 0, height: 0)
-                .allowsHitTesting(false)
                 VideoLayerHost(player: player, onLayer: { layer in
                     playerLayer = layer
                     if layer == nil {
@@ -2190,7 +2182,6 @@ struct RecordPlayerView: View {
                     }
                 })
                 .ignoresSafeArea()
-                .offset(x: pipStartingOffscreen ? 10000 : 0)
 
                 Color.clear
                     .contentShape(Rectangle())
@@ -2326,8 +2317,10 @@ struct RecordPlayerView: View {
         debugRefreshTask?.cancel()
         debugRefreshTask = nil
         cancelPictureInPictureStart()
-        pipStartingOffscreen = false
-        if !detachedToPiP {
+        // 只有 PiP 真正在播放、且播放器已交给页面外会话时，才让音频继续；
+        // 否则一律停掉播放器并释放音频会话，杜绝「页面关了、小窗没起、只剩音频」的幽灵播放。
+        let pipActuallyPlaying = detachedToPiP && pip?.isPictureInPictureActive == true
+        if !pipActuallyPlaying {
             if pip?.isPictureInPictureActive == true {
                 pip?.stopPictureInPicture()
             }
@@ -2449,7 +2442,6 @@ struct RecordPlayerView: View {
                 pipStartWorkItem?.cancel()
                 pipStartWorkItem = nil
                 AppLog.shared.log("录屏回放 PiP 已受理")
-                if pendingExitToPiP { pipStartingOffscreen = true }
             }
         }
         delegate.onDidStart = { [self] in
@@ -2459,7 +2451,6 @@ struct RecordPlayerView: View {
                 pipStartWorkItem = nil
                 AppLog.shared.log("录屏回放 PiP 已开始")
                 if pendingExitToPiP {
-                    pipStartingOffscreen = false
                     detachToPictureInPictureAndDismiss()
                 }
             }
@@ -2467,7 +2458,6 @@ struct RecordPlayerView: View {
         delegate.onFailed = { [self] message in
             DispatchQueue.main.async { [self] in
                 pendingExitToPiP = false
-                pipStartingOffscreen = false
                 cancelPictureInPictureStart()
                 AppLog.shared.log("录屏回放 PiP 启动失败：\(message)")
                 scheduleLocalToast("画中画启动失败：\(message)", seconds: 3)
@@ -2525,7 +2515,6 @@ struct RecordPlayerView: View {
         guard !pipStartAccepted, !controller.isPictureInPictureActive else { return }
         guard Date() < deadline else {
             pendingExitToPiP = false
-            pipStartingOffscreen = false
             pipStartAccepted = false
             pipStartWorkItem = nil
             AppLog.shared.log("录屏回放 PiP 启动超时")
@@ -2591,36 +2580,6 @@ struct RecordPlayerView: View {
             url: currentURL
         )
         dismiss()
-    }
-
-    /// 系统左滑返回：手势 willBegin 时先启动 PiP 并交给页面外会话保活。
-    /// 页面随后由系统 pop，不能在这里 dismiss；PiP 是否成功由 delegate 回调决定。
-    private func startPiPForSystemPop() {
-        guard AVPictureInPictureController.isPictureInPictureSupported(),
-              playerLayer != nil else { return }
-        pendingExitToPiP = false
-        guard let controller = preparePictureInPictureController() else { return }
-        if controller.isPictureInPictureActive {
-            adoptForSystemPop(controller: controller)
-            return
-        }
-        // 先交给会话保活并换装 delegate：系统 pop 后播放器由会话持有，
-        // 且会话 delegate 不主动 dismiss，页面由系统左滑 pop 完成。
-        adoptForSystemPop(controller: controller)
-        controller.startPictureInPicture()
-        cancelPictureInPictureStart()
-    }
-
-    private func adoptForSystemPop(controller: AVPictureInPictureController) {
-        guard let layer = playerLayer else { return }
-        detachedToPiP = true
-        RecordPlaybackPiPSession.shared.adopt(
-            player: player,
-            layer: layer,
-            controller: controller,
-            files: files,
-            url: currentURL
-        )
     }
 
     private func topChrome(layout: RecordGestureLayout) -> some View {
