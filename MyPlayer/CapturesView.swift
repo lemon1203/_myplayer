@@ -2171,11 +2171,6 @@ struct RecordPlayerView: View {
             )
             ZStack {
                 Color.black.ignoresSafeArea()
-                RecordPopGestureBridge(
-                    shouldIntercept: { exitAutoPiP && AVPictureInPictureController.isPictureInPictureSupported() },
-                    onEdgeBack: { requestExit() }
-                )
-                .ignoresSafeArea()
                 VideoLayerHost(player: player, onLayer: { layer in
                     playerLayer = layer
                     if layer == nil {
@@ -2241,6 +2236,7 @@ struct RecordPlayerView: View {
                 if showDebug {
                     RecordDebugPanel(rows: debugRows,
                                      maxWidth: min(440, max(0, layout.safeWidth - 32)),
+                                     onCopy: { copyRecordLog() },
                                      onClose: { closeDebugPanel() })
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                         .padding(.top, debugPanelTop(layout))
@@ -2263,6 +2259,15 @@ struct RecordPlayerView: View {
                     gestureHintView(h)
                         .zIndex(3)
                 }
+
+                // 必须放最上层：否则左边缘触摸会被下面的 Color.clear 手势层吃掉，收不到返回手势。
+                RecordPopGestureBridge(
+                    shouldIntercept: { exitAutoPiP && AVPictureInPictureController.isPictureInPictureSupported() },
+                    onEdgeBack: { requestExit() }
+                )
+                .frame(width: 24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .zIndex(4)
             }
             .coordinateSpace(name: "recordPlayerRoot")
             .onPreferenceChange(RecordBottomPanelFrameKey.self) { frame in
@@ -2423,7 +2428,7 @@ struct RecordPlayerView: View {
             try session.setCategory(.playback, mode: .default, options: [])
             try session.setActive(true)
         } catch {
-            AppLog.shared.log("录屏回放音频会话激活失败：\(error.localizedDescription)")
+            RecordAppLog.shared.log("录屏回放音频会话激活失败：\(error.localizedDescription)")
         }
     }
 
@@ -2446,7 +2451,7 @@ struct RecordPlayerView: View {
                 pipStartAccepted = true
                 pipStartWorkItem?.cancel()
                 pipStartWorkItem = nil
-                AppLog.shared.log("录屏回放 PiP 已受理")
+                RecordAppLog.shared.log("录屏回放 PiP 已受理")
             }
         }
         delegate.onDidStart = { [self] in
@@ -2454,7 +2459,7 @@ struct RecordPlayerView: View {
                 pipStartAccepted = true
                 pipStartWorkItem?.cancel()
                 pipStartWorkItem = nil
-                AppLog.shared.log("录屏回放 PiP 已开始")
+                RecordAppLog.shared.log("录屏回放 PiP 已开始")
                 if pendingExitToPiP {
                     detachToPictureInPictureAndDismiss()
                 }
@@ -2464,7 +2469,7 @@ struct RecordPlayerView: View {
             DispatchQueue.main.async { [self] in
                 pendingExitToPiP = false
                 cancelPictureInPictureStart()
-                AppLog.shared.log("录屏回放 PiP 启动失败：\(message)")
+                RecordAppLog.shared.log("录屏回放 PiP 启动失败：\(message)")
                 scheduleLocalToast("画中画启动失败：\(message)", seconds: 3)
             }
         }
@@ -2485,10 +2490,10 @@ struct RecordPlayerView: View {
         if backgroundAutoPiP {
             guard let controller = preparePictureInPictureController() else { return }
             controller.canStartPictureInPictureAutomaticallyFromInline = true
-            AppLog.shared.log("录屏回放后台自动 PiP=true")
+            RecordAppLog.shared.log("录屏回放后台自动 PiP=true")
         } else if let controller = pip {
             controller.canStartPictureInPictureAutomaticallyFromInline = false
-            AppLog.shared.log("录屏回放后台自动 PiP=false")
+            RecordAppLog.shared.log("录屏回放后台自动 PiP=false")
         }
     }
 
@@ -2508,7 +2513,7 @@ struct RecordPlayerView: View {
         pendingExitToPiP = true
         cancelPictureInPictureStart()
         scheduleLocalToast("正在请求画中画…", seconds: 1.8)
-        AppLog.shared.log("录屏回放 PiP 请求 possible=\(controller.isPictureInPicturePossible)")
+        RecordAppLog.shared.log("录屏回放 PiP 请求 possible=\(controller.isPictureInPicturePossible)")
         attemptPictureInPictureStart(controller, deadline: Date().addingTimeInterval(5))
     }
 
@@ -2522,7 +2527,7 @@ struct RecordPlayerView: View {
             pendingExitToPiP = false
             pipStartAccepted = false
             pipStartWorkItem = nil
-            AppLog.shared.log("录屏回放 PiP 启动超时")
+            RecordAppLog.shared.log("录屏回放 PiP 启动超时")
             scheduleLocalToast("画中画启动超时：请确认系统设置已开启画中画后重试", seconds: 3)
             return
         }
@@ -2564,7 +2569,7 @@ struct RecordPlayerView: View {
             return
         }
         scheduleLocalToast("正在进入画中画…", seconds: 1.8)
-        AppLog.shared.log("录屏回放退出自动 PiP 请求 possible=\(controller.isPictureInPicturePossible)")
+        RecordAppLog.shared.log("录屏回放退出自动 PiP 请求 possible=\(controller.isPictureInPicturePossible)")
         attemptPictureInPictureStart(controller, deadline: Date().addingTimeInterval(5))
     }
 
@@ -2764,6 +2769,13 @@ struct RecordPlayerView: View {
         debugRefreshTask?.cancel()
         debugRefreshTask = nil
         if controlsVisible { scheduleHide() }
+    }
+
+    /// 只复制录屏专用日志，不与直播日志混在一起。
+    private func copyRecordLog() {
+        let text = RecordAppLog.shared.trace()
+        UIPasteboard.general.string = text.isEmpty ? "（暂无录屏日志）" : text
+        scheduleLocalToast("录屏日志已复制", seconds: 1.8, symbol: "checkmark.circle.fill")
     }
 
     private func refreshDebugRows() {

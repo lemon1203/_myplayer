@@ -60,6 +60,46 @@ final class AppLog {
     }
 }
 
+/// 录屏回放专用日志通道：与直播/全局日志分开，调试面板「复制日志」只取这里，
+/// 避免左滑 PiP 等录屏问题被直播日志淹没。
+final class RecordAppLog {
+    static let shared = RecordAppLog()
+
+    private let capacity = 200
+    private var buffer = [String](repeating: "", count: 200)
+    private var index = 0
+    private var filled = 0
+    private let lock = NSLock()
+
+    private lazy var formatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss.SSS"
+        return f
+    }()
+
+    func log(_ text: String) {
+        lock.lock()
+        buffer[index] = "[\(formatter.string(from: Date()))] \(text)"
+        index = (index + 1) % capacity
+        if filled < capacity { filled += 1 }
+        lock.unlock()
+        AppLog.shared.log("[录屏] \(text)")
+    }
+
+    func trace(_ count: Int = 200) -> String {
+        lock.lock()
+        let n = min(count, filled)
+        var out: [String] = []
+        var i = (index - 1 + capacity) % capacity
+        for _ in 0..<n {
+            out.append(buffer[i])
+            i = (i - 1 + capacity) % capacity
+        }
+        lock.unlock()
+        return out.joined(separator: "\n")
+    }
+}
+
 /// 封面存储：把播放时的画面存成 jpg，按地址哈希命名。
 /// 对应原来 VLCKit 缩略器那条路；现在封面完全来自真实播放画面。
 enum CoverStore {

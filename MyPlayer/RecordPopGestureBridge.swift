@@ -22,13 +22,16 @@ struct RecordPopGestureBridge: UIViewRepresentable {
 
         @objc func edgePanned(_ gesture: UIScreenEdgePanGestureRecognizer) {
             guard gesture.state == .ended else { return }
+            guard bridge?.shouldIntercept?() == true else { return }
             let dx = gesture.translation(in: gesture.view)
             guard dx.x >= 64, dx.x > abs(dx.y) else { return }
+            RecordAppLog.shared.log("左边缘返回手势触发 dx=\(Int(dx.x))，走 requestExit")
             bridge?.onEdgeBack?()
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            // 退出自动画中画关闭时让系统原生返回手势照常工作，不互相阻塞。
             true
         }
 
@@ -52,6 +55,7 @@ struct RecordPopGestureBridge: UIViewRepresentable {
                                                      action: #selector(Coordinator.edgePanned(_:)))
         edge.edges = .left
         edge.delegate = context.coordinator
+        edge.cancelsTouchesInView = false
         view.addGestureRecognizer(edge)
         context.coordinator.bridge = view
         return view

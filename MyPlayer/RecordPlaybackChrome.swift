@@ -321,6 +321,7 @@ enum RecordPlaybackDiagnostics {
 struct RecordDebugPanel: View {
     let rows: [(String, String)]
     let maxWidth: CGFloat
+    let onCopy: () -> Void
     let onClose: () -> Void
 
     private var panelWidth: CGFloat {
@@ -344,6 +345,16 @@ struct RecordDebugPanel: View {
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.white)
                 Spacer(minLength: 8)
+                Button(action: onCopy) {
+                    Text("复制日志")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .padding(.horizontal, 8)
+                        .frame(height: 30)
+                        .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("复制录屏日志")
                 Button(action: onClose) {
                     Image(systemName: "xmark")
                         .font(.system(size: 13, weight: .semibold))
@@ -734,7 +745,7 @@ final class RecordPlaybackPiPSession: ObservableObject {
         }
         retainedDelegate = delegate
         controller.delegate = delegate
-        AppLog.shared.log("录屏回放 PiP 退出保活：\(url.lastPathComponent)")
+        RecordAppLog.shared.log("录屏回放 PiP 退出保活：\(url.lastPathComponent)")
     }
 
     private func prepareRestore() {
@@ -743,7 +754,7 @@ final class RecordPlaybackPiPSession: ObservableObject {
         let seconds = player.currentTime().seconds
         let start = seconds.isFinite && seconds > 0 ? seconds : nil
         pendingRestore = RecordPlaybackRestoreRequest(url: url, files: files, startTime: start)
-        AppLog.shared.log("录屏回放 PiP 恢复界面：start=\(start.map { String(format: "%.2f", $0) } ?? "0")")
+        RecordAppLog.shared.log("录屏回放 PiP 恢复界面：start=\(start.map { String(format: "%.2f", $0) } ?? "0")")
     }
 
     private func releaseAfterStop() {
@@ -759,6 +770,6 @@ final class RecordPlaybackPiPSession: ObservableObject {
         if !wasRestoring {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
-        AppLog.shared.log("录屏回放 PiP 保活结束 restoring=\(wasRestoring)")
+        RecordAppLog.shared.log("录屏回放 PiP 保活结束 restoring=\(wasRestoring)")
     }
 }
