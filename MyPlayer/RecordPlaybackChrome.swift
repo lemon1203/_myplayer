@@ -405,7 +405,7 @@ struct PlayerMediaToast: View {
     }
 }
 
-struct RecordPlaybackRequest: Identifiable {
+struct RecordPlaybackRequest: Identifiable, Hashable {
     let url: URL
     let files: [URL]
     var startTime: Double? = nil
