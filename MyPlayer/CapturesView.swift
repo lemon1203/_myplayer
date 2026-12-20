@@ -2139,6 +2139,7 @@ struct RecordPlayerView: View {
     /// 左边缘交互式返回：跟手位移根视图；位移量用增量累加，松手完成/取消。
     @State private var edgeDismissX: CGFloat = 0
     @State private var edgeDismissProgress: CGFloat = 0
+    @State private var edgeDismissActive = false
 
     private enum PlaybackGestureAxis {
         case dismiss, edgeBack, brightness, volume, progress
@@ -2182,6 +2183,8 @@ struct RecordPlayerView: View {
                     }
                 })
                 .ignoresSafeArea()
+                // 左滑跟手只位移视频层：chrome/提示/图例留在原位并淡出，避免锁按钮被带出、不触发 preference 回流。
+                .offset(x: edgeDismissX)
 
                 Color.clear
                     .contentShape(Rectangle())
@@ -2197,6 +2200,7 @@ struct RecordPlayerView: View {
                                        lowerZone: layout.lowerZone,
                                        progressZone: layout.progressZone)
                         .frame(width: proxy.size.width, height: proxy.size.height)
+                        .opacity(edgeDismissActive ? 0 : 1)
                         .allowsHitTesting(false)
                         .transition(.opacity)
                         .zIndex(0.5)
@@ -2206,6 +2210,7 @@ struct RecordPlayerView: View {
                 topChrome(layout: layout)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .offset(y: controlsVisible ? 0 : layout.hiddenTopOffset)
+                    .opacity(edgeDismissActive ? 0 : 1)
                     .allowsHitTesting(controlsVisible)
                     .accessibilityHidden(!controlsVisible)
                     .zIndex(1)
@@ -2214,6 +2219,7 @@ struct RecordPlayerView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     .offset(y: layout.verticalCenterCorrection)
                     .offset(x: controlsVisible ? 0 : layout.hiddenLeadingOffset)
+                    .opacity(edgeDismissActive ? 0 : 1)
                     .allowsHitTesting(controlsVisible)
                     .accessibilityHidden(!controlsVisible)
                     .zIndex(1)
@@ -2221,6 +2227,7 @@ struct RecordPlayerView: View {
                 bottomChrome(layout: layout)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .offset(y: controlsVisible ? 0 : layout.hiddenBottomOffset)
+                    .opacity(edgeDismissActive ? 0 : 1)
                     .allowsHitTesting(controlsVisible)
                     .accessibilityHidden(!controlsVisible)
                     .zIndex(1)
@@ -2229,6 +2236,7 @@ struct RecordPlayerView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     .offset(y: layout.verticalCenterCorrection)
                     .offset(x: (!gesturesOn && lockOnlyVisible) ? 0 : layout.hiddenLeadingOffset)
+                    .opacity(edgeDismissActive ? 0 : 1)
                     .allowsHitTesting(!gesturesOn && lockOnlyVisible)
                     .accessibilityHidden(gesturesOn || !lockOnlyVisible)
                     .zIndex(1)
@@ -2260,7 +2268,6 @@ struct RecordPlayerView: View {
                 }
             }
             .coordinateSpace(name: "recordPlayerRoot")
-            .offset(x: edgeDismissX)
             .onPreferenceChange(RecordBottomPanelFrameKey.self) { frame in
                 // 控件隐藏时只是位移到屏外；保留最后一次可见时的面板几何供提示/图例定位。
                 if controlsVisible && frame.height > 0 {
@@ -2904,6 +2911,7 @@ struct RecordPlayerView: View {
             break
         case .edgeBack:
             let dx = max(0, value.translation.width)
+            edgeDismissActive = dx > 4
             edgeDismissX = dx
             edgeDismissProgress = EdgeDismissController.progress(
                 translationX: dx, width: max(1, layout.size.width))
@@ -2956,6 +2964,7 @@ struct RecordPlayerView: View {
                 withAnimation(.easeOut(duration: EdgeDismissController.completionDuration)) {
                     edgeDismissX = 0
                 }
+                edgeDismissActive = false
                 edgeDismissProgress = 0
             }
             return

@@ -329,15 +329,9 @@ struct RecordDebugPanel: View {
         let labelWidth = rows.map {
             ceil(($0.0 as NSString).size(withAttributes: attributes).width)
         }.max() ?? 0
-        let valueWidth = rows.map {
-            ceil(($0.1 as NSString).size(withAttributes: attributes).width)
-        }.max() ?? 0
-        let gridWidth = labelWidth + 10 + valueWidth + 28
-
-        let titleFont = UIFont.systemFont(ofSize: 16, weight: .semibold)
-        let titleWidth = ceil(("调试信息" as NSString).size(withAttributes: [.font: titleFont]).width)
-        let headerWidth = 17 + 8 + titleWidth + 44 + 28
-        return min(maxWidth, max(180, max(gridWidth, headerWidth)))
+        // 超长文件名让它换行，不用它的单行宽度撑面板；给 value 一个合理期望宽度。
+        let gridWidth = labelWidth + 12 + 200 + 28
+        return min(maxWidth, max(280, gridWidth))
     }
 
     var body: some View {
@@ -349,9 +343,7 @@ struct RecordDebugPanel: View {
                 Text("调试信息")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.white)
-            }
-            .padding(.trailing, 44)
-            .overlay(alignment: .trailing) {
+                Spacer(minLength: 8)
                 Button(action: onClose) {
                     Image(systemName: "xmark")
                         .font(.system(size: 13, weight: .semibold))
@@ -360,18 +352,18 @@ struct RecordDebugPanel: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .highPriorityGesture(TapGesture().onEnded { onClose() })
                 .accessibilityLabel("关闭调试面板")
             }
             .padding(.horizontal, 14)
             .padding(.top, 4)
 
-            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
+            VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                    GridRow(alignment: .firstTextBaseline) {
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
                         Text(row.0)
-                            .gridColumnAlignment(.trailing)
+                            .frame(minWidth: 88, alignment: .trailing)
                         Text(row.1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
