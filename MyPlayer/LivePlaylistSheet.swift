@@ -10,24 +10,30 @@ struct LivePlaylistSheetView: View {
     let onPick: (StreamItem) -> Void
 
     var body: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 8) {
-                Image(systemName: "list.bullet.rectangle")
-                Text("播放列表").font(.headline)
-            }
-            .foregroundStyle(Theme.textPrimary)
-            .padding(.top, 16)
+        ZStack {
+            // 半屏与展开态都由播放器自己的固定深色玻璃铺底，不依赖系统 sheet 在不同高度切换的默认底色。
+            PlaylistGlassBackdrop()
+                .ignoresSafeArea()
 
-            ScrollView {
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 14),
-                                    GridItem(.flexible(), spacing: 14)],
-                          spacing: 14) {
-                    ForEach(store.items(in: scope)) { it in
-                        playlistCard(it)
-                    }
+            VStack(spacing: 12) {
+                HStack(spacing: 8) {
+                    Image(systemName: "list.bullet.rectangle")
+                    Text("播放列表").font(.headline)
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 20)
+                .foregroundStyle(Theme.playerChromeForeground)
+                .padding(.top, 16)
+
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 14),
+                                        GridItem(.flexible(), spacing: 14)],
+                              spacing: 14) {
+                        ForEach(store.items(in: scope)) { it in
+                            playlistCard(it)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 20)
+                }
             }
         }
         .preferredColorScheme(.dark)
@@ -40,14 +46,22 @@ struct LivePlaylistSheetView: View {
             LivePlaylistCoverCard(
                 item: it,
                 isChecking: store.probing.contains(it.url),
-                showsCurrentWaveform: it.id == currentID,
-                showsOnlineStatus: false
+                showsCurrentWaveform: it.id == currentID
             )
         }
         .buttonStyle(.plain)
         .accessibilityLabel("切换到 \(it.displayName)")
     }
 
+}
+
+/// 把播放器的固定深色玻璃铺到系统 sheet 的整个内容区；圆角裁切仍由系统 sheet 负责。
+private struct PlaylistGlassBackdrop: UIViewRepresentable {
+    func makeUIView(context: Context) -> LiveGlassSurfaceView {
+        LiveGlassSurfaceView(radiusRule: .fixed(0), showsRimAndShadow: false)
+    }
+
+    func updateUIView(_ uiView: LiveGlassSurfaceView, context: Context) {}
 }
 
 /// 单播播放列表与矩阵选源共用的固定列宽封面卡；图片只按给定宽高裁切，禁止 scaledToFill 撑宽整列。
@@ -174,6 +188,9 @@ final class LivePlaylistSheetCoordinator: NSObject, UIAdaptivePresentationContro
         }
         .environmentObject(store)
         let host = UIHostingController(rootView: root)
+        // 清掉宿主的系统不透明底，让 SwiftUI 内的固定深色玻璃从半屏到全屏都是同一层。
+        host.view.backgroundColor = .clear
+        host.view.isOpaque = false
         host.overrideUserInterfaceStyle = .dark
         host.modalPresentationStyle = .pageSheet
         if let sheet = host.sheetPresentationController {

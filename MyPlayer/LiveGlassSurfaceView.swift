@@ -16,21 +16,24 @@ final class LiveGlassSurfaceView: UIView {
     static let installedTag = 0x4D504752
 
     private let radiusRule: RadiusRule
+    private let showsRimAndShadow: Bool
     private let effectView = UIVisualEffectView()
     private let rimLayer = CAGradientLayer()
     private let rimMask = CAShapeLayer()
     private var appliedOpaque: Bool?
 
-    init(radiusRule: RadiusRule) {
+    init(radiusRule: RadiusRule, showsRimAndShadow: Bool = true) {
         self.radiusRule = radiusRule
+        self.showsRimAndShadow = showsRimAndShadow
         super.init(frame: .zero)
         isUserInteractionEnabled = false
+        if !showsRimAndShadow { isOpaque = false }
         // 播放器 chrome 固定深色玻璃与白图标，不跟随 App 主题切换（对齐 Theme.playerChromeBackground）。
         overrideUserInterfaceStyle = .dark
         backgroundColor = .clear
         clipsToBounds = false
         layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.30
+        layer.shadowOpacity = showsRimAndShadow ? 0.30 : 0
         layer.shadowRadius = 10
         layer.shadowOffset = CGSize(width: 0, height: 4)
 
@@ -50,6 +53,7 @@ final class LiveGlassSurfaceView: UIView {
         rimMask.fillColor = UIColor.clear.cgColor
         rimMask.strokeColor = UIColor.black.cgColor
         rimLayer.mask = rimMask
+        rimLayer.isHidden = !showsRimAndShadow
         layer.addSublayer(rimLayer)
     }
 
@@ -101,6 +105,11 @@ final class LiveGlassSurfaceView: UIView {
             backgroundColor = opaque ? UIColor(red: 36.0 / 255.0, green: 36.0 / 255.0, blue: 38.0 / 255.0, alpha: 1) : .clear
             layer.shadowRadius = opaque ? 8 : 10
             layer.shadowOffset = CGSize(width: 0, height: opaque ? 3 : 4)
+        }
+
+        guard showsRimAndShadow else {
+            layer.shadowOpacity = 0
+            return
         }
 
         rimLayer.frame = bounds
