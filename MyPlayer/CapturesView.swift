@@ -2260,14 +2260,12 @@ struct RecordPlayerView: View {
                         .zIndex(3)
                 }
 
-                // 必须放最上层：否则左边缘触摸会被下面的 Color.clear 手势层吃掉，收不到返回手势。
                 RecordPopGestureBridge(
                     shouldIntercept: { exitAutoPiP && AVPictureInPictureController.isPictureInPictureSupported() },
                     onEdgeBack: { requestExit() }
                 )
-                .frame(width: 24)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                .zIndex(4)
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
             }
             .coordinateSpace(name: "recordPlayerRoot")
             .onPreferenceChange(RecordBottomPanelFrameKey.self) { frame in

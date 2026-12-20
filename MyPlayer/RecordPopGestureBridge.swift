@@ -1,11 +1,13 @@
 import UIKit
 import SwiftUI
 
-/// 录屏回放页左边缘返回接管：
-/// 退出自动画中画开启时，系统左滑 pop 会绕过 requestExit()，导致「没进 PiP 却关页」。
-/// 这里在那种情况下禁用系统 interactivePopGestureRecognizer，改用自己的边缘手势走
-/// requestExit()（它保证 PiP 真正启动后才关页，失败就留在原页）。
-/// 关闭退出自动画中画时完全不干预，系统原生缩放返回照常。
+/// 录屏回放页左边缘返回接管。
+///
+/// 之前用自己的 UIScreenEdgePanGestureRecognizer 抢系统手势，实际会被
+/// UINavigationController.interactivePopGestureRecognizer 先吃掉，导致左滑从不触发。
+/// 正确做法是直接接管系统返回手势的 delegate：
+///  · 退出自动画中画开启 → 手势开始时走 requestExit()（PiP 真正成功才关页），并阻止系统直接 pop；
+///  · 关闭 → 完全不干预，系统原生缩放返回照常。
 @MainActor
 struct RecordPopGestureBridge: UIViewRepresentable {
     let shouldIntercept: () -> Bool
@@ -18,31 +20,20 @@ struct RecordPopGestureBridge: UIViewRepresentable {
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         weak var bridge: BridgeView?
-        private var systemPopWasEnabled = true
 
-        @objc func edgePanned(_ gesture: UIScreenEdgePanGestureRecognizer) {
-            guard gesture.state == .ended else { return }
-            guard bridge?.shouldIntercept?() == true else { return }
-            let dx = gesture.translation(in: gesture.view)
-            guard dx.x >= 64, dx.x > abs(dx.y) else { return }
-            RecordAppLog.shared.log("左边缘返回手势触发 dx=\(Int(dx.x))，走 requestExit")
-            bridge?.onEdgeBack?()
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard gestureRecognizer is UIScreenEdgePanGestureRecognizer,
+                  let bridge,
+                  bridge.shouldIntercept?() == true else { return true }
+            RecordAppLog.shared.log("左边缘返回手势触发，改走 requestExit（PiP 成功才关页）")
+            bridge.onEdgeBack?()
+            // 阻止系统直接 pop；PiP 成功后由 requestExit 内部的 dismiss 关页。
+            return false
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-            // 退出自动画中画关闭时让系统原生返回手势照常工作，不互相阻塞。
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
             true
-        }
-
-        func setSystemPop(_ enabled: Bool, for nav: UINavigationController) {
-            guard let pop = nav.interactivePopGestureRecognizer else { return }
-            if enabled {
-                pop.isEnabled = systemPopWasEnabled
-            } else {
-                systemPopWasEnabled = pop.isEnabled
-                pop.isEnabled = false
-            }
         }
     }
 
@@ -51,12 +42,7 @@ struct RecordPopGestureBridge: UIViewRepresentable {
     func makeUIView(context: Context) -> BridgeView {
         let view = BridgeView()
         view.backgroundColor = .clear
-        let edge = UIScreenEdgePanGestureRecognizer(target: context.coordinator,
-                                                     action: #selector(Coordinator.edgePanned(_:)))
-        edge.edges = .left
-        edge.delegate = context.coordinator
-        edge.cancelsTouchesInView = false
-        view.addGestureRecognizer(edge)
+        view.isUserInteractionEnabled = false
         context.coordinator.bridge = view
         return view
     }
@@ -64,10 +50,12 @@ struct RecordPopGestureBridge: UIViewRepresentable {
     func updateUIView(_ view: BridgeView, context: Context) {
         view.shouldIntercept = shouldIntercept
         view.onEdgeBack = onEdgeBack
-        let intercept = shouldIntercept()
+        context.coordinator.bridge = view
         DispatchQueue.main.async {
-            guard let nav = view.recordNavigationController else { return }
-            context.coordinator.setSystemPop(!intercept, for: nav)
+            guard let nav = view.recordNavigationController,
+                  let pop = nav.interactivePopGestureRecognizer,
+                  pop.delegate !== context.coordinator else { return }
+            pop.delegate = context.coordinator
         }
     }
 }
