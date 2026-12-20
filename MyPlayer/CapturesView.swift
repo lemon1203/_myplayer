@@ -1495,7 +1495,7 @@ struct RecordsView: View {
     @State private var showHiddenScope = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var toastCtl = UndoToastController()
-    @State private var playing: PreviewItem?
+    @State private var playing: RecordPlaybackRequest?
     @State private var selecting = false
     @State private var picked: Set<URL> = []
     @State private var confirmClear = false
@@ -1536,7 +1536,7 @@ struct RecordsView: View {
             }
         }
         .fullScreenCover(item: $playing) { p in
-            RecordPlayerView(url: p.url, onToast: { flash($0) })
+            RecordPlayerView(url: p.url, files: p.files, onToast: { flash($0) })
         }
         .sheet(item: $sharePayload) { payload in
             ShareSheet(items: payload.items)
@@ -1620,10 +1620,10 @@ struct RecordsView: View {
     private func folderDetail(_ group: CaptureStore.Group) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: 3),
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: 3),
                           spacing: 3) {
                     ForEach(group.urls, id: \.self) { url in
-                        recordCell(url)
+                        recordCell(url, files: group.urls)
                     }
                 }
                 .padding(.horizontal, 3)
@@ -1922,7 +1922,7 @@ struct RecordsView: View {
     }
 
     /// 录像方格：缩略图铺满 + 选择圆环 + 左下时间/大小/时长
-    private func recordCell(_ url: URL) -> some View {
+    private func recordCell(_ url: URL, files: [URL]) -> some View {
         Color.clear
             .aspectRatio(1, contentMode: .fit)
             .overlay {
@@ -1953,7 +1953,7 @@ struct RecordsView: View {
                 if selecting {
                     if picked.contains(url) { picked.remove(url) } else { picked.insert(url) }
                 } else {
-                    playing = PreviewItem(url: url)
+                    playing = RecordPlaybackRequest(url: url, files: files)
                 }
             }
             .onLongPressGesture(minimumDuration: 0.35) {
@@ -2072,19 +2072,21 @@ struct RecordsView: View {
 // MARK: - 录像回放
 
 struct RecordPlayerView: View {
-    let url: URL
+    let files: [URL]
     var onToast: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var player = AVPlayer()
+    @State private var currentURL: URL
     @State private var isPlaying = true
     @State private var current: Double = 0
     @State private var duration: Double = 0
     @State private var localToast: String?
+    @State private var localToastSymbol: String?
     @State private var localToastToken = 0
     @State private var timeObserver: Any?
-    @State private var controlsVisible = true
+    @State private var controlsVisible = false
     @State private var hideTask: DispatchWorkItem?
     @State private var rate: Float = 1.0
     @State private var pip: AVPictureInPictureController?
@@ -2109,229 +2111,459 @@ struct RecordPlayerView: View {
     @State private var gestureLockedHintShown = false
     @State private var lockOnlyVisible = false
     @State private var lockHideTask: DispatchWorkItem?
+    @State private var showPlaylist = false
+    @State private var showDebug = false
+    @State private var debugRows: [(String, String)] = []
+    @State private var debugRefreshTask: DispatchWorkItem?
+    @State private var mediaInfo = RecordMediaInfo()
+    @State private var mediaInfoGeneration = 0
+    @State private var itemGeneration = 0
+    @State private var guideVisible = false
+    @State private var guideHideTask: DispatchWorkItem?
+    @State private var bottomPanelFrame: CGRect = .zero
 
     private enum PlaybackGestureAxis {
-        case brightness, volume, seek
+        case dismiss, brightness, volume, progress
     }
 
-    private let rates: [Float] = [1.0, 1.25, 1.5, 2.0]
+    init(url: URL, files: [URL] = [], onToast: @escaping (String) -> Void) {
+        let ordered: [URL]
+        if files.contains(url) {
+            ordered = files
+        } else {
+            ordered = [url] + files.filter { $0 != url }
+        }
+        self.files = ordered
+        self.onToast = onToast
+        _currentURL = State(initialValue: url)
+    }
+
+    private var url: URL { currentURL }
 
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            VideoLayerHost(player: player, onLayer: { layer in
-                playerLayer = layer
-                guard let layer = layer,
-                      AVPictureInPictureController.isPictureInPictureSupported() else { return }
-                pip = AVPictureInPictureController(playerLayer: layer)
-            })
-            .ignoresSafeArea()
+        GeometryReader { proxy in
+            let layout = RecordGestureLayout(
+                size: proxy.size,
+                insets: proxy.safeAreaInsets,
+                bottomPanelFrame: bottomPanelFrame
+            )
+            ZStack {
+                Color.black.ignoresSafeArea()
+                VideoLayerHost(player: player, onLayer: { layer in
+                    playerLayer = layer
+                    guard let layer = layer,
+                          AVPictureInPictureController.isPictureInPictureSupported() else { return }
+                    pip = AVPictureInPictureController(playerLayer: layer)
+                })
+                .ignoresSafeArea()
 
-            // 点画面只切换控件显隐
-            Color.clear
-                .contentShape(Rectangle())
-                .onTapGesture { toggleControls() }
-                .gesture(
-                    DragGesture(minimumDistance: 24)
-                        .onChanged { value in handlePlaybackDragChanged(value) }
-                        .onEnded { value in handlePlaybackDragEnded(value) }
-                )
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { toggleControls() }
+                    .gesture(
+                        DragGesture(minimumDistance: 24, coordinateSpace: .named("recordPlayerRoot"))
+                            .onChanged { value in handlePlaybackDragChanged(value, layout: layout) }
+                            .onEnded { value in handlePlaybackDragEnded(value, layout: layout) }
+                    )
 
-            if controlsVisible {
-                VStack {
-                    // 顶栏：返回 / ⋯ 菜单（照 iPlayer）
-                    HStack {
-                        PlayerCircleButton(symbol: "chevron.left", label: "返回",
-                                           overMedia: true) { dismiss() }
+                if guideVisible && gesturesOn {
+                    RecordGestureGuide(topZone: layout.topZone,
+                                       lowerZone: layout.lowerZone,
+                                       progressZone: layout.progressZone)
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                        .zIndex(0.5)
+                }
+
+                if controlsVisible {
+                    topChrome(layout: layout)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .transition(.move(edge: .top))
+                        .zIndex(1)
+                    leftChrome(layout: layout)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                        .transition(.move(edge: .leading))
+                        .zIndex(1)
+                    bottomChrome(layout: layout)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .transition(.move(edge: .bottom))
+                        .zIndex(1)
+                }
+
+                if !gesturesOn && lockOnlyVisible {
+                    unlockOnlyChrome(layout: layout)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                        .transition(.move(edge: .leading))
+                        .zIndex(1)
+                }
+
+                if showDebug {
+                    RecordDebugPanel(rows: debugRows,
+                                     onCopy: { copyDebugLog() },
+                                     onClose: { closeDebugPanel() })
+                        .frame(maxWidth: min(440, max(0, layout.safeWidth - 32)))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .padding(.top, debugPanelTop(layout))
+                        .zIndex(2)
+                }
+
+                if let t = localToast {
+                    VStack {
                         Spacer()
-                        Menu {
-                            Menu {
-                                ForEach(rates, id: \.self) { r in
-                                    Button {
-                                        rate = r
-                                        if isPlaying { player.rate = r }
-                                        localToast = "倍速 \(rateLabel(r))"
-                                        scheduleLocalToast("倍速 \(rateLabel(r))", seconds: 1.2)
-                                    } label: {
-                                        if rate == r {
-                                            Label(rateLabel(r), systemImage: "checkmark")
-                                                .accessibilityAddTraits(.isSelected)
-                                        } else {
-                                            Text(rateLabel(r))
-                                        }
-                                    }
-                                }
-                            } label: {
-                                Label("播放倍速（\(rateText)）", systemImage: "gauge.with.needle")
-                            }
-
-                            Menu {
-                                gravityOption("适应", .resizeAspect)
-                                gravityOption("填充", .resizeAspectFill)
-                                gravityOption("拉伸", .resize)
-                            } label: {
-                                Label("画面填充（\(gravityName)）",
-                                      systemImage: "rectangle.arrowtriangle.2.inward")
-                            }
-
-                        } label: {
-                            Image(systemName: "ellipsis")
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(Theme.playerChromeForeground)
-                                .frame(width: 44, height: 44)
-                                .contentShape(Rectangle())
-                                .playerChromeCircle()
-                        }
-                        .buttonStyle(.plain)
-                        .tint(Theme.playerChromeForeground)
-                        .accessibilityLabel("更多操作")
+                        PlayerMediaToast(text: t, symbol: localToastSymbol)
+                            .frame(maxWidth: max(80, layout.safeWidth - 40))
+                            .padding(.bottom, toastBottomPadding(layout))
                     }
-                    .padding(.horizontal, 16).padding(.top, 8)
-
-                    Spacer()
-
-                    // 底部：进度条（回放特有）+ 控制按钮（与直播页同一套视觉）
-                    VStack(spacing: 10) {
-                        // 进度条行
-                        HStack(spacing: 10) {
-                            Text(timeText(current))
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(Theme.playerChromeSecondary)
-                            Slider(value: Binding(
-                                get: { current },
-                                set: { value in
-                                    current = value
-                                    if seeking {
-                                        // 松手后若 SwiftUI 还补发一次最终值，也把它作为最终目标追上。
-                                        enqueueScrubSeek(to: value, isFinal: scrubEndRequested)
-                                    }
-                                }
-                            ), in: 0...max(duration, 0.1)) { editing in
-                                if editing {
-                                    beginScrub()
-                                } else {
-                                    endScrub()
-                                }
-                            }
-                            .tint(Theme.playerChromeForeground)
-                            Text(timeText(duration))
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(Theme.playerChromeSecondary)
-                        }
-                        .padding(.horizontal, 16)
-
-                        // 按钮行：截图 · 后退10 · 播放 · 前进10 · 画中画 · 全屏
-                        HStack(spacing: 0) {
-                            PlayerIconButton(symbol: "camera", label: "截图") {
-                                captureFrame()
-                            }
-                            PlayerIconButton(symbol: "gobackward.10", label: "后退 10 秒") {
-                                seek(by: -10)
-                            }
-                            PlayerIconButton(symbol: isPlaying ? "pause.fill" : "play.fill",
-                                             label: isPlaying ? "暂停" : "播放") {
-                                togglePlay()
-                            }
-                            PlayerIconButton(symbol: "goforward.10", label: "前进 10 秒") {
-                                seek(by: 10)
-                            }
-                            PlayerIconButton(symbol: "pip.enter", label: "画中画") {
-                                if let pip = pip {
-                                    if pip.isPictureInPictureActive { pip.stopPictureInPicture() }
-                                    else {
-                                        localToast = "正在请求画中画…"
-                                        pip.startPictureInPicture()
-                                    }
-                                } else {
-                                    scheduleLocalToast("设备不支持画中画：请换用支持画中画的系统版本或设备", seconds: 1.8)
-                                }
-                            }
-                            PlayerIconButton(symbol: "iphone.landscape", label: "全屏") {
-                                PlayerChrome.toggleFullscreen()
-                            }
-                        }
-                    }
-                    .padding(.vertical, 12)
-                    .playerChromeRoundedRect(28)
-                    .padding(.horizontal, 16)
-                    // 回放控制面板较高（进度条行在上面）：对齐的是最底部 44pt 按钮行的中心。
-                    // 按钮行距玻璃底 = 面板底内边距 12 + 半行高 22，与主页 dock 同一锚点。
-                    .padding(.bottom, DockLayout.bottomPaddingForControlCenter(
-                        centerOffsetFromBottom: 12 + DockLayout.controlHeight / 2))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .allowsHitTesting(false)
+                    .zIndex(3)
                 }
-                .transition(.opacity)
-                // 控件层必须压在整屏单击显隐层之上，返回 / 菜单 / 底部控制优先吃到触摸。
-                .zIndex(1)
-            }
 
-            // 完整控件显示时与锁定后临时解锁时共用同一颗、同一位置的左侧垂直居中锁钮。
-            if (gesturesOn && controlsVisible) || (!gesturesOn && lockOnlyVisible) {
-                gestureLockOverlay
-                .transition(.opacity)
-                .zIndex(1)
-            }
-
-            if let t = localToast {
-                VStack {
-                    Spacer()
-                    FeedbackCapsule(text: t, surface: .media)
-                        .padding(.bottom, 130)
+                if let h = gestureHint {
+                    gestureHintView(h)
+                        .zIndex(3)
                 }
-                .allowsHitTesting(false)
             }
-
-            if let h = gestureHint {
-                gestureHintView(h)
+            .coordinateSpace(name: "recordPlayerRoot")
+            .onPreferenceChange(RecordBottomPanelFrameKey.self) { frame in
+                bottomPanelFrame = frame
             }
+            .onAppear { startPlayback() }
+            .onDisappear { stopPlayback() }
         }
-        .onAppear {
-            scrubSession &+= 1
-            seeking = false
-            scrubInFlight = false
-            pendingScrubTime = nil
-            pendingScrubIsFinal = false
-            scrubEndRequested = false
-            wasPlayingBeforeScrub = false
-            let item = AVPlayerItem(url: url)
-            player.replaceCurrentItem(with: item)
-            isPlaying = true
-            timeObserver = player.addPeriodicTimeObserver(
-                forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { t in
-                    guard !seeking else { return }   // 拖动时不回写，避免进度条跳动
-                    current = CMTimeGetSeconds(t)
-                }
-            // 异步取时长，拿到后进度条才可拖动
-            item.asset.loadValuesAsynchronously(forKeys: ["duration"]) {
-                DispatchQueue.main.async {
-                    duration = item.asset.duration.seconds
-                }
+        .statusBarHidden(!controlsVisible)
+        .preferredColorScheme(.dark)
+        .sheet(isPresented: $showPlaylist, onDismiss: {
+            if controlsVisible { scheduleHide() }
+        }) {
+            RecordPlaylistSheetView(files: files, currentURL: currentURL) { picked in
+                showPlaylist = false
+                switchRecording(to: picked)
             }
-            player.play()
-            player.rate = rate
-            scheduleHide()
-        }
-        .onDisappear {
-            hideTask?.cancel()
-            hideTask = nil
-            hintClearTask?.cancel()
-            hintClearTask = nil
-            lockHideTask?.cancel()
-            lockHideTask = nil
-            localToastToken &+= 1
-            localToast = nil
-            scrubSession &+= 1
-            scrubInFlight = false
-            pendingScrubTime = nil
-            pendingScrubIsFinal = false
-            scrubEndRequested = false
-            seeking = false
-            PlayerChrome.restoreOrientationAfterFullscreen()
-            if let o = timeObserver { player.removeTimeObserver(o); timeObserver = nil }
-            player.pause()
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .presentationBackground(.clear)
         }
     }
 
     // MARK: 回放页新增操作
+
+    // MARK: 播放生命周期、固定深色控件与调试面板
+
+    private func startPlayback() {
+        guard timeObserver == nil else { return }
+        timeObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main
+        ) { t in
+            guard !seeking else { return }
+            let seconds = CMTimeGetSeconds(t)
+            if seconds.isFinite { current = seconds }
+        }
+        loadItem(currentURL, autoplay: true)
+    }
+
+    private func stopPlayback() {
+        hideTask?.cancel()
+        hideTask = nil
+        hintClearTask?.cancel()
+        hintClearTask = nil
+        lockHideTask?.cancel()
+        lockHideTask = nil
+        debugRefreshTask?.cancel()
+        debugRefreshTask = nil
+        guideHideTask?.cancel()
+        guideHideTask = nil
+        localToastToken &+= 1
+        localToast = nil
+        localToastSymbol = nil
+        scrubSession &+= 1
+        scrubInFlight = false
+        pendingScrubTime = nil
+        pendingScrubIsFinal = false
+        scrubEndRequested = false
+        seeking = false
+        PlayerChrome.restoreOrientationAfterFullscreen()
+        if let o = timeObserver {
+            player.removeTimeObserver(o)
+            timeObserver = nil
+        }
+        player.pause()
+    }
+
+    private func loadItem(_ target: URL, autoplay: Bool) {
+        itemGeneration &+= 1
+        let generation = itemGeneration
+        scrubSession &+= 1
+        seeking = false
+        scrubInFlight = false
+        pendingScrubTime = nil
+        pendingScrubIsFinal = false
+        scrubEndRequested = false
+        wasPlayingBeforeScrub = false
+        current = 0
+        duration = 0
+        mediaInfo = RecordMediaInfo()
+        let item = AVPlayerItem(url: target)
+        player.replaceCurrentItem(with: item)
+        isPlaying = autoplay
+        if autoplay {
+            player.play()
+            player.rate = rate
+        } else {
+            player.pause()
+        }
+        item.asset.loadValuesAsynchronously(forKeys: ["duration"]) {
+            DispatchQueue.main.async { [self] in
+                guard generation == itemGeneration else { return }
+                let seconds = item.asset.duration.seconds
+                if seconds.isFinite { duration = max(0, seconds) }
+                if showDebug { refreshDebugRows() }
+            }
+        }
+        loadMediaInfo(for: target, generation: generation)
+        if showDebug { refreshDebugRows() }
+    }
+
+    private func loadMediaInfo(for target: URL, generation: Int) {
+        mediaInfoGeneration &+= 1
+        let infoGeneration = mediaInfoGeneration
+        DispatchQueue.global(qos: .userInitiated).async {
+            let info = RecordMediaInfo.load(from: target)
+            DispatchQueue.main.async { [self] in
+                guard generation == itemGeneration, infoGeneration == mediaInfoGeneration else { return }
+                mediaInfo = info
+                if showDebug { refreshDebugRows() }
+            }
+        }
+    }
+
+    private func switchRecording(to target: URL) {
+        guard target != currentURL else { return }
+        if pip?.isPictureInPictureActive == true {
+            pip?.stopPictureInPicture()
+        }
+        currentURL = target
+        loadItem(target, autoplay: true)
+        if controlsVisible { scheduleHide() }
+    }
+
+    private func topChrome(layout: RecordGestureLayout) -> some View {
+        HStack(spacing: 0) {
+            PlayerGlassCircleButton(symbol: "chevron.backward", label: "返回") {
+                dismiss()
+            }
+            .frame(width: 44, height: 44)
+
+            Spacer(minLength: 0)
+
+            NativePlayerMenuButton(
+                rate: rate,
+                fillMode: fillMode,
+                onRate: { chooseRate($0) },
+                onFill: { chooseFill($0) },
+                onDebug: { openDebugPanel() }
+            )
+            .frame(width: 44, height: 44)
+        }
+        .overlay {
+            Text(currentURL.lastPathComponent)
+                .font(.system(size: 12, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(Theme.playerChromeForeground)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .padding(.horizontal, 16)
+                .frame(minWidth: 150, maxWidth: layout.capsuleMaxWidth)
+                .frame(height: 44)
+                .background(PlayerGlassSurface(radiusRule: .capsule))
+                .accessibilityLabel("文件名")
+                .accessibilityValue(currentURL.lastPathComponent)
+        }
+        .padding(.leading, layout.insets.leading + 16)
+        .padding(.trailing, layout.insets.trailing + 16)
+        .padding(.top, layout.topBarY)
+    }
+
+    private func leftChrome(layout: RecordGestureLayout) -> some View {
+        VStack(spacing: 10) {
+            PlayerGlassCircleButton(
+                symbol: gesturesOn ? "lock.open" : "lock.fill",
+                label: gesturesOn ? "锁定手势" : "解锁手势"
+            ) {
+                if gesturesOn { lockPlaybackGestures() } else { unlockPlaybackGestures() }
+            }
+            .frame(width: 44, height: 44)
+
+            if files.count > 1 {
+                PlayerGlassCircleButton(symbol: "list.bullet.rectangle", label: "播放列表") {
+                    openPlaylist()
+                }
+                .frame(width: 44, height: 44)
+            }
+        }
+        .padding(.leading, layout.insets.leading + 16)
+    }
+
+    private func unlockOnlyChrome(layout: RecordGestureLayout) -> some View {
+        PlayerGlassCircleButton(symbol: "lock.fill", label: "解锁手势") {
+            unlockPlaybackGestures()
+        }
+        .frame(width: 44, height: 44)
+        .padding(.leading, layout.insets.leading + 16)
+    }
+
+    private func bottomChrome(layout: RecordGestureLayout) -> some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                Text(timeText(current))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(Theme.playerChromeSecondary)
+                Slider(value: Binding(
+                    get: { current },
+                    set: { value in
+                        current = value
+                        if seeking {
+                            enqueueScrubSeek(to: value, isFinal: scrubEndRequested)
+                        }
+                    }
+                ), in: 0...max(duration, 0.1)) { editing in
+                    if editing {
+                        beginScrub()
+                    } else {
+                        endScrub()
+                    }
+                }
+                .tint(Theme.playerChromeForeground)
+                Text(timeText(duration))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(Theme.playerChromeSecondary)
+            }
+            .padding(.horizontal, 16)
+
+            HStack(spacing: 0) {
+                PlayerIconButton(symbol: "camera", label: "截图") {
+                    captureFrame()
+                }
+                PlayerIconButton(symbol: "gobackward.10", label: "后退 10 秒") {
+                    seek(by: -10)
+                }
+                PlayerIconButton(symbol: isPlaying ? "pause.fill" : "play.fill",
+                                 label: isPlaying ? "暂停" : "播放") {
+                    togglePlay()
+                }
+                PlayerIconButton(symbol: "goforward.10", label: "前进 10 秒") {
+                    seek(by: 10)
+                }
+                PlayerIconButton(symbol: "pip.enter", label: "画中画") {
+                    if let pip = pip {
+                        if pip.isPictureInPictureActive {
+                            pip.stopPictureInPicture()
+                        } else {
+                            scheduleLocalToast("正在请求画中画…", seconds: 1.8)
+                            pip.startPictureInPicture()
+                        }
+                    } else {
+                        scheduleLocalToast("设备不支持画中画：请换用支持画中画的系统版本或设备", seconds: 1.8)
+                    }
+                    if controlsVisible { scheduleHide() }
+                }
+                PlayerIconButton(symbol: "iphone.landscape", label: "全屏") {
+                    PlayerChrome.toggleFullscreen()
+                    if controlsVisible { scheduleHide() }
+                }
+            }
+        }
+        .padding(.vertical, 12)
+        .frame(width: max(0, layout.safeWidth - Theme.hPad * 2))
+        .background(PlayerGlassSurface(radiusRule: .fixed(28)))
+        .background(
+            GeometryReader { panel in
+                Color.clear.preference(
+                    key: RecordBottomPanelFrameKey.self,
+                    value: panel.frame(in: .named("recordPlayerRoot"))
+                )
+            }
+        )
+        .padding(.bottom, layout.bottomPanelBottomInset)
+    }
+
+    private var fillMode: Int {
+        gravity == .resizeAspectFill ? 1 : (gravity == .resize ? 2 : 0)
+    }
+
+    private func chooseRate(_ value: Float) {
+        rate = value
+        if isPlaying { player.rate = value }
+        scheduleLocalToast("播放倍速：\(rateLabel(value))", seconds: 1.8)
+        if controlsVisible { scheduleHide() }
+    }
+
+    private func chooseFill(_ index: Int) {
+        let next: AVLayerVideoGravity = index == 1 ? .resizeAspectFill : (index == 2 ? .resize : .resizeAspect)
+        setGravity(next)
+        if controlsVisible { scheduleHide() }
+    }
+
+    private func openPlaylist() {
+        guard files.count > 1 else { return }
+        hideTask?.cancel()
+        hideTask = nil
+        showPlaylist = true
+    }
+
+    private func debugPanelTop(_ layout: RecordGestureLayout) -> CGFloat {
+        controlsVisible ? layout.topBarY + 44 + 8 : layout.insets.top + 8
+    }
+
+    private func toastBottomPadding(_ layout: RecordGestureLayout) -> CGFloat {
+        let panelTop = layout.bottomPanelFrame.height > 0
+            ? layout.bottomPanelFrame.minY
+            : layout.size.height - layout.insets.bottom - 150
+        return max(0, layout.size.height - (panelTop - 14))
+    }
+
+    private func openDebugPanel() {
+        showDebug = true
+        refreshDebugRows()
+        scheduleDebugRefresh()
+        if controlsVisible { scheduleHide() }
+    }
+
+    private func closeDebugPanel() {
+        showDebug = false
+        debugRefreshTask?.cancel()
+        debugRefreshTask = nil
+        if controlsVisible { scheduleHide() }
+    }
+
+    private func refreshDebugRows() {
+        debugRows = RecordPlaybackDiagnostics.rows(
+            url: currentURL,
+            player: player,
+            playerLayer: playerLayer,
+            current: current,
+            duration: duration,
+            info: mediaInfo
+        )
+    }
+
+    private func scheduleDebugRefresh() {
+        debugRefreshTask?.cancel()
+        guard showDebug else { return }
+        let task = DispatchWorkItem { [self] in
+            guard showDebug else { return }
+            refreshDebugRows()
+            scheduleDebugRefresh()
+        }
+        debugRefreshTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: task)
+    }
+
+    private func copyDebugLog() {
+        UIPasteboard.general.string = AppLog.shared.trace(120)
+        scheduleLocalToast("日志已复制", seconds: 1.8, symbol: "checkmark.circle.fill")
+    }
 
     // MARK: 拖动进度条：暂停 → 跟手预览帧 → 松手精确落点 → 恢复播放
 
@@ -2409,36 +2641,7 @@ struct RecordPlayerView: View {
         }
     }
 
-    // MARK: 全屏手势：左侧上下亮度 / 右侧上下音量 / 横向进度
-
-    /// 解锁 / 锁定圆钮固定在左侧垂直中心；完整控件显示或锁定后临时唤出都复用这一层，避免位置跳动。
-    private var gestureLockOverlay: some View {
-        VStack {
-            Spacer()
-            HStack {
-                gestureLockButton
-                Spacer()
-            }
-            .padding(.leading, 16)
-            Spacer()
-        }
-    }
-
-    private var gestureLockButton: some View {
-        Button {
-            if gesturesOn { lockPlaybackGestures() } else { unlockPlaybackGestures() }
-        } label: {
-            Image(systemName: gesturesOn ? "lock.open" : "lock.fill")
-                .font(.body.weight(.semibold))
-                .foregroundStyle(Theme.playerChromeForeground)
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
-                .playerChromeCircle()
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(gesturesOn ? "锁定手势" : "解锁手势")
-        .accessibilityValue(gesturesOn ? "控制手势已启用" : "控制手势已锁定")
-    }
+    // MARK: 全屏手势：顶部下拉关闭 / 左侧亮度 / 右侧音量 / 底部横向进度
 
     /// 横向拖动全屏宽度对应的时间跨度：短片覆盖全片，长片按 25% 时长平滑增减，限制在 30–180 秒。
     private var seekGestureSpan: Double {
@@ -2447,7 +2650,7 @@ struct RecordPlayerView: View {
         return min(d, min(180, max(30, d * 0.25)))
     }
 
-    private func handlePlaybackDragChanged(_ value: DragGesture.Value) {
+    private func handlePlaybackDragChanged(_ value: DragGesture.Value, layout: RecordGestureLayout) {
         guard gesturesOn else {
             if !gestureLockedHintShown {
                 gestureLockedHintShown = true
@@ -2456,34 +2659,43 @@ struct RecordPlayerView: View {
             }
             return
         }
-        let layerWidth = playerLayer?.bounds.width ?? 0
-        let width = max(layerWidth > 1 ? layerWidth : UIScreen.main.bounds.width, 1)
 
         if gestureAxis == nil {
-            if abs(value.translation.width) > abs(value.translation.height) {
-                gestureAxis = .seek
-                gestureStartTime = current
-                // 复用底部 Slider 的串行 seek：暂停 → 跟手预览帧 → 松手零容差精确落点 → 按原状态恢复。
-                beginScrub()
-            } else {
+            let start = value.startLocation
+            if layout.topZone.contains(start) {
+                gestureAxis = .dismiss
+            } else if layout.lowerZone.contains(start) {
                 gestureStartBrightness = UIScreen.main.brightness
                 gestureStartVolume = player.volume
-                gestureAxis = value.startLocation.x > width / 2 ? .volume : .brightness
+                gestureAxis = start.x <= layout.lowerZone.midX ? .brightness : .volume
+            } else if layout.progressZone.contains(start) {
+                gestureAxis = .progress
+                gestureStartTime = current
+                beginScrub()
+            } else {
+                return
             }
         }
 
         switch gestureAxis {
+        case .dismiss:
+            break
         case .brightness:
+            guard abs(value.translation.height) >= abs(value.translation.width) else { return }
             let delta = CGFloat(-value.translation.height / 200)
             let next = min(1, max(0.02, gestureStartBrightness + delta))
             UIScreen.main.brightness = next
-            showGestureHint("亮度 \(Int(next * 100))%")
+            showGestureHint("亮度 \(Int((next * 100).rounded()))%")
         case .volume:
+            guard abs(value.translation.height) >= abs(value.translation.width) else { return }
             let delta = Float(-value.translation.height / 200)
             let next = min(1, max(0, gestureStartVolume + delta))
             player.volume = next
-            showGestureHint("音量 \(Int(next * 100))%")
-        case .seek:
+            showGestureHint("音量 \(Int((next * 100).rounded()))%")
+        case .progress:
+            guard abs(value.translation.width) > abs(value.translation.height) else { return }
+            let layerWidth = playerLayer?.bounds.width ?? 0
+            let width = max(layerWidth > 1 ? layerWidth : layout.size.width, 1)
             let delta = Double(value.translation.width) * seekGestureSpan / Double(width)
             let target = min(max(0, gestureStartTime + delta), max(0, duration))
             current = target
@@ -2494,17 +2706,21 @@ struct RecordPlayerView: View {
         }
     }
 
-    private func handlePlaybackDragEnded(_ value: DragGesture.Value) {
+    private func handlePlaybackDragEnded(_ value: DragGesture.Value, layout _: RecordGestureLayout) {
         gestureLockedHintShown = false
         guard gesturesOn else { return }
         let axis = gestureAxis
         gestureAxis = nil
-        if axis == .seek {
+        if axis == .progress {
             endScrub()
+        } else if axis == .dismiss,
+                  value.translation.height >= 64,
+                  abs(value.translation.height) > abs(value.translation.width) {
+            dismiss()
         }
     }
 
-    private func showGestureHint(_ text: String, duration: TimeInterval = 0.9) {
+    private func showGestureHint(_ text: String, duration: TimeInterval = 1.2) {
         gestureHint = text
         hintClearTask?.cancel()
         let task = DispatchWorkItem { [self] in
@@ -2539,7 +2755,7 @@ struct RecordPlayerView: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
-        .playerChromeCapsule()
+        .background(PlayerGlassSurface(radiusRule: .capsule))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .allowsHitTesting(false)
         .transition(.opacity)
@@ -2571,7 +2787,8 @@ struct RecordPlayerView: View {
 
     /// 截取当前帧存进截图册（按原录像的 tag/room 归档）
     private func captureFrame() {
-        let asset = AVURLAsset(url: url)
+        let targetURL = currentURL
+        let asset = AVURLAsset(url: targetURL)
         let gen = AVAssetImageGenerator(asset: asset)
         gen.appliesPreferredTrackTransform = true
         gen.requestedTimeToleranceBefore = .zero
@@ -2581,16 +2798,17 @@ struct RecordPlayerView: View {
             guard let cg = cg else { return }
             let img = UIImage(cgImage: cg)
             DispatchQueue.main.async {
-                let tag = CaptureStore.shared.tag(of: url)
-                let room = CaptureStore.shared.room(of: url)
+                let tag = CaptureStore.shared.tag(of: targetURL)
+                let room = CaptureStore.shared.room(of: targetURL)
                 if CaptureStore.shared.addShot(img, tag: tag, room: room,
-                                                isHiddenSource: CaptureStore.shared.isHidden(url)) != nil {
+                                                isHiddenSource: CaptureStore.shared.isHidden(targetURL)) != nil {
                     scheduleLocalToast("已存入截图册", seconds: 1.8)
                 } else {
                     scheduleLocalToast("截图失败：当前帧无法导出为图片，请换个时间点重试", seconds: 1.8)
                 }
             }
         }
+        if controlsVisible { scheduleHide() }
     }
 
     /// 前进/后退若干秒
@@ -2600,6 +2818,7 @@ struct RecordPlayerView: View {
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600)) { _ in
             if isPlaying { player.rate = rate }
         }
+        if controlsVisible { scheduleHide() }
     }
 
     /// 切换画面填充
@@ -2608,16 +2827,10 @@ struct RecordPlayerView: View {
         playerLayer?.videoGravity = g
     }
 
-    private var gravityName: String {
-        switch gravity {
-        case .resizeAspectFill: return "填充"
-        case .resize:           return "拉伸"
-        default:                return "适应"
-        }
-    }
-
     private func rateLabel(_ r: Float) -> String {
         switch r {
+        case 0.5:  return "0.5x"
+        case 0.75: return "0.75x"
         case 1.25: return "1.25x"
         case 1.5:  return "1.5x"
         case 2.0:  return "2x"
@@ -2625,43 +2838,25 @@ struct RecordPlayerView: View {
         }
     }
 
-    private var rateText: String {
-        rate == 1.0 ? "1x" : (rate == 1.25 ? "1.25x" : (rate == 1.5 ? "1.5x" : "2x"))
-    }
-
-    @ViewBuilder
-    private func gravityOption(_ title: String, _ option: AVLayerVideoGravity) -> some View {
-        Button { setGravity(option) } label: {
-            if self.gravity == option {
-                Label(title, systemImage: "checkmark")
-                    .accessibilityAddTraits(.isSelected)
-            } else {
-                Text(title)
-            }
-        }
-    }
-
-    /// 循环切换倍速：1x → 1.25x → 1.5x → 2x → 1x
-    private func cycleRate() {
-        let idx = (rates.firstIndex(of: rate) ?? 0)
-        rate = rates[(idx + 1) % rates.count]
-        if isPlaying { player.rate = rate }
-        scheduleLocalToast("倍速 \(rateText)", seconds: 1.2)
-    }
-
-    private func scheduleLocalToast(_ text: String, seconds: Double) {
+    private func scheduleLocalToast(_ text: String, seconds: Double, symbol: String? = nil) {
         localToastToken &+= 1
         let token = localToastToken
+        localToastSymbol = symbol
         localToast = text
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
             guard token == self.localToastToken else { return }
             self.localToast = nil
+            self.localToastSymbol = nil
         }
     }
 
     private func lockPlaybackGestures() {
         hideTask?.cancel()
         hideTask = nil
+        hideGestureGuide()
+        showDebug = false
+        debugRefreshTask?.cancel()
+        debugRefreshTask = nil
         higAnimate(reduceMotion, .easeInOut(duration: 0.2)) {
             gesturesOn = false
             controlsVisible = false
@@ -2679,8 +2874,27 @@ struct RecordPlayerView: View {
             lockOnlyVisible = false
             controlsVisible = true
         }
-        scheduleLocalToast("控制手势已启用", seconds: 1.6)
+        scheduleLocalToast("控制手势已启用", seconds: 3, symbol: "checkmark.circle.fill")
+        showGestureGuide(seconds: 3)
         scheduleHide()
+    }
+
+    private func showGestureGuide(seconds: TimeInterval = 3) {
+        guard gesturesOn else { return }
+        guideHideTask?.cancel()
+        guideHideTask = nil
+        higAnimate(reduceMotion, .easeInOut(duration: 0.18)) { guideVisible = true }
+        let task = DispatchWorkItem { [self] in
+            hideGestureGuide()
+        }
+        guideHideTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: task)
+    }
+
+    private func hideGestureGuide() {
+        guideHideTask?.cancel()
+        guideHideTask = nil
+        higAnimate(reduceMotion, .easeInOut(duration: 0.22)) { guideVisible = false }
     }
 
     private func revealLockOnlyTemporarily() {
@@ -2698,17 +2912,21 @@ struct RecordPlayerView: View {
             return
         }
         higAnimate(reduceMotion, .easeInOut(duration: 0.2)) { controlsVisible.toggle() }
-        if controlsVisible { scheduleHide() } else {
+        if controlsVisible {
+            scheduleHide()
+        } else {
             hideTask?.cancel(); hideTask = nil
+            hideGestureGuide()
         }
     }
 
-    /// 播放中统一 5 秒无操作自动淡出完整控件；暂停或手势锁定期间不处理完整控件自动隐藏。
+    /// 完整控件显示后 5 秒无操作收回；菜单/播放列表打开期间暂停计时，暂停播放不冻结控件。
     private func scheduleHide() {
         hideTask?.cancel()
         let task = DispatchWorkItem { [self] in
-            guard controlsVisible, isPlaying, gesturesOn else { return }
-            higAnimate(reduceMotion, .easeInOut(duration: 0.25)) { controlsVisible = false }
+            guard controlsVisible, gesturesOn, !showPlaylist else { return }
+            hideGestureGuide()
+            higAnimate(reduceMotion, .easeInOut(duration: 0.2)) { controlsVisible = false }
         }
         hideTask = task
         DispatchQueue.main.asyncAfter(deadline: .now() + PlayerChrome.controlsAutoHideDelay, execute: task)
@@ -2719,7 +2937,7 @@ struct RecordPlayerView: View {
         lockHideTask?.cancel()
         let task = DispatchWorkItem { [self] in
             guard !gesturesOn, lockOnlyVisible else { return }
-            higAnimate(reduceMotion, .easeInOut(duration: 0.25)) { lockOnlyVisible = false }
+            higAnimate(reduceMotion, .easeInOut(duration: 0.2)) { lockOnlyVisible = false }
         }
         lockHideTask = task
         DispatchQueue.main.asyncAfter(deadline: .now() + PlayerChrome.controlsAutoHideDelay, execute: task)
@@ -2729,13 +2947,11 @@ struct RecordPlayerView: View {
         if isPlaying {
             player.pause()
             isPlaying = false
-            hideTask?.cancel(); hideTask = nil
-            higAnimate(reduceMotion, .easeInOut(duration: 0.2)) { controlsVisible = true }
         } else {
             player.rate = rate
             isPlaying = true
-            scheduleHide()
         }
+        if controlsVisible { scheduleHide() }
     }
 
     private func timeText(_ s: Double) -> String {

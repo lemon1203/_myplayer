@@ -4,6 +4,22 @@ import UIKit
 final class LiveGestureGuideView: UIView {
     var topZone: CGRect = .zero { didSet { setNeedsDisplay(); setNeedsLayout() } }
     var lowerZone: CGRect = .zero { didSet { setNeedsDisplay(); setNeedsLayout() } }
+    var progressZone: CGRect = .zero {
+        didSet {
+            let show = progressZone.width > 0 && progressZone.height > 0
+            progressIcon.isHidden = !show
+            progressTitle.isHidden = !show
+            progressSubtitle.isHidden = !show
+            setNeedsDisplay()
+            setNeedsLayout()
+        }
+    }
+    var topTitle = "下拉返回" {
+        didSet {
+            topLabel.text = topTitle
+            setNeedsLayout()
+        }
+    }
 
     private let topIcon = UIImageView()
     private let topLabel = UILabel()
@@ -13,6 +29,9 @@ final class LiveGestureGuideView: UIView {
     private let volumeIcon = UIImageView()
     private let volumeTitle = UILabel()
     private let volumeSubtitle = UILabel()
+    private let progressIcon = UIImageView()
+    private let progressTitle = UILabel()
+    private let progressSubtitle = UILabel()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -29,8 +48,12 @@ final class LiveGestureGuideView: UIView {
         volumeIcon.image = UIImage(systemName: "speaker.wave.2", withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .regular))
         volumeTitle.text = "右半区上下滑动"
         volumeSubtitle.text = "调节音量"
+        progressIcon.image = UIImage(systemName: "arrow.left.and.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .regular))
+        progressTitle.text = "底部左右滑动"
+        progressSubtitle.text = "调节播放进度"
+        for view in [progressIcon, progressTitle, progressSubtitle] { view.isHidden = true }
 
-        for icon in [topIcon, brightnessIcon, volumeIcon] {
+        for icon in [topIcon, brightnessIcon, volumeIcon, progressIcon] {
             icon.tintColor = UIColor.white.withAlphaComponent(0.56)
             icon.contentMode = .center
             addSubview(icon)
@@ -50,11 +73,19 @@ final class LiveGestureGuideView: UIView {
         volumeSubtitle.font = .systemFont(ofSize: 11, weight: .regular)
         volumeSubtitle.textColor = UIColor.white.withAlphaComponent(0.38)
         volumeSubtitle.textAlignment = .center
+        progressTitle.font = .systemFont(ofSize: 13, weight: .regular)
+        progressTitle.textColor = UIColor.white.withAlphaComponent(0.55)
+        progressTitle.textAlignment = .center
+        progressSubtitle.font = .systemFont(ofSize: 11, weight: .regular)
+        progressSubtitle.textColor = UIColor.white.withAlphaComponent(0.38)
+        progressSubtitle.textAlignment = .center
         addSubview(topLabel)
         addSubview(brightnessTitle)
         addSubview(brightnessSubtitle)
         addSubview(volumeTitle)
         addSubview(volumeSubtitle)
+        addSubview(progressTitle)
+        addSubview(progressSubtitle)
     }
 
     @available(*, unavailable)
@@ -68,7 +99,7 @@ final class LiveGestureGuideView: UIView {
         context.setStrokeColor(UIColor.white.withAlphaComponent(0.25).cgColor)
         context.setLineWidth(1.5)
         context.setLineDash(phase: 0, lengths: [5, 5])
-        for zone in [topZone, lowerZone] where zone.width > 0 && zone.height > 0 {
+        for zone in [topZone, lowerZone, progressZone] where zone.width > 0 && zone.height > 0 {
             context.addPath(UIBezierPath(roundedRect: zone, cornerRadius: 18).cgPath)
         }
         context.strokePath()
@@ -104,5 +135,12 @@ final class LiveGestureGuideView: UIView {
         volumeIcon.frame = CGRect(x: rightCenterX - 18, y: centerY - 36, width: 36, height: 26)
         volumeTitle.frame = CGRect(x: rightCenterX - 75, y: centerY - 2, width: 150, height: 18)
         volumeSubtitle.frame = CGRect(x: rightCenterX - 70, y: centerY + 17, width: 140, height: 16)
+
+        guard progressZone.width > 0, progressZone.height > 0 else { return }
+        let progressCenterX = progressZone.midX
+        let progressCenterY = progressZone.midY
+        progressIcon.frame = CGRect(x: progressCenterX - 18, y: progressCenterY - 36, width: 36, height: 26)
+        progressTitle.frame = CGRect(x: progressCenterX - 75, y: progressCenterY - 2, width: 150, height: 18)
+        progressSubtitle.frame = CGRect(x: progressCenterX - 70, y: progressCenterY + 17, width: 140, height: 16)
     }
 }
