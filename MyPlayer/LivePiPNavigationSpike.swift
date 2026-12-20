@@ -32,7 +32,7 @@ struct LivePiPNavigationSpike: View {
                     Text("SwiftUI 绑定状态：")
                     Text(detail == nil ? "nil（无详情页）" : "有值（详情页在栈）")
                         .fontWeight(.semibold)
-                        .foregroundStyle(detail == nil ? .secondary : .green)
+                        .foregroundStyle(detail == nil ? Color.secondary : Color.green)
                 }
                 .font(.subheadline)
 
@@ -129,7 +129,7 @@ private final class SpikeDetailVC: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = Theme.bg
+        view.backgroundColor = UIColor(Theme.bg)
         title = "UIKit 详情"
         SpikeDetailVC.retainedSelf = self
         SpikeDetailVC.retainedNav = navigationController
@@ -150,7 +150,7 @@ private final class SpikeDetailVC: UIViewController {
         hint.numberOfLines = 0
         hint.text = "模拟 KSPlayer PiP：\n1) 点“PiP 启动”→ UIKit popViewController 关页\n2) 点日志页的“PiP 恢复”无法直接点，改用下方按钮回到本页后点“模拟恢复”\n\n观察 SwiftUI 绑定状态是否与导航栈同步。"
         hint.font = .systemFont(ofSize: 14)
-        hint.textColor = Theme.textPrimary
+        hint.textColor = UIColor(Theme.textPrimary)
         stack.addArrangedSubview(hint)
 
         let popButton = UIButton(type: .system)
