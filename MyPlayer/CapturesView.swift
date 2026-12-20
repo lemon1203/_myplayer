@@ -2171,6 +2171,11 @@ struct RecordPlayerView: View {
             )
             ZStack {
                 Color.black.ignoresSafeArea()
+                RecordPopGestureBridge(
+                    shouldIntercept: { exitAutoPiP && AVPictureInPictureController.isPictureInPictureSupported() },
+                    onEdgeBack: { requestExit() }
+                )
+                .ignoresSafeArea()
                 VideoLayerHost(player: player, onLayer: { layer in
                     playerLayer = layer
                     if layer == nil {
