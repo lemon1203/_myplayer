@@ -78,6 +78,9 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
     /// 左边缘交互式返回：手指起点（window 坐标，避免根视图 transform 干扰位移计算）。
     private var edgeDismissStartX: CGFloat?
     private var edgeDismissProgress: CGFloat = 0
+    /// 退出自动 PiP 等待：PiP 起不来（如缓冲/断流）时兜底直接关页，避免返回卡死。
+    private var exitPiPTimeout: DispatchWorkItem?
+    private var exitPiPPending = false
 
     private static let debugDateFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -375,7 +378,27 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
             }
         }
         player.onPictureInPictureFailed = { [weak self] message in
-            DispatchQueue.main.async { self?.showToast("画中画不可用：\(message)", seconds: 3) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self.exitPiPPending {
+                    // 退出型 PiP 起不来：不再卡在 PiP 上，直接关闭页面。
+                    AppLog.shared.log("退出自动 PiP 失败，兜底直接关页：\(message)")
+                    self.cancelExitPiPTimeout()
+                    self.closeNormally()
+                } else {
+                    self.showToast("画中画不可用：\(message)", seconds: 3)
+                }
+            }
+        }
+        player.onPictureInPictureStarted = { [weak self] in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                // PiP 真正开始：KSPlayer 会自己退出原播放页，清掉兜底避免双重关闭。
+                if self.exitPiPPending {
+                    AppLog.shared.log("退出自动 PiP 已开始，交给 KSPlayer 退页")
+                    self.cancelExitPiPTimeout()
+                }
+            }
         }
         player.onFirstFrame = { [weak self] in
             DispatchQueue.main.async { self?.revealVideoAfterFirstFrame() }
@@ -501,6 +524,7 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
     private func cleanupPlayerIfNeeded() {
         guard !didFinish else { return }
         didFinish = true
+        cancelExitPiPTimeout()
         uiTimer?.invalidate()
         uiTimer = nil
         hideControlsTask?.cancel()
@@ -548,7 +572,24 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
             showToast("设备不支持画中画：请换用支持画中画的系统版本或设备", seconds: 3)
             return
         }
+        // 退出型 PiP：启动后若超时仍未真正开始（缓冲/断流无画面），兜底直接关页，避免返回卡死。
+        cancelExitPiPTimeout()
+        exitPiPPending = true
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.exitPiPPending else { return }
+            AppLog.shared.log("退出自动 PiP 超时未开始，兜底直接关页")
+            self.exitPiPPending = false
+            self.closeNormally()
+        }
+        exitPiPTimeout = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
         player.startPictureInPictureOnExit()
+    }
+
+    private func cancelExitPiPTimeout() {
+        exitPiPTimeout?.cancel()
+        exitPiPTimeout = nil
+        exitPiPPending = false
     }
 
     private func switchToExternalAV(_ item: StreamItem) {
