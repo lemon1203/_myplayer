@@ -1491,6 +1491,7 @@ struct ShotPreview: View {
 // MARK: - 录像库
 
 struct RecordsView: View {
+    @Namespace private var playbackNamespace
     @ObservedObject private var store = CaptureStore.shared
     @ObservedObject private var playbackPiP = RecordPlaybackPiPSession.shared
     @StateObject private var privacy = PrivacyAccessController.shared
@@ -1537,8 +1538,10 @@ struct RecordsView: View {
                 .zIndex(2)
             }
         }
-        .fullScreenCover(item: $playing) { p in
+        .navigationDestination(item: $playing) { p in
             RecordPlayerView(url: p.url, files: p.files, startTime: p.startTime, onToast: { flash($0) })
+                .navigationTransition(.zoom(sourceID: p.url, in: playbackNamespace))
+                .toolbar(.hidden, for: .navigationBar)
         }
         .onReceive(playbackPiP.$pendingRestore) { request in
             guard let request else { return }
@@ -1956,6 +1959,8 @@ struct RecordsView: View {
                 .padding(6)
             }
             .contentShape(RoundedRectangle(cornerRadius: Theme.innerRadius, style: .continuous))
+            // 系统缩放转场起点：点此卡片推出回放页时，由系统记录它的位置和尺寸，返回时缩回原处。
+            .matchedTransitionSource(id: url, in: playbackNamespace)
             .onTapGesture {
                 if selecting {
                     if picked.contains(url) { picked.remove(url) } else { picked.insert(url) }
@@ -2136,17 +2141,10 @@ struct RecordPlayerView: View {
     @State private var guideVisible = false
     @State private var guideHideTask: DispatchWorkItem?
     @State private var bottomPanelFrame: CGRect = .zero
-    /// 左边缘交互式返回：跟手位移根视图；位移量用增量累加，松手完成/取消。
-    @State private var edgeDismissX: CGFloat = 0
-    @State private var edgeDismissProgress: CGFloat = 0
-    @State private var edgeDismissActive = false
 
     private enum PlaybackGestureAxis {
-        case dismiss, edgeBack, brightness, volume, progress
+        case dismiss, brightness, volume, progress
     }
-
-    /// 左边缘返回手势带：系统边缘右滑约 20pt，与亮度/音量区（x≥20）不重叠。
-    private let edgeBackWidth: CGFloat = 20
 
     init(url: URL, files: [URL] = [], startTime: Double? = nil, onToast: @escaping (String) -> Void) {
         let ordered: [URL]
@@ -2183,8 +2181,6 @@ struct RecordPlayerView: View {
                     }
                 })
                 .ignoresSafeArea()
-                // 左滑跟手只位移视频层：chrome/提示/图例留在原位并淡出，避免锁按钮被带出、不触发 preference 回流。
-                .offset(x: edgeDismissX)
 
                 Color.clear
                     .contentShape(Rectangle())
@@ -2200,7 +2196,6 @@ struct RecordPlayerView: View {
                                        lowerZone: layout.lowerZone,
                                        progressZone: layout.progressZone)
                         .frame(width: proxy.size.width, height: proxy.size.height)
-                        .opacity(edgeDismissActive ? 0 : 1)
                         .allowsHitTesting(false)
                         .transition(.opacity)
                         .zIndex(0.5)
@@ -2210,7 +2205,6 @@ struct RecordPlayerView: View {
                 topChrome(layout: layout)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .offset(y: controlsVisible ? 0 : layout.hiddenTopOffset)
-                    .opacity(edgeDismissActive ? 0 : 1)
                     .allowsHitTesting(controlsVisible)
                     .accessibilityHidden(!controlsVisible)
                     .zIndex(1)
@@ -2219,7 +2213,6 @@ struct RecordPlayerView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     .offset(y: layout.verticalCenterCorrection)
                     .offset(x: controlsVisible ? 0 : layout.hiddenLeadingOffset)
-                    .opacity(edgeDismissActive ? 0 : 1)
                     .allowsHitTesting(controlsVisible)
                     .accessibilityHidden(!controlsVisible)
                     .zIndex(1)
@@ -2227,7 +2220,6 @@ struct RecordPlayerView: View {
                 bottomChrome(layout: layout)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .offset(y: controlsVisible ? 0 : layout.hiddenBottomOffset)
-                    .opacity(edgeDismissActive ? 0 : 1)
                     .allowsHitTesting(controlsVisible)
                     .accessibilityHidden(!controlsVisible)
                     .zIndex(1)
@@ -2236,7 +2228,6 @@ struct RecordPlayerView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     .offset(y: layout.verticalCenterCorrection)
                     .offset(x: (!gesturesOn && lockOnlyVisible) ? 0 : layout.hiddenLeadingOffset)
-                    .opacity(edgeDismissActive ? 0 : 1)
                     .allowsHitTesting(!gesturesOn && lockOnlyVisible)
                     .accessibilityHidden(gesturesOn || !lockOnlyVisible)
                     .zIndex(1)
@@ -2503,7 +2494,9 @@ struct RecordPlayerView: View {
             return
         }
         guard !controller.isPictureInPictureActive else { return }
-        pendingExitToPiP = false
+        // 手动点 PiP 与直播页语义一致：进入小窗后退出播放页，回到录像所在文件夹，
+        // 播放交给页面外保活会话。只有启动失败/超时才留在原页。
+        pendingExitToPiP = true
         cancelPictureInPictureStart()
         scheduleLocalToast("正在请求画中画…", seconds: 1.8)
         AppLog.shared.log("录屏回放 PiP 请求 possible=\(controller.isPictureInPicturePossible)")
@@ -2874,11 +2867,6 @@ struct RecordPlayerView: View {
 
     private func handlePlaybackDragChanged(_ value: DragGesture.Value, layout: RecordGestureLayout) {
         guard gesturesOn else {
-            // 系统式左边缘返回是导航手势，锁定播放控制时仍可用；边缘窄带内直接判定，不弹锁定提示。
-            if gestureAxis == nil, value.startLocation.x <= edgeBackWidth {
-                gestureAxis = .edgeBack
-                return
-            }
             if !gestureLockedHintShown {
                 gestureLockedHintShown = true
                 scheduleLocalToast("控制手势已锁定，点锁按钮解锁", seconds: 1.6)
@@ -2889,9 +2877,7 @@ struct RecordPlayerView: View {
 
         if gestureAxis == nil {
             let start = value.startLocation
-            if start.x <= edgeBackWidth {
-                gestureAxis = .edgeBack
-            } else if layout.topZone.contains(start) {
+            if layout.topZone.contains(start) {
                 gestureAxis = .dismiss
             } else if layout.lowerZone.contains(start) {
                 gestureStartBrightness = UIScreen.main.brightness
@@ -2909,12 +2895,6 @@ struct RecordPlayerView: View {
         switch gestureAxis {
         case .dismiss:
             break
-        case .edgeBack:
-            let dx = max(0, value.translation.width)
-            edgeDismissActive = dx > 4
-            edgeDismissX = dx
-            edgeDismissProgress = EdgeDismissController.progress(
-                translationX: dx, width: max(1, layout.size.width))
         case .brightness:
             guard abs(value.translation.height) >= abs(value.translation.width) else { return }
             let delta = CGFloat(-value.translation.height / 200)
@@ -2945,30 +2925,6 @@ struct RecordPlayerView: View {
         gestureLockedHintShown = false
         let axis = gestureAxis
         gestureAxis = nil
-        if axis == .edgeBack {
-            let dx = max(0, value.translation.width)
-            let predicted = EdgeDismissController.progress(
-                translationX: value.predictedEndTranslation.width, width: max(1, layout.size.width))
-            let complete = EdgeDismissController.shouldCompleteSwiftUI(
-                progress: edgeDismissProgress, predictedEndX: predicted, translationX: dx)
-            if complete {
-                AppLog.shared.log("录屏回放左边缘右滑返回完成 progress=\(String(format: "%.2f", edgeDismissProgress))")
-                // 先动画推进到屏宽再退出，跟手位移与系统退出动画衔接，不会中途回弹。
-                withAnimation(.easeOut(duration: EdgeDismissController.completionDuration)) {
-                    edgeDismissX = layout.size.width
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + EdgeDismissController.completionDuration) {
-                    requestExit()
-                }
-            } else {
-                withAnimation(.easeOut(duration: EdgeDismissController.completionDuration)) {
-                    edgeDismissX = 0
-                }
-                edgeDismissActive = false
-                edgeDismissProgress = 0
-            }
-            return
-        }
         guard gesturesOn else { return }
         if axis == .progress {
             endScrub()
