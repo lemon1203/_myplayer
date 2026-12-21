@@ -485,6 +485,7 @@ struct NativeMatrixView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var tm = ThemeManager.shared
+    @Namespace private var nativeLiveNamespace
 
     @StateObject private var board: NativeMatrixBoard
     @State private var picking: SlotIndex?
@@ -498,6 +499,9 @@ struct NativeMatrixView: View {
     @State private var confirmClose = false
     @State private var pickerNotice: String?
     @State private var pickerNoticeTask: DispatchWorkItem?
+    @State private var playingNativeLive: NativeLiveRoute?
+    @State private var pendingAVAfterNativeLive: StreamItem?
+    @State private var matrixAV: StreamItem?
 
     @AppStorage("matrixClosePolicy") private var closePolicy: Int = 0   // 0 后台继续 / 1 关闭前确认
     @AppStorage("matrixFillMode")    private var matrixFill: Int = 0   // 默认适应（格子按 9:16 算，适应也铺满）
@@ -624,6 +628,34 @@ struct NativeMatrixView: View {
             board.stopAll()
             dismiss()
         }
+        .navigationDestination(item: $playingNativeLive) { route in
+            NativeLivePlayerDestination(
+                route: route,
+                store: store,
+                namespace: nativeLiveNamespace,
+                onDismissRequested: {
+                    if playingNativeLive?.id == route.id { playingNativeLive = nil }
+                },
+                onRestoreRequested: {
+                    playingNativeLive = route
+                },
+                onExternalAVRequested: { item in
+                    guard playingNativeLive?.id == route.id else { return }
+                    pendingAVAfterNativeLive = item
+                    playingNativeLive = nil
+                },
+                onHostDismantled: {
+                    guard let item = pendingAVAfterNativeLive else { return }
+                    pendingAVAfterNativeLive = nil
+                    // 矩阵自身是 MediaView 的 fullScreenCover；矩阵内切外部 AV 必须由矩阵层呈现，
+                    // 不能再丢给根视图叠第二个 fullScreenCover。
+                    DispatchQueue.main.async { matrixAV = item }
+                }
+            )
+        }
+        .fullScreenCover(item: $matrixAV) { item in
+            AVStreamView(item: item, scope: item.isHidden ? .hidden : .normal).environmentObject(store)
+        }
         }
     }
 
@@ -748,6 +780,13 @@ struct NativeMatrixView: View {
         }
         .frame(width: w, height: h)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        // 矩阵格领养单播的系统 zoom 来源；与 destination 的 sourceID 一致。
+        .matchedTransitionSource(id: matrixNativeLiveSourceID(index: index, item: board.items[index]),
+                                 in: nativeLiveNamespace)
+    }
+
+    private func matrixNativeLiveSourceID(index: Int, item: StreamItem?) -> String {
+        "matrix-native-live-\(index)-\(item?.id.uuidString ?? "empty")"
     }
 
     private func updateFocus(_ index: Int?) {
@@ -860,16 +899,21 @@ struct NativeMatrixView: View {
             dockButton("iphone.landscape", label: "全屏查看", iconSize: m.dockIconSize) {
                 guard let player = board.players[index], let item = board.items[index] else { return }
                 updateFocus(nil)
-                LiveUIKitPresenter.presentAdopting(item: item, player: player, store: store,
-                                                   scope: board.libraryScope,
-                                                   onItemChanged: { newItem in
-                                                       board.updateItem(newItem, for: index)
-                                                   },
-                                                   onDetach: { [weak board] in
-                                                       if let cellView = board?.cellViews[index] {
-                                                           player.bindDisplayView(cellView)
-                                                       }
-                                                   })
+                playingNativeLive = NativeLiveRoute(
+                    item: item,
+                    scope: board.libraryScope,
+                    sourceID: matrixNativeLiveSourceID(index: index, item: item),
+                    adoptedPlayer: player,
+                    adoptedSlot: index,
+                    onItemChanged: { newItem in
+                        board.updateItem(newItem, for: index)
+                    },
+                    onDetach: { [weak board] in
+                        if let cellView = board?.cellViews[index] {
+                            player.bindDisplayView(cellView)
+                        }
+                    }
+                )
             }
         }
         .frame(width: dockWidth, height: 44)

@@ -20,6 +20,7 @@ private struct MatrixPresentation: Identifiable {
 struct MediaView: View {
     @EnvironmentObject var store: StreamStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var nativeLiveNamespace
 
     @State private var showAdd = false
     @State private var editingItem: StreamItem?
@@ -28,6 +29,8 @@ struct MediaView: View {
     @State private var gridColumns = 3
     @State private var matrixPresentation: MatrixPresentation?
     @State private var playingAV: StreamItem?
+    @State private var playingNativeLive: NativeLiveRoute?
+    @State private var pendingAVAfterNativeLive: StreamItem?
     @State private var showHiddenMode = false
     @StateObject private var privacy = PrivacyAccessController.shared
     @State private var editMode = false
@@ -275,6 +278,29 @@ struct MediaView: View {
         .navigationTitle("媒体库")
         .navigationBarTitleDisplayMode(.large)
         .background(Theme.bgGradient.ignoresSafeArea())
+        .navigationDestination(item: $playingNativeLive) { route in
+            NativeLivePlayerDestination(
+                route: route,
+                store: store,
+                namespace: nativeLiveNamespace,
+                onDismissRequested: {
+                    if playingNativeLive?.id == route.id { playingNativeLive = nil }
+                },
+                onRestoreRequested: {
+                    playingNativeLive = route
+                },
+                onExternalAVRequested: { item in
+                    guard playingNativeLive?.id == route.id else { return }
+                    pendingAVAfterNativeLive = item
+                    playingNativeLive = nil
+                },
+                onHostDismantled: {
+                    guard let item = pendingAVAfterNativeLive else { return }
+                    pendingAVAfterNativeLive = nil
+                    DispatchQueue.main.async { playingAV = item }
+                }
+            )
+        }
         .tint(Theme.accentAccessible)
         .toolbar {
             if editMode {
@@ -666,6 +692,10 @@ struct MediaView: View {
 
     // MARK: - 卡片
 
+    private func nativeLiveSourceID(_ item: StreamItem) -> String {
+        "media-native-live-\(item.id.uuidString)"
+    }
+
     /// 单个格子：叠加编辑模式的删除按钮
     @ViewBuilder
     private func cell(_ item: StreamItem) -> some View {
@@ -679,6 +709,8 @@ struct MediaView: View {
                     statusBadge(item)
                 }
             }
+            // 系统 zoom 的来源卡片：直播 destination 用同一 id 的 navigationTransition(.zoom)。
+            .matchedTransitionSource(id: nativeLiveSourceID(item), in: nativeLiveNamespace)
             .onTapGesture {
                 if editMode {
                     if reduceMotion { toggleSelect(item) }
@@ -699,8 +731,12 @@ struct MediaView: View {
                     StreamProbe.probe(item.url) { ok in
                         if !ok { flash("地址暂时连不上，仍尝试播放") }
                         if route.isNativeLive {
-                            // 正常直播：纯 UIKit 播放页模态呈现；第二层起 PiP 由统一管理器＋App 页面会话负责退页／恢复。
-                            LiveUIKitPresenter.present(item: item, store: store, scope: playbackScope)
+                            // 第三层：正常直播走 SwiftUI NavigationStack 推出，系统 zoom＋binding 驱动退页／恢复。
+                            playingNativeLive = NativeLiveRoute(
+                                item: item,
+                                scope: playbackScope,
+                                sourceID: nativeLiveSourceID(item)
+                            )
                         } else {
                             playingAV = item
                         }

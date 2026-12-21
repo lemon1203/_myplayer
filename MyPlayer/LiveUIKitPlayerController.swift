@@ -4,15 +4,15 @@ import Combine
 import Darwin
 import UIKit
 
-/// 纯 UIKit 模态播放页承载的直播界面。
+/// UIKit 播放控件页，第三层起由 SwiftUI NavigationStack 通过 UIViewControllerRepresentable 承载。
 ///
-/// 播放内核沿用现有 LivePlayer → KSMEPlayerAdapter → vendored KSPlayer。
-/// 第二层起 KSME 的系统 PiP 控制器归 App 的 UnifiedPictureInPictureController：
-///   · PiP 启动：系统真正 didStart 后，App 把当前页交 LivePictureInPictureSession 再 dismiss；
-///   · PiP 恢复：App 重新 present 同一个 UIKit 页面，呈现完成后才回调系统 completion；
+/// 播放内核沿用 LivePlayer → KSMEPlayerAdapter → vendored KSPlayer。
+/// KSME 系统 PiP 归 App 的 UnifiedPictureInPictureController：
+///   · PiP 启动：系统真正 didStart 后交手会话持有，再通知 SwiftUI binding 把当前 route 置 nil；
+///   · PiP 恢复：父视图把同一 route 重新入栈，新 host 取回同一控制器，viewDidAppear 后才回 completion；
 ///   · 从 PiP 关闭：会话释放页面，页面原有 deinit 清理（自有 player 停播；领养 player 只 onDetach 重绑）。
-/// 这里是原 SwiftUI LiveStreamView 业务控件的 UIKit 移植；不再依赖 KSPlayer 的页面 pop/present。
-final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationControllerDelegate, UIGestureRecognizerDelegate {
+/// SwiftUI pop 真正移除 destination 时由 dismantle 走原 cleanup；不再由 KSPlayer 或 UIKit 模态 dismiss 管理页面。
+final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationControllerDelegate {
     private let store: StreamStore
     private var current: StreamItem
     private let libraryScope: LibraryScope
@@ -26,6 +26,15 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
     private var didStartPlayback = false
     private var didFinish = false
     private var normalDismissalInProgress = false
+    // 第三层：SwiftUI NavigationStack 宿主回调与 PiP 所有权交接。
+    private var swiftUIHostRouteID: UUID?
+    private var swiftUIHostToken: UUID?
+    private var swiftUIRequestDismiss: (() -> Void)?
+    private var swiftUIRequestRestore: (() -> Void)?
+    private var swiftUIRequestExternalAV: ((StreamItem) -> Void)?
+    private var swiftUIHostDismantled: (() -> Void)?
+    private var handedOffToPictureInPicture = false
+    private var awaitingSwiftUIRestoreCompletion = false
 
     // MARK: 播放状态（由 LivePlayer 回调驱动）
     private var stateName = "idle"
@@ -75,9 +84,6 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
     private var feedbackCancellable: AnyCancellable?
     private var posterGeneration = 0
     private var waitingForFirstFrame = false
-    /// 左边缘交互式返回：手指起点（window 坐标，避免根视图 transform 干扰位移计算）。
-    private var edgeDismissStartX: CGFloat?
-    private var edgeDismissProgress: CGFloat = 0
     /// 退出自动 PiP 等待：PiP 起不来（如缓冲/断流）时兜底直接关页，避免返回卡死。
     private var exitPiPTimeout: DispatchWorkItem?
     private var exitPiPPending = false
@@ -173,6 +179,8 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
         self.libraryScope = libraryScope
         AppLog.shared.log("单播控制器：scope=\(libraryScope == .hidden ? "hidden" : "normal")，当前 isHidden=\(item.isHidden)")
         let resolvedPlayer = player ?? LivePlayer()
+        // 第三层：正常 UIKit 页都由 SwiftUI 宿主承载，PiP 退页／保活语义与之前 UIKit 模态页一致。
+        resolvedPlayer.pipPopsPlayerPage = true
         self.player = resolvedPlayer
         self.ownsPlayer = player == nil
         self.externalDisplay = externalDisplay
@@ -230,14 +238,17 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         guard !didStartPlayback else {
-            // 从 PiP 恢复时是同一个 VC 由 App 页面外会话重新 present：不重复 start，只恢复控件可见性。
-            // 左边缘交互返回若曾位移根视图，恢复时先归位，避免页面停在右侧。
+            // 从 PiP 恢复时由同一 route 重新入栈并取回本控制器：不重复 start，只恢复控件可见性。
             view.transform = .identity
-            edgeDismissStartX = nil
-            edgeDismissProgress = 0
             if ownsPlayer {
                 setControlsVisible(true, animated: true)
                 scheduleControlsHide()
+            }
+            if awaitingSwiftUIRestoreCompletion {
+                awaitingSwiftUIRestoreCompletion = false
+                player.resumePlaybackAfterPictureInPicture()
+                AppLog.shared.log("直播 PiP 恢复界面完成 resumed=true")
+                player.completePictureInPictureRestore(true)
             }
             return
         }
@@ -432,7 +443,11 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
     private func handleBackgroundStop() {
         guard !didFinish else { return }
         cleanupPlayerIfNeeded()
-        presentingViewController?.dismiss(animated: false)
+        if let swiftUIRequestDismiss {
+            swiftUIRequestDismiss()
+        } else {
+            dismiss(animated: false)
+        }
     }
 
     private func preparePoster(for item: StreamItem) {
@@ -563,44 +578,110 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
         }
     }
 
-    // MARK: - 第二层：App 管理的 PiP 页面交接
+    // MARK: - 第三层：SwiftUI NavigationStack 宿主
 
-    /// 系统已确认 PiP 开始后调用：保留页面对象与原 presenter，只做 dismiss，不走正常关闭清理。
-    private func detachPlayerPageToPictureInPicture() {
-        guard !didFinish, !normalDismissalInProgress else { return }
-        let presenter = presentingViewController
-        LivePictureInPictureSession.shared.adopt(controller: self, presenter: presenter)
-        dismiss(animated: true)
+    /// 由 UIViewRepresentable 在创建／恢复同一控制器时安装。闭包只改 SwiftUI 路由状态。
+    func installSwiftUIHost(
+        routeID: UUID,
+        hostToken: UUID,
+        onRequestDismiss: @escaping () -> Void,
+        onRequestRestore: @escaping () -> Void,
+        onRequestExternalAV: @escaping (StreamItem) -> Void,
+        onHostDismantled: @escaping () -> Void
+    ) {
+        swiftUIHostRouteID = routeID
+        swiftUIHostToken = hostToken
+        swiftUIRequestDismiss = onRequestDismiss
+        swiftUIRequestRestore = onRequestRestore
+        swiftUIRequestExternalAV = onRequestExternalAV
+        swiftUIHostDismantled = onHostDismantled
     }
 
-    /// KSME 系统恢复：重新 present 同一个控制器，成功呈现后恢复播放并回调系统 completion。
+    /// 系统恢复后同一 route 重新入栈并由新 host 取回控制器；尚未真正出现前不发系统 completion。
+    func didReattachSwiftUIHostAfterPictureInPicture(routeID: UUID, hostToken: UUID) {
+        guard swiftUIHostRouteID == routeID, swiftUIHostToken == hostToken else { return }
+        handedOffToPictureInPicture = false
+        normalDismissalInProgress = false
+    }
+
+    func isAwaitingSwiftUIRestoreAttachment(routeID: UUID) -> Bool {
+        awaitingSwiftUIRestoreCompletion && swiftUIHostRouteID == routeID
+    }
+
+    /// SwiftUI destination 移除时调用。PiP 已交页面外会话时不清理；其余关闭走既有终态。
+    func dismantleSwiftUIHost(routeID: UUID?, hostToken: UUID) {
+        guard let expected = swiftUIHostRouteID, let routeID, routeID == expected,
+              swiftUIHostToken == hostToken else { return }
+        guard !handedOffToPictureInPicture else { return }
+        if awaitingSwiftUIRestoreCompletion {
+            awaitingSwiftUIRestoreCompletion = false
+            AppLog.shared.log("直播 PiP 恢复界面完成 resumed=false：恢复页面未完成出现")
+            player.completePictureInPictureRestore(false)
+        }
+        normalDismissalInProgress = false
+        cleanupPlayerIfNeeded()
+        swiftUIHostDismantled?()
+    }
+
+    /// 系统 interactivePopGestureRecognizer 开始前询问：仅退出自动开启且设备支持 PiP 时接管。
+    func shouldInterceptSwiftUISystemEdgePop() -> Bool {
+        guard !didFinish, !handedOffToPictureInPicture, !awaitingSwiftUIRestoreCompletion else { return false }
+        let defaults = UserDefaults.standard
+        let exitAuto = defaults.object(forKey: "exitAutoPiP") == nil ? false : defaults.bool(forKey: "exitAutoPiP")
+        return exitAuto && player.pipSupported
+    }
+
+    func handleSwiftUISystemEdgeBack() {
+        guard shouldInterceptSwiftUISystemEdgePop() else { return }
+        AppLog.shared.log("直播页面接到系统左滑：按退出自动 PiP 路径处理")
+        handleBackButton()
+    }
+
+    // MARK: - 第三层：SwiftUI binding 驱动的 PiP 页面交接
+
+    /// 系统已确认 PiP 开始：交页面外会话持有，再通知 SwiftUI 把当前 route 置 nil。
+    private func detachPlayerPageToPictureInPicture() {
+        guard !didFinish, !normalDismissalInProgress,
+              let routeID = swiftUIHostRouteID,
+              let requestDismiss = swiftUIRequestDismiss else {
+            AppLog.shared.log("直播 PiP 退页失败：SwiftUI 宿主回调缺失")
+            return
+        }
+        handedOffToPictureInPicture = true
+        LivePictureInPictureSession.shared.adopt(controller: self, routeID: routeID)
+        AppLog.shared.log("直播 PiP 由 SwiftUI binding 退出当前 route：\(routeID.uuidString.prefix(8))")
+        requestDismiss()
+    }
+
+    /// KSME 系统恢复：通知父视图把同一 route 重新入栈，viewDidAppear 后才恢复播放并回调 completion。
     private func restorePlayerPageFromPictureInPicture(
         mode: UnifiedPictureInPictureController.StartMode
     ) {
-        let targetPlayer = player
         guard mode != .backgroundAutomatic else {
-            targetPlayer.completePictureInPictureRestore(true)
+            player.completePictureInPictureRestore(true)
             return
         }
-        let handled = LivePictureInPictureSession.shared.restore(controller: self) { [weak self] resumed in
-            let activePlayer = self?.player ?? targetPlayer
-            if resumed {
-                activePlayer.resumePlaybackAfterPictureInPicture()
-            }
-            AppLog.shared.log("直播 PiP 恢复界面完成 resumed=\(resumed)")
-            activePlayer.completePictureInPictureRestore(resumed)
+        guard let routeID = swiftUIHostRouteID,
+              LivePictureInPictureSession.shared.isHolding(self),
+              let requestRestore = swiftUIRequestRestore else {
+            AppLog.shared.log("直播 PiP 恢复失败：页面外会话或 SwiftUI 入栈回调缺失")
+            player.completePictureInPictureRestore(false)
+            return
         }
-        if !handled {
-            AppLog.shared.log("恢复界面完成 resumed=false：当前控制器不在页面外会话中")
-            targetPlayer.completePictureInPictureRestore(false)
-        }
+        awaitingSwiftUIRestoreCompletion = true
+        AppLog.shared.log("直播 PiP 恢复界面：请求 SwiftUI 重新入栈同一 route \(routeID.uuidString.prefix(8))")
+        requestRestore()
     }
 
     private func closeNormally() {
         guard !didFinish, !normalDismissalInProgress else { return }
         normalDismissalInProgress = true
-        // 先让系统开始 dismiss 动画，再在完成回调做播放器销毁/状态复位；
-        // 避免主线程同步清理拖住按钮高亮，造成返回“卡一下”和玻璃按钮停在放大态。
+        if let swiftUIRequestDismiss {
+            // SwiftUI pop 的 destination 真正移除时由 dismantle 调 cleanupPlayerIfNeeded()。
+            swiftUIRequestDismiss()
+            return
+        }
+        // 非 SwiftUI 宿主的安全回退（正常入口不会到这里）。
         dismiss(animated: true) { [weak self] in
             guard let self else { return }
             self.normalDismissalInProgress = false
@@ -647,6 +728,10 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
 
     private func switchToExternalAV(_ item: StreamItem) {
         cleanupPlayerIfNeeded()
+        if let swiftUIRequestExternalAV {
+            swiftUIRequestExternalAV(item)
+            return
+        }
         let external = onExternalAVSwitch
         dismiss(animated: true) {
             if let external {
@@ -876,11 +961,6 @@ private extension LiveUIKitPlayerController {
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
         pan.maximumNumberOfTouches = 1
         gestureLayer.addGestureRecognizer(pan)
-        let edgeBack = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(handleEdgeBack(_:)))
-        edgeBack.edges = .left
-        edgeBack.delegate = self
-        gestureLayer.addGestureRecognizer(edgeBack)
-
         spinner.color = .white
         spinner.hidesWhenStopped = true
         spinner.isUserInteractionEnabled = false
@@ -1288,60 +1368,6 @@ extension LiveUIKitPlayerController {
 
     @objc private func toggleBack() {
         handleBackButton()
-    }
-
-    /// 系统式左边缘交互式返回：began 记录起点、changed 跟手位移根视图、ended 按阈值完成或取消。
-    /// 与返回按钮、顶部下拉走同一退出路径（含退出自动画中画），无图标/文案提示。
-    /// 用 window 坐标取位移，避免 view 自身 transform 干扰；根视图位移不触碰 chrome 各自 transform。
-    @objc private func handleEdgeBack(_ gesture: UIScreenEdgePanGestureRecognizer) {
-        let window = gesture.view?.window
-        switch gesture.state {
-        case .began:
-            guard let window else { return }
-            edgeDismissStartX = gesture.location(in: window).x
-            edgeDismissProgress = 0
-        case .changed:
-            guard let window, let startX = edgeDismissStartX else { return }
-            let dx = gesture.location(in: window).x - startX
-            guard dx > 0 else { return }
-            edgeDismissProgress = EdgeDismissController.progress(
-                translationX: dx, width: max(1, window.bounds.width))
-            view.transform = CGAffineTransform(translationX: dx, y: 0)
-        case .ended:
-            guard let startX = edgeDismissStartX else { return }
-            edgeDismissStartX = nil
-            let dx = window.map { gesture.location(in: $0).x - startX } ?? 0
-            let velocity = gesture.velocity(in: gesture.view).x
-            let complete = EdgeDismissController.shouldComplete(
-                progress: edgeDismissProgress, velocityX: velocity, translationX: dx)
-            if complete {
-                AppLog.shared.log("左边缘右滑返回完成 progress=\(String(format: "%.2f", edgeDismissProgress))")
-                // 归位后交给系统退出动画：直播页可能与 KSPlayer 退出型 PiP 交叉，
-                // 根视图位移若残留会污染 PiP 恢复后重新 present 的同一 VC。
-                view.transform = .identity
-                edgeDismissProgress = 0
-                handleBackButton()
-            } else {
-                UIView.animate(withDuration: EdgeDismissController.completionDuration,
-                               delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
-                    self.view.transform = .identity
-                }
-                edgeDismissProgress = 0
-            }
-        case .cancelled, .failed:
-            edgeDismissStartX = nil
-            edgeDismissProgress = 0
-            view.transform = .identity
-        default:
-            break
-        }
-    }
-
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        // 边缘返回与画面 pan/tap 共存；边缘窄带内 pan 的 zone 判定为 none，不会重复触发动作。
-        gestureRecognizer is UIScreenEdgePanGestureRecognizer
-            || otherGestureRecognizer is UIScreenEdgePanGestureRecognizer
     }
 
     @objc private func reconnectStream() {
