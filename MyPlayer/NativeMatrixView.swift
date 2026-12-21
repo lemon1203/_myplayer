@@ -90,6 +90,10 @@ final class NativeMatrixBoard: ObservableObject {
     }
 
     func attach(_ item: StreamItem, to index: Int) {
+        guard StreamRouting.isNativeLive(item.url) else {
+            AppLog.shared.log("矩阵仅支持 RTMP／RTMPS／HTTP-FLV 直播源，拒绝其他链接")
+            return
+        }
         detach(index)
         AppLog.shared.log("矩阵添加：格 \(index + 1)，scope=\(libraryScope == .hidden ? "hidden" : "normal")，条目 isHidden=\(item.isHidden)")
         mutedCells.remove(index)
@@ -1018,7 +1022,7 @@ struct NativeMatrixView: View {
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 14),
                                         GridItem(.flexible(), spacing: 14)],
                               spacing: 14) {
-                        ForEach(store.items(in: board.libraryScope)) { item in
+                        ForEach(store.items(in: board.libraryScope).filter { matrixSourceEligible($0) }) { item in
                             pickerCard(item, index: index)
                         }
                     }
@@ -1043,7 +1047,7 @@ struct NativeMatrixView: View {
             }
             .preferredColorScheme(tm.preferredColorScheme)
             .onAppear {
-                let candidates = store.items(in: board.libraryScope)
+                let candidates = store.items(in: board.libraryScope).filter { matrixSourceEligible($0) }
                 AppLog.shared.log("矩阵选源：scope=\(board.libraryScope == .hidden ? "hidden" : "normal")，候选 \(candidates.count) 条（隐藏 \(candidates.filter(\.isHidden).count)）")
                 pickerNoticeTask?.cancel()
                 pickerNoticeTask = nil
@@ -1062,6 +1066,11 @@ struct NativeMatrixView: View {
             return slot
         }
         .sorted()
+    }
+
+    /// 矩阵每个格子是独立 KSME 原生直播连接；HLS／普通点播仍走 AVStreamView，不能放入矩阵。
+    private func matrixSourceEligible(_ item: StreamItem) -> Bool {
+        StreamRouting.isNativeLive(item.url)
     }
 
     private func assignedHint(_ slots: [Int]) -> String {
@@ -1138,28 +1147,4 @@ struct NativeMatrixView: View {
 /// 矩阵格子索引（给 sheet(item:) 用，避免给 Int 加全局 conformance）
 struct SlotIndex: Identifiable {
     let id: Int
-}
-
-/// 矩阵格子点进去的单播页包装：
-/// 进入时把 player 的渲染目标切到本页专用 view，
-/// 退出时切回矩阵的格子 view —— 两者互不转移，返回后矩阵格不空白。
-struct MatrixDetailView: View {
-    let item: StreamItem
-    let player: LivePlayer
-    let board: NativeMatrixBoard
-    let slot: Int
-    let onItemChanged: (StreamItem) -> Void
-
-    @State private var detailView = SBDisplayView()
-
-    var body: some View {
-        LiveStreamView(item: item, adopting: player, displayOverride: detailView,
-                       onItemChanged: onItemChanged)
-            .onAppear { player.bindDisplayView(detailView) }
-            .onDisappear {
-                if let cellView = board.cellViews[slot] {
-                    player.bindDisplayView(cellView)
-                }
-            }
-    }
 }

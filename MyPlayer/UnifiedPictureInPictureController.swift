@@ -2,7 +2,7 @@ import AVFoundation
 import AVKit
 import Foundation
 
-/// 直播非 KS 后端与录屏回放共用的系统 PiP 生命周期管理器（统一方案第一层）。
+/// KSME 直播与录屏回放共用的系统 PiP 生命周期管理器。
 ///
 /// 只管理 `AVPictureInPictureController`：内容源、自动启动旗标、启动重试／超时、
 /// 回调与页面外保活持有。呈现方式、转场和播放内核仍归各自页面与播放器所有。
@@ -14,7 +14,6 @@ final class UnifiedPictureInPictureController {
     enum Page: String {
         case recordingPlayback = "录屏回放"
         case liveKSME = "直播KSME"
-        case liveNonKS = "直播非KS"
     }
 
     enum StartMode: String {
@@ -26,28 +25,6 @@ final class UnifiedPictureInPictureController {
     enum Source {
         case playerLayer(AVPlayerLayer)
         case sampleBufferDisplayLayer(AVSampleBufferDisplayLayer)
-    }
-
-    /// 仅 sampleBufferDisplayLayer 内容源使用；录屏回放的 AVPlayerLayer 不消费。
-    struct SampleBufferPlayback {
-        /// 用户在系统小窗点播放／暂停时同步回播放器。
-        let setPlaying: (Bool) -> Void
-        /// 系统查询当前是否暂停。
-        let isPaused: () -> Bool
-        /// 可选：保留 KSME 原生代理的时间范围语义；旧非 KS 不传则沿用原无限区间。
-        var timeRange: (() -> CMTimeRange)?
-        /// 可选：与 KSME 原生代理一致，不因背景播放禁止音频。
-        var shouldProhibitBackgroundAudioPlayback: (() -> Bool)?
-
-        init(setPlaying: @escaping (Bool) -> Void,
-             isPaused: @escaping () -> Bool,
-             timeRange: (() -> CMTimeRange)? = nil,
-             shouldProhibitBackgroundAudioPlayback: (() -> Bool)? = nil) {
-            self.setPlaying = setPlaying
-            self.isPaused = isPaused
-            self.timeRange = timeRange
-            self.shouldProhibitBackgroundAudioPlayback = shouldProhibitBackgroundAudioPlayback
-        }
     }
 
     // MARK: 调用方观察点（均在主线程回调）
@@ -73,9 +50,7 @@ final class UnifiedPictureInPictureController {
     private var source: Source?
     private let page: Page
     private let logger: (String) -> Void
-    private let sampleBufferPlayback: SampleBufferPlayback?
-    /// KSME 直接复用原 KSMEPlayer 作为系统 playbackDelegate（与已验证可自动 PiP 的原生路径一致）；
-    /// 旧非 KS 仍用本管理器的 Delegate 转发闭包。
+    /// KSME 直接复用原 KSMEPlayer 作为系统 sampleBuffer playbackDelegate。
     private let externalPlaybackDelegate: AVPictureInPictureSampleBufferPlaybackDelegate?
 
     private var pendingStartMode: StartMode?
@@ -101,13 +76,11 @@ final class UnifiedPictureInPictureController {
 
     init(page: Page,
          log: @escaping (String) -> Void,
-         sampleBufferPlayback: SampleBufferPlayback? = nil,
          externalPlaybackDelegate: AVPictureInPictureSampleBufferPlaybackDelegate? = nil,
          retriesAfterFailure: Bool = false,
          cancelsUnexpectedAutomaticStart: Bool = false) {
         self.page = page
         self.logger = log
-        self.sampleBufferPlayback = sampleBufferPlayback
         self.externalPlaybackDelegate = externalPlaybackDelegate
         self.retriesAfterFailure = retriesAfterFailure
         self.cancelsUnexpectedAutomaticStart = cancelsUnexpectedAutomaticStart
@@ -143,13 +116,13 @@ final class UnifiedPictureInPictureController {
                 return true
             }
             guard case .sampleBufferDisplayLayer(let layer) = newSource,
-                  let delegate else {
+                  let playbackDelegate = externalPlaybackDelegate else {
                 log(nil, "控制器复用失败：仅 sampleBuffer 内容源支持切换显示层")
                 return false
             }
             let content = AVPictureInPictureController.ContentSource(
                 sampleBufferDisplayLayer: layer,
-                playbackDelegate: externalPlaybackDelegate ?? delegate)
+                playbackDelegate: playbackDelegate)
             controller.contentSource = content
             controller.requiresLinearPlayback = requiresLinearPlayback
             controller.canStartPictureInPictureAutomaticallyFromInline = canStartAutomatically
@@ -160,16 +133,19 @@ final class UnifiedPictureInPictureController {
 
         let newDelegate = Delegate()
         newDelegate.manager = self
-        newDelegate.sampleBufferPlayback = sampleBufferPlayback
 
         let created: AVPictureInPictureController?
         switch newSource {
         case .playerLayer(let layer):
             created = AVPictureInPictureController(playerLayer: layer)
         case .sampleBufferDisplayLayer(let layer):
+            guard let playbackDelegate = externalPlaybackDelegate else {
+                log(nil, "控制器创建失败：sampleBuffer 缺少 playback delegate")
+                return false
+            }
             let content = AVPictureInPictureController.ContentSource(
                 sampleBufferDisplayLayer: layer,
-                playbackDelegate: externalPlaybackDelegate ?? newDelegate)
+                playbackDelegate: playbackDelegate)
             created = AVPictureInPictureController(contentSource: content)
         }
         guard let created else {
@@ -407,14 +383,6 @@ final class UnifiedPictureInPictureController {
         completion(true)
     }
 
-    fileprivate func handleSampleBufferSetPlaying(_ playing: Bool) {
-        sampleBufferPlayback?.setPlaying(playing)
-    }
-
-    fileprivate func handleSampleBufferIsPaused() -> Bool {
-        sampleBufferPlayback?.isPaused() ?? false
-    }
-
     // MARK: 工具
 
     private func incomingStartMode() -> StartMode {
@@ -456,11 +424,8 @@ final class UnifiedPictureInPictureController {
 
     // MARK: 系统代理
 
-    private final class Delegate: NSObject,
-                                  AVPictureInPictureControllerDelegate,
-                                  AVPictureInPictureSampleBufferPlaybackDelegate {
+    private final class Delegate: NSObject, AVPictureInPictureControllerDelegate {
         weak var manager: UnifiedPictureInPictureController?
-        var sampleBufferPlayback: SampleBufferPlayback?
 
         // MARK: AVPictureInPictureControllerDelegate
 
@@ -519,54 +484,5 @@ final class UnifiedPictureInPictureController {
             }
         }
 
-        // MARK: AVPictureInPictureSampleBufferPlaybackDelegate
-        // 与改造前直播非 KS 代理保持一致：线性直播、无跳过、无额外时间轴。
-
-        func pictureInPictureController(
-            _ pictureInPictureController: AVPictureInPictureController,
-            setPlaying playing: Bool
-        ) {
-            guard let target = manager else { return }
-            UnifiedPictureInPictureController.onMain { [weak target] in
-                target?.handleSampleBufferSetPlaying(playing)
-                target?.controller?.invalidatePlaybackState()
-            }
-        }
-
-        func pictureInPictureControllerTimeRangeForPlayback(
-            _ pictureInPictureController: AVPictureInPictureController
-        ) -> CMTimeRange {
-            sampleBufferPlayback?.timeRange?()
-                ?? CMTimeRange(start: .zero, duration: .positiveInfinity)
-        }
-
-        func pictureInPictureControllerIsPlaybackPaused(
-            _ pictureInPictureController: AVPictureInPictureController
-        ) -> Bool {
-            guard let target = manager else { return false }
-            return Thread.isMainThread
-                ? target.handleSampleBufferIsPaused()
-                : (sampleBufferPlayback?.isPaused() ?? false)
-        }
-
-        func pictureInPictureController(
-            _ pictureInPictureController: AVPictureInPictureController,
-            didTransitionToRenderSize newRenderSize: CMVideoDimensions
-        ) {}
-
-        func pictureInPictureController(
-            _ pictureInPictureController: AVPictureInPictureController,
-            skipByInterval skipInterval: CMTime,
-            completion completionHandler: @escaping () -> Void
-        ) {
-            // 直播为线性内容，管理器不提供跳转；与旧非 KS 代理一致立即完成。
-            completionHandler()
-        }
-
-        func pictureInPictureControllerShouldProhibitBackgroundAudioPlayback(
-            _ pictureInPictureController: AVPictureInPictureController
-        ) -> Bool {
-            sampleBufferPlayback?.shouldProhibitBackgroundAudioPlayback?() ?? false
-        }
     }
 }

@@ -183,8 +183,6 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
         self.libraryScope = libraryScope
         AppLog.shared.log("单播控制器：scope=\(libraryScope == .hidden ? "hidden" : "normal")，当前 isHidden=\(item.isHidden)")
         let resolvedPlayer = player ?? LivePlayer()
-        // 第三层：正常 UIKit 页都由 SwiftUI 宿主承载，PiP 退页／保活语义与之前 UIKit 模态页一致。
-        resolvedPlayer.pipPopsPlayerPage = true
         self.player = resolvedPlayer
         self.ownsPlayer = player == nil
         self.externalDisplay = externalDisplay
@@ -259,7 +257,6 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
             return
         }
         didStartPlayback = true
-        configureCoverCaptureRule()
         startUITimer()
         let defaults = UserDefaults.standard
         let savedRate = defaults.object(forKey: "livePlaybackRate") == nil
@@ -291,8 +288,6 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
         player.setFillMode(fillMode)
         player.setRate(playbackRate)
         if ownsPlayer {
-            // 只有真实 UIViewController 模态页才启用 KSPlayer 的 UIKit 导航型 PiP。
-            player.pipPopsPlayerPage = true
             if let url = URL(string: current.url) {
                 player.start(url: url)
             } else {
@@ -501,15 +496,6 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
                 guard let message, !message.isEmpty else { return }
                 self?.showToast(message, seconds: 3)
             }
-    }
-
-    private func configureCoverCaptureRule() {
-        let defaults = UserDefaults.standard
-        let showCover = defaults.object(forKey: "showCover") == nil ? true : defaults.bool(forKey: "showCover")
-        let autoUpdate = defaults.object(forKey: "autoUpdateCover") == nil ? false : defaults.bool(forKey: "autoUpdateCover")
-        let hasCustom = current.coverImage?.isEmpty == false
-        let hasLocal = current.localCoverURL != nil
-        player.allowCoverCapture = showCover && !hasCustom && (autoUpdate || !hasLocal)
     }
 
     private func handlePlayerState(_ state: LivePlayer.State, detail: String?) {
@@ -1277,7 +1263,7 @@ extension LiveUIKitPlayerController {
     private var liveTimeText: String {
         // 真机已证实 currentPlaybackTime 从打开链接起算；胶囊改取同一主时钟未减 start_time 的原始值，
         // 其是否等于 iPlayer 的“开播时间”由同一份日志/调试面板中的 raw、origin、relative 对照确认。
-        let raw = player.isKSBackend ? player.rawMediaClockTime : player.elapsedSeconds
+        let raw = player.rawMediaClockTime
         guard raw.isFinite else { return "00:00" }
         let n = max(0, Int(raw))
         if n >= 3600 {
@@ -2185,9 +2171,7 @@ extension LiveUIKitPlayerController {
         rows.append(("首帧 / 重连", "\(m.firstFrameMs) ms / \(m.retries) 次"))
         rows.append(("帧率 / 码率", String(format: "%.1f fps / %.0f KB/s", fps, m.kbps)))
         rows.append(("解码 / 音频错误", "\(m.decodeErrors) / \(m.audioDecodeFails)"))
-        if player.isKSBackend {
-            rows.append(("原始 / 相对时钟", String(format: "%.3f s / %.3f s", player.rawMediaClockTime, player.playbackTime)))
-        }
+        rows.append(("原始 / 相对时钟", String(format: "%.3f s / %.3f s", player.rawMediaClockTime, player.playbackTime)))
         if let memory = debugMemoryMB() {
             rows.append(("内存占用", "\(memory.used) MB 已用 · \(memory.available) MB 可用"))
         }
