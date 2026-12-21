@@ -13,6 +13,7 @@ final class UnifiedPictureInPictureController {
 
     enum Page: String {
         case recordingPlayback = "录屏回放"
+        case liveKSME = "直播KSME"
         case liveNonKS = "直播非KS"
     }
 
@@ -33,6 +34,20 @@ final class UnifiedPictureInPictureController {
         let setPlaying: (Bool) -> Void
         /// 系统查询当前是否暂停。
         let isPaused: () -> Bool
+        /// 可选：保留 KSME 原生代理的时间范围语义；旧非 KS 不传则沿用原无限区间。
+        var timeRange: (() -> CMTimeRange)?
+        /// 可选：与 KSME 原生代理一致，不因背景播放禁止音频。
+        var shouldProhibitBackgroundAudioPlayback: (() -> Bool)?
+
+        init(setPlaying: @escaping (Bool) -> Void,
+             isPaused: @escaping () -> Bool,
+             timeRange: (() -> CMTimeRange)? = nil,
+             shouldProhibitBackgroundAudioPlayback: (() -> Bool)? = nil) {
+            self.setPlaying = setPlaying
+            self.isPaused = isPaused
+            self.timeRange = timeRange
+            self.shouldProhibitBackgroundAudioPlayback = shouldProhibitBackgroundAudioPlayback
+        }
     }
 
     // MARK: 调用方观察点（均在主线程回调）
@@ -47,6 +62,10 @@ final class UnifiedPictureInPictureController {
     /// 立即且仅一次传 `true`（与改造前录屏回放行为一致），避免恢复灰底转圈。
     var onRestore: (() -> Void)?
 
+    /// 第二层：KSME 页面恢复。管理器暂存系统 completion，等页面重新呈现后由调用方
+    /// 通过 `completeRestore(_:)` 交回；设置后优先于 `onRestore`。
+    var onRestoreNeedsCompletion: ((StartMode) -> Void)?
+
     // MARK: 状态
 
     private(set) var controller: AVPictureInPictureController?
@@ -60,10 +79,15 @@ final class UnifiedPictureInPictureController {
     private var activeMode: StartMode?
     private var startAccepted = false
     private var automaticStartEnabled = false
+    private let retriesAfterFailure: Bool
+    private let cancelsUnexpectedAutomaticStart: Bool
+    private var lastStartError: String?
+    private var startDeadline: Date?
 
     /// 每次请求／取消／超时递增；队列里过期的重试任务据此自行作废。
     private var startToken = 0
     private var startTask: DispatchWorkItem?
+    private var pendingRestoreCompletion: ((Bool) -> Void)?
 
     /// 退出型 PiP 期间由管理器而不是页面强持有；didStop 后由调用方释放。
     private var pageExitOwner: AnyObject?
@@ -74,10 +98,14 @@ final class UnifiedPictureInPictureController {
 
     init(page: Page,
          log: @escaping (String) -> Void,
-         sampleBufferPlayback: SampleBufferPlayback? = nil) {
+         sampleBufferPlayback: SampleBufferPlayback? = nil,
+         retriesAfterFailure: Bool = false,
+         cancelsUnexpectedAutomaticStart: Bool = false) {
         self.page = page
         self.logger = log
         self.sampleBufferPlayback = sampleBufferPlayback
+        self.retriesAfterFailure = retriesAfterFailure
+        self.cancelsUnexpectedAutomaticStart = cancelsUnexpectedAutomaticStart
     }
 
     // MARK: 只读状态
@@ -85,6 +113,8 @@ final class UnifiedPictureInPictureController {
     var hasController: Bool { controller != nil }
     var isActive: Bool { controller?.isPictureInPictureActive == true }
     var isPossible: Bool { controller?.isPictureInPicturePossible == true }
+    /// didStart 已置位且 didStop 尚未清空时非空；页面交接以管理器事件状态为准。
+    var activeStartMode: StartMode? { activeMode }
 
     // MARK: 创建 / 重绑 / 自动启动
 
@@ -177,6 +207,8 @@ final class UnifiedPictureInPictureController {
         pendingStartMode = mode
         let token = startToken
         let deadline = Date().addingTimeInterval(Self.startWindow)
+        startDeadline = deadline
+        lastStartError = nil
         log(mode, "请求 possible=\(controller.isPictureInPicturePossible)")
         attemptStart(token: token, deadline: deadline)
         return true
@@ -188,6 +220,8 @@ final class UnifiedPictureInPictureController {
         startTask = nil
         startAccepted = false
         pendingStartMode = nil
+        startDeadline = nil
+        lastStartError = nil
     }
 
     func stop() {
@@ -195,6 +229,18 @@ final class UnifiedPictureInPictureController {
         guard let controller, controller.isPictureInPictureActive else { return }
         log(activeMode ?? currentImplicitMode(), "请求停止")
         controller.stopPictureInPicture()
+    }
+
+    /// 页面内播放／暂停后让系统小窗重新查询外部播放代理的播放状态。
+    func invalidatePlaybackState() {
+        controller?.invalidatePlaybackState()
+    }
+
+    /// 与 `onRestoreNeedsCompletion` 配套：由页面在重新呈现完成后调用，仅第一次生效。
+    func completeRestore(_ resumed: Bool) {
+        guard let completion = pendingRestoreCompletion else { return }
+        pendingRestoreCompletion = nil
+        completion(resumed)
     }
 
     // MARK: 页面外保活
@@ -228,7 +274,10 @@ final class UnifiedPictureInPictureController {
             startAccepted = false
             startTask = nil
             startToken &+= 1
-            log(mode, "启动超时 window=\(Int(Self.startWindow))s")
+            let reason = lastStartError.map { " lastError=\($0)" } ?? ""
+            startDeadline = nil
+            lastStartError = nil
+            log(mode, "启动超时 window=\(Int(Self.startWindow))s\(reason)")
             onStartTimedOut?(mode)
             return
         }
@@ -249,6 +298,15 @@ final class UnifiedPictureInPictureController {
     // MARK: Delegate 事件（由 Delegate 切回主线程）
 
     fileprivate func handleWillStart() {
+        if cancelsUnexpectedAutomaticStart, !automaticStartEnabled,
+           pendingStartMode == nil, activeMode == nil {
+            // 与旧 KSPlayerLayer.willStart 一致：App 关闭后台自动且不是用户入口发起的系统自动 PiP，
+            // 在窗口出现前取消；不能误标为 manual 并继续页面恢复。
+            startAccepted = false
+            log(nil, "取消未授权的系统自动 PiP：后台自动关闭且无手动请求")
+            controller?.stopPictureInPicture()
+            return
+        }
         startAccepted = true
         startTask?.cancel()
         startTask = nil
@@ -258,10 +316,18 @@ final class UnifiedPictureInPictureController {
     }
 
     fileprivate func handleDidStart() {
+        if cancelsUnexpectedAutomaticStart, !automaticStartEnabled,
+           pendingStartMode == nil, activeMode == nil {
+            log(nil, "系统自动 PiP 已开始但后台自动关闭，立即请求停止")
+            controller?.stopPictureInPicture()
+            return
+        }
         let mode = incomingStartMode()
         startAccepted = true
         activeMode = mode
         pendingStartMode = nil
+        startDeadline = nil
+        lastStartError = nil
         startTask?.cancel()
         startTask = nil
         log(mode, "已开始")
@@ -269,9 +335,33 @@ final class UnifiedPictureInPictureController {
     }
 
     fileprivate func handleFailed(_ message: String) {
+        if cancelsUnexpectedAutomaticStart, !automaticStartEnabled,
+           pendingStartMode == nil, activeMode == nil {
+            log(nil, "忽略系统自动 PiP 的失败回执：App 未开启且无手动请求")
+            return
+        }
         let mode = pendingStartMode ?? currentImplicitMode()
+        if retriesAfterFailure, pendingStartMode != nil,
+           let startDeadline, Date() < startDeadline {
+            // 与 KSPlayer 原 KSPicture.noteStartAttemptFailed 一致：系统可先拒绝一次，
+            // 在同一个 5s 工程窗口内继续等待 possible 后重试；willStart 才算受理。
+            startAccepted = false
+            lastStartError = message
+            log(mode, "启动失败 error=\(message) 继续重试")
+            if startTask == nil {
+                let token = startToken
+                let task = DispatchWorkItem { [weak self] in
+                    self?.attemptStart(token: token, deadline: startDeadline)
+                }
+                startTask = task
+                DispatchQueue.main.asyncAfter(deadline: .now() + Self.startRetryInterval, execute: task)
+            }
+            return
+        }
         startAccepted = false
         pendingStartMode = nil
+        startDeadline = nil
+        lastStartError = nil
         startTask?.cancel()
         startTask = nil
         log(mode, "启动失败 error=\(message)")
@@ -280,6 +370,11 @@ final class UnifiedPictureInPictureController {
 
     fileprivate func handleDidStop() {
         let mode = activeMode ?? currentImplicitMode()
+        if let pending = pendingRestoreCompletion {
+            // 系统已结束 PiP 却还没等到页面恢复：清掉悬挂回调，防止管理器永久保留系统 completion。
+            pendingRestoreCompletion = nil
+            pending(false)
+        }
         startAccepted = false
         pendingStartMode = nil
         startTask?.cancel()
@@ -290,7 +385,17 @@ final class UnifiedPictureInPictureController {
     }
 
     fileprivate func handleRestore(_ completion: @escaping (Bool) -> Void) {
-        log(activeMode ?? currentImplicitMode(), "恢复界面请求")
+        let mode = activeMode ?? currentImplicitMode()
+        log(mode, "恢复界面请求")
+        if let onRestoreNeedsCompletion {
+            guard pendingRestoreCompletion == nil else {
+                completion(false)
+                return
+            }
+            pendingRestoreCompletion = completion
+            onRestoreNeedsCompletion(mode)
+            return
+        }
         onRestore?()
         completion(true)
     }
@@ -424,7 +529,8 @@ final class UnifiedPictureInPictureController {
         func pictureInPictureControllerTimeRangeForPlayback(
             _ pictureInPictureController: AVPictureInPictureController
         ) -> CMTimeRange {
-            CMTimeRange(start: .zero, duration: .positiveInfinity)
+            sampleBufferPlayback?.timeRange?()
+                ?? CMTimeRange(start: .zero, duration: .positiveInfinity)
         }
 
         func pictureInPictureControllerIsPlaybackPaused(
@@ -446,7 +552,14 @@ final class UnifiedPictureInPictureController {
             skipByInterval skipInterval: CMTime,
             completion completionHandler: @escaping () -> Void
         ) {
+            // 直播为线性内容，管理器不提供跳转；与旧非 KS 代理一致立即完成。
             completionHandler()
+        }
+
+        func pictureInPictureControllerShouldProhibitBackgroundAudioPlayback(
+            _ pictureInPictureController: AVPictureInPictureController
+        ) -> Bool {
+            sampleBufferPlayback?.shouldProhibitBackgroundAudioPlayback?() ?? false
         }
     }
 }

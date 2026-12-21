@@ -56,8 +56,11 @@ final class LivePlayer: NSObject {
     var onFirstFrame: (() -> Void)?
     /// 宿主自己的真实首帧观察者（矩阵格封面占位用）；与 onFirstFrame 并行通知，不会被领养单播控制器覆盖。
     var onFirstFrameObserver: (() -> Void)?
-    var onPictureInPictureStarted: (() -> Void)?
+    var onPictureInPictureStarted: ((UnifiedPictureInPictureController.StartMode) -> Void)?
     var onPictureInPictureFailed: ((String) -> Void)?
+    var onPictureInPictureStopped: (() -> Void)?
+    /// 第二层：系统恢复 PiP 时由页面重建 UI，完成后调用 `completePictureInPictureRestore`。
+    var onPictureInPictureRestore: ((UnifiedPictureInPictureController.StartMode) -> Void)?
     /// 后台播放保活关闭且没有 PiP 接管时，由播放器通知宿主页面立即关闭。
     var onBackgroundStop: (() -> Void)?
 
@@ -81,10 +84,10 @@ final class LivePlayer: NSObject {
     /// 当前播放后端。KSMEPlayer spike 通过后默认切到新内核；旧内核保留为 rollback。
     private enum Backend { case legacy, ksme }
     private var backend: Backend = .legacy
-    private lazy var ksAdapter = KSMEPlayerAdapter()
+    lazy var ksAdapter = KSMEPlayerAdapter()
     static var useKSMEPlayerForNativeLive = true
-    /// 纯 UIKit 播放页由 KSPlayer 原生 true 路径负责 PiP 的 pop/dismiss 与恢复；
-    /// SwiftUI 矩阵领养页保持 false（默认），两条路线不混用。
+    /// 第二层：仅表示“由 App 的 UIKit 播放页承载，页面外会话负责宿主持有”，不再交给 KSPlayer 原生 pop/present。
+    /// 旧 SwiftUI 入口保持 false（默认），由统一管理器直接强持有 player。
     var pipPopsPlayerPage = false
     var isKSBackend: Bool { backend == .ksme }
     /// 当前画面填充方式，bindDisplayView 后需要重新应用到新 layer。
@@ -323,7 +326,6 @@ final class LivePlayer: NSObject {
     }
 
     private func isPictureInPictureActiveForBackground() -> Bool {
-        if backend == .ksme { return ksAdapter.isPictureInPictureActive }
         return pipManager?.isActive == true
     }
 
@@ -331,7 +333,6 @@ final class LivePlayer: NSObject {
         let d = UserDefaults.standard
         let auto = d.object(forKey: "backgroundAutoPiP") == nil ? false : d.bool(forKey: "backgroundAutoPiP")
         guard auto, pipSupported else { return false }
-        if backend == .ksme { return true }
         return pipManager?.hasController == true
     }
 
@@ -438,6 +439,9 @@ final class LivePlayer: NSObject {
                 guard let self else { return }
                 self.ksAdapter.bindDisplayView(view)
                 self.ksAdapter.applyFillMode(self.currentGravity)
+                // 第二层：实际显示层通常在 MetalPlayView 内保持不变；若管理器已存在，
+                // 仍按当前真实层核对一次，避免矩阵↔单播切换后绑定到过期内容源。
+                if self.pipManager != nil { _ = self.preparePictureInPicture() }
             }
             return
         }
@@ -569,7 +573,6 @@ final class LivePlayer: NSObject {
     }
 
     private func configureKSAdapter() {
-        ksAdapter.usesNavigationPiP = pipPopsPlayerPage
         ksAdapter.playbackRate = requestedPlaybackRate
         ksAdapter.onState = { [weak self] s, d in self?.setState(s, d) }
         ksAdapter.onStats = { [weak self] fps, bytes in
@@ -606,35 +609,9 @@ final class LivePlayer: NSObject {
             self.recorder.onFinish?(url, seconds, failure)
             self.onRecordingResult?(url, seconds, failure)
         }
-        ksAdapter.onPictureInPictureStarted = { [weak self] in
-            guard let self else { return }
-            self.handlePictureInPictureStartedForBackgroundPolicy()
-            // 原生 PiP 由 KSPictureInPictureController.start(view:) 负责 dismiss UIKit 宿主；
-            // 这里只强持有播放器，页面消失时 LiveStreamView 凭 pipExitRequested 不 stop。
-            LivePlayer.pipRetainedPlayer = self
-            self.onPictureInPictureStarted?()
-        }
-        ksAdapter.onPictureInPictureStopped = { [weak self] in
-            guard let self else { return }
-            // PiP 结束不要 stop 播放器：KSPlayer 恢复播放页时也是 active true→false，
-            // 此时 stop 会让刚恢复的页面黑屏且状态错乱。
-            // 只释放额外的强引用：若页面已被 KSPlayer 恢复，ctl 持有播放器继续播；
-            // 若页面没恢复，失去强引用后播放器 deinit 会自行 stop。
-            if LivePlayer.pipRetainedPlayer === self {
-                LivePlayer.pipRetainedPlayer = nil
-            }
-        }
-        ksAdapter.onPictureInPictureFailed = { [weak self] message in
-            guard let self else { return }
-            DispatchQueue.main.async {
-                if LivePlayer.pipRetainedPlayer === self {
-                    LivePlayer.pipRetainedPlayer = nil
-                }
-                AppLog.shared.log(message)
-                StreamStore.shared.presentFeedback(message)
-                HUD.shared.show(message, seconds: 3)
-                self.onPictureInPictureFailed?(message)
-            }
+        // 第二层：KSPlayer 内置 PiP 的回调链不再启用；显示层可用／替换由适配器通知统一管理器。
+        ksAdapter.onPictureInPictureDisplayLayerChanged = { [weak self] in
+            self?.pictureInPictureDisplayLayerDidChange()
         }
     }
 
@@ -652,13 +629,16 @@ final class LivePlayer: NSObject {
 
     func ksApplyFillMode(_ gravity: AVLayerVideoGravity) { ksAdapter.applyFillMode(gravity) }
 
-    func ksStartPiP() {
-        // 矩阵领养页可能在播放已经开始后才切到纯 UIKit 宿主，这里按当前宿主重新同步 KSPlayer 的 PiP 导航模式。
-        ksAdapter.usesNavigationPiP = pipPopsPlayerPage
-        ksAdapter.setPictureInPicture(true)
+    /// 第二层：系统恢复 KSME 的 PiP 后，由 App 让原 KSMEPlayer 继续播放。
+    /// 与旧 KSPicture 恢复时调用 KSPlayerLayer.play() 的效果一致，不重建播放器或音频引擎。
+    func resumePlaybackAfterPictureInPicture() {
+        guard isKSBackend else { return }
+        ksAdapter.pictureInPictureSetPlaying(true)
     }
 
-    func ksStopPiP() { ksAdapter.setPictureInPicture(false) }
+    func completePictureInPictureRestore(_ resumed: Bool) {
+        pipManager?.completeRestore(resumed)
+    }
 
     /// 同一播放器切源 / 重连启动前清掉上一路流的状态，避免旧画面、旧计时、旧音频格式串味。
     private func resetForNewStream() {
@@ -833,6 +813,13 @@ final class LivePlayer: NSObject {
         LivePlayer.stopSeq += 1
         AppLog.shared.log("stop 第\(LivePlayer.stopSeq)次")
         if backend == .ksme {
+            // 第二层：已接统一管理器。正常 UIKit 页由页面外会话持有控制器，管理器不额外持有 owner；
+            // 关闭小窗后控制器释放才走到这里。旧非 UIKit 入口由管理器强持有，didStop 后释放再停流。
+            if let manager = pipManager, manager.retainsPageExit(owner: self) != true {
+                manager.stop()
+                // 显式在 PiP 仍 active 时 stop 同一 player：保留管理器到系统 didStop，避免 weak delegate 提前失效。
+                if !manager.isActive { pipManager = nil }
+            }
             if LivePlayer.pipRetainedPlayer === self { LivePlayer.pipRetainedPlayer = nil }
             ksAdapter.stop()
             running = false
@@ -862,9 +849,9 @@ final class LivePlayer: NSObject {
         client = nil
         if recorder.isRecording { recorder.stop() }
         recordStartedAt = nil
-        if pipManager?.retainsPageExit(owner: self) != true {
-            pipManager?.stop()
-            pipManager = nil
+        if let manager = pipManager, manager.retainsPageExit(owner: self) != true {
+            manager.stop()
+            if !manager.isActive { pipManager = nil }
         }
         teardownVideo()
         teardownAudio()

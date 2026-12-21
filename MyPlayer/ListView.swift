@@ -699,7 +699,7 @@ struct MediaView: View {
                     StreamProbe.probe(item.url) { ok in
                         if !ok { flash("地址暂时连不上，仍尝试播放") }
                         if route.isNativeLive {
-                            // 正常直播：纯 UIKit 播放页模态呈现，KSPlayer 原生 true 路径负责 PiP pop/dismiss/present。
+                            // 正常直播：纯 UIKit 播放页模态呈现；第二层起 PiP 由统一管理器＋App 页面会话负责退页／恢复。
                             LiveUIKitPresenter.present(item: item, store: store, scope: playbackScope)
                         } else {
                             playingAV = item

@@ -130,24 +130,72 @@ extension LivePlayer {
         AVPictureInPictureController.isPictureInPictureSupported()
     }
 
-    /// 直播非 KS 后端的统一管理器入口：回调适配 LivePlayer 既有行为，系统生命周期归管理器。
-    private func ensureNonKSPictureInPictureManager() -> UnifiedPictureInPictureController {
-        if let existing = pipManager { return existing }
+    private func backgroundAutoPiPPreference() -> Bool {
+        let d = UserDefaults.standard
+        return d.object(forKey: "backgroundAutoPiP") == nil
+            ? false : d.bool(forKey: "backgroundAutoPiP")
+    }
 
-        let samplePlayback = UnifiedPictureInPictureController.SampleBufferPlayback(
+    /// 第二层：KSMEPlayer 与旧非 KS 各用同一套管理器接口；KSME 的播放代理语义转发给原 KSMEPlayer，
+    /// 不重建或改造其音频／解码引擎。
+    private func makeLivePictureInPicturePlayback() -> UnifiedPictureInPictureController.SampleBufferPlayback {
+        if isKSBackend {
+            return UnifiedPictureInPictureController.SampleBufferPlayback(
+                setPlaying: { [weak self] playing in
+                    self?.ksAdapter.pictureInPictureSetPlaying(playing)
+                },
+                isPaused: { [weak self] in
+                    guard let self else { return false }
+                    return !self.ksAdapter.isPlayingForPictureInPicture
+                },
+                timeRange: { [weak self] in
+                    self?.ksAdapter.pictureInPictureTimeRange
+                        ?? CMTimeRange(start: .zero, duration: .positiveInfinity)
+                },
+                shouldProhibitBackgroundAudioPlayback: { [weak self] in
+                    self?.ksAdapter.shouldProhibitBackgroundAudioPlaybackForPictureInPicture ?? false
+                }
+            )
+        }
+        return UnifiedPictureInPictureController.SampleBufferPlayback(
             setPlaying: { [weak self] playing in
                 guard let self else { return }
                 if self.paused == playing { self.togglePlay() }
             },
             isPaused: { [weak self] in self?.paused ?? false }
         )
+    }
+
+    /// KSMEPlayer.videoOutput 初始就绪或内部显示层被替换时由适配器通知。
+    /// 与旧行为一致：关闭后台自动且从未手动建管理器时，不预创建系统 PiP 控制器。
+    func pictureInPictureDisplayLayerDidChange() {
+        guard isKSBackend else { return }
+        guard pipManager != nil || backgroundAutoPiPPreference() else { return }
+        _ = preparePictureInPicture()
+    }
+
+    /// 直播两种后端的统一管理器入口：回调适配 LivePlayer 既有行为，系统生命周期归管理器。
+    private func ensureLivePictureInPictureManager() -> UnifiedPictureInPictureController {
+        if let existing = pipManager { return existing }
+
+        let ksBackend = isKSBackend
+        let samplePlayback = makeLivePictureInPicturePlayback()
         let manager = UnifiedPictureInPictureController(
-            page: .liveNonKS,
+            page: ksBackend ? .liveKSME : .liveNonKS,
             log: { AppLog.shared.log($0) },
-            sampleBufferPlayback: samplePlayback
+            sampleBufferPlayback: samplePlayback,
+            // KSME 原 KSPicture 在 failed 后仍在 5s 内继续重试；录屏与旧非 KS 保持第一层行为不变。
+            retriesAfterFailure: ksBackend,
+            // KSME 原 KSPlayerLayer 会取消“后台自动关闭且非用户入口”的系统自动 PiP；仅 KS 保留该保护。
+            cancelsUnexpectedAutomaticStart: ksBackend
         )
-        manager.onDidStart = { [weak self] _ in
-            self?.handlePictureInPictureStartedForBackgroundPolicy()
+        manager.onDidStart = { [weak self] mode in
+            guard let self else { return }
+            self.handlePictureInPictureStartedForBackgroundPolicy()
+            if ksBackend {
+                // 第二层：KSME 改由 App 页面会话处理退页／恢复；旧非 KS 保持第一层回调面不变。
+                self.onPictureInPictureStarted?(mode)
+            }
         }
         manager.onFailed = { [weak self] message, _ in
             let visible = "画中画启动失败：\(message)。请确认系统画中画权限开启后重试"
@@ -155,22 +203,61 @@ extension LivePlayer {
             let target = self
             DispatchQueue.main.async {
                 target?.finishPictureInPictureIfNeeded()
+                if ksBackend {
+                    target?.onPictureInPictureFailed?(message)
+                    return
+                }
                 StreamStore.shared.presentFeedback(visible)
                 HUD.shared.show(visible, seconds: 3)
             }
         }
-        manager.onStartTimedOut = { [weak self] _ in
+        manager.onStartTimedOut = { [weak self] mode in
             let visible = "画中画启动超时：请确认系统设置已开启画中画后重试"
             AppLog.shared.log(visible)
             let target = self
             DispatchQueue.main.async {
                 target?.finishPictureInPictureIfNeeded()
+                if ksBackend {
+                    if mode != .backgroundAutomatic {
+                        target?.onPictureInPictureFailed?(visible)
+                    }
+                    return
+                }
                 StreamStore.shared.presentFeedback(visible)
                 HUD.shared.show(visible, seconds: 3)
             }
         }
         manager.onDidStop = { [weak self] in
-            self?.finishPictureInPictureIfNeeded()
+            guard let self else { return }
+            if ksBackend {
+                // 正常 UIKit 页由页面外会话持有；旧 SwiftUI（pipPopsPlayerPage=false）仅由管理器持有 player。
+                // 旧 KSPicture 的 onStopped 只清额外强引用、不 stop 仍在屏上的播放器；这里同样只释放持有关系。
+                if self.pipManager?.retainsPageExit(owner: self) == true {
+                    self.pipManager?.releasePageExitResources()
+                }
+                self.onPictureInPictureStopped?()
+            } else {
+                // 旧非 KS 保持第一层：管理器持有退出型 player，didStop 后释放并停流。
+                self.finishPictureInPictureIfNeeded()
+            }
+        }
+        if ksBackend {
+            manager.onRestoreNeedsCompletion = { [weak self, weak manager] mode in
+                guard let manager else { return }
+                guard let self else {
+                    manager.completeRestore(false)
+                    return
+                }
+                if mode == .backgroundAutomatic {
+                    // 与旧 KSPicture 自动恢复路径一致：页面原位，直接恢复 KSME 播放并完成。
+                    self.resumePlaybackAfterPictureInPicture()
+                    manager.completeRestore(true)
+                } else if let restore = self.onPictureInPictureRestore {
+                    restore(mode)
+                } else {
+                    manager.completeRestore(true)
+                }
+            }
         }
         pipManager = manager
         return manager
@@ -180,62 +267,60 @@ extension LivePlayer {
     /// initWithSampleBufferDisplayLayer:playbackDelegate: 是同一套）
     @discardableResult
     func preparePictureInPicture() -> Bool {
-        if isKSBackend { return pipSupported }
         guard pipSupported else {
             AppLog.shared.log("画中画不可用：系统不支持")
             return false
         }
-        guard let layer = displayView.layer as? AVSampleBufferDisplayLayer else {
-            AppLog.shared.log("画中画不可用：显示层不是 AVSampleBufferDisplayLayer")
+        // 第二层核实：KSME 的 AVSampleBufferDisplayLayer 在 MetalPlayView 内部（videoOutput.displayLayer）；
+        // 外层宿主 displayView.layer 只承载其子视图，不是喂帧目标。旧非 KS 才直接用宿主的层。
+        let targetLayer: AVSampleBufferDisplayLayer?
+        if isKSBackend {
+            targetLayer = ksAdapter.currentPictureInPictureDisplayLayer()
+        } else {
+            targetLayer = displayView.layer as? AVSampleBufferDisplayLayer
+        }
+        guard let layer = targetLayer else {
+            AppLog.shared.log(isKSBackend
+                ? "画中画不可用：KSME 显示层尚未就绪"
+                : "画中画不可用：显示层不是 AVSampleBufferDisplayLayer")
             return false
         }
 
-        // 切换显示目标（矩阵↔单播）后 displayView 会变，PiP 必须重新绑定当前 layer，
-        // 否则继续喂旧 layer、PiP 画面停住/黑屏
-        let d = UserDefaults.standard
-        let autoBg = d.object(forKey: "backgroundAutoPiP") == nil
-            ? false : d.bool(forKey: "backgroundAutoPiP")
-        let manager = ensureNonKSPictureInPictureManager()
+        // 管理器复用期间若实际显示层被替换，prepare 会核验同一性并只重绑当前 layer。
+        let manager = ensureLivePictureInPictureManager()
         let ok = manager.prepare(
             source: .sampleBufferDisplayLayer(layer),
             requiresLinearPlayback: true,
-            canStartAutomatically: autoBg
+            canStartAutomatically: backgroundAutoPiPPreference()
         )
         if !ok, !manager.hasController { pipManager = nil }
         return ok
     }
 
-    private func startNonKSPictureInPicture(mode: UnifiedPictureInPictureController.StartMode) {
+    private func startLivePictureInPicture(mode: UnifiedPictureInPictureController.StartMode) {
         if pipManager == nil { _ = preparePictureInPicture() }
         guard let manager = pipManager, !manager.isActive else { return }
         _ = manager.start(mode: mode)
     }
 
     func startPictureInPicture() {
-        if isKSBackend { ksStartPiP(); return }
-        startNonKSPictureInPicture(mode: .manual)
+        startLivePictureInPicture(mode: .manual)
     }
 
-    /// 退页自动画中画：强持有播放器，页面释放后由 PiP 结束回调负责停流。
+    /// 退页型／手动画中画统一入口（模式区分手动与退出自动；后台自动由系统直接回调管理器）。
     func startPictureInPictureOnExit(
         mode: UnifiedPictureInPictureController.StartMode = .exitAutomatic
     ) {
         guard pipSupported else { return }
-        if isKSBackend {
-            if pipPopsPlayerPage {
-                // 纯 UIKit 页由 KSPlayer 原生 pop/dismiss/present 持有并恢复原 VC，不需要额外强引用；
-                // 否则用户从 PiP 关闭时，静态引用会让已退场的播放器一直存活。
-                LivePlayer.pipRetainedPlayer = nil
-            } else {
-                LivePlayer.pipRetainedPlayer = self
-            }
-            ksStartPiP()
-            return
-        }
-        // 非 KS：强引用改由统一管理器持有，didStop 时释放。
         if pipManager == nil { _ = preparePictureInPicture() }
-        pipManager?.retainPageExit(owner: self)
-        startNonKSPictureInPicture(mode: mode)
+        guard let manager = pipManager else { return }
+        // KSME 正常 UIKit 模态页（pipPopsPlayerPage=true）由 App 的页面外会话持有原页面控制器，
+        // 页面再持有 player；不再使用 KSPlayer 的静态／实例页面保活。旧非 KS 与旧 SwiftUI 入口仍由管理器持有。
+        if !isKSBackend || !pipPopsPlayerPage {
+            manager.retainPageExit(owner: self)
+        }
+        guard !manager.isActive else { return }
+        _ = manager.start(mode: mode)
     }
 
     /// PiP 真正结束后释放强引用并停止播放器；普通页内 PiP 不走这里。
@@ -246,7 +331,6 @@ extension LivePlayer {
     }
 
     func stopPictureInPicture() {
-        if isKSBackend { ksStopPiP(); return }
         pipManager?.stop()
     }
 

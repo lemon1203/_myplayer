@@ -6,12 +6,12 @@ import UIKit
 
 /// 纯 UIKit 模态播放页承载的直播界面。
 ///
-/// 播放/PiP/录制内核完全沿用现有 LivePlayer → KSMEPlayerAdapter → vendored KSPlayer。
-/// 页面直接由 UIViewController 承载，配合 KSPlayer `isPipPopViewController = true`：
-///   · PiP 启动：KSPlayer 原生 dismiss 当前页，露出真正的 SwiftUI 媒体库；
-///   · PiP 恢复：KSPlayer 原生重新 present 同一个 UIKit 页面；
-///   · 从 PiP 关闭：页面释放、播放器随之清理，不需要自定义恢复通知/轮询/播放器托管。
-/// 这里是原 SwiftUI LiveStreamView 业务控件的 UIKit 移植，不包含自研播放或 PiP 状态机。
+/// 播放内核沿用现有 LivePlayer → KSMEPlayerAdapter → vendored KSPlayer。
+/// 第二层起 KSME 的系统 PiP 控制器归 App 的 UnifiedPictureInPictureController：
+///   · PiP 启动：系统真正 didStart 后，App 把当前页交 LivePictureInPictureSession 再 dismiss；
+///   · PiP 恢复：App 重新 present 同一个 UIKit 页面，呈现完成后才回调系统 completion；
+///   · 从 PiP 关闭：会话释放页面，页面原有 deinit 清理（自有 player 停播；领养 player 只 onDetach 重绑）。
+/// 这里是原 SwiftUI LiveStreamView 业务控件的 UIKit 移植；不再依赖 KSPlayer 的页面 pop/present。
 final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationControllerDelegate, UIGestureRecognizerDelegate {
     private let store: StreamStore
     private var current: StreamItem
@@ -230,7 +230,7 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         guard !didStartPlayback else {
-            // 从 PiP 恢复时是同一个 VC 重新被 KSPlayer present：不重复 start，只恢复控件可见性。
+            // 从 PiP 恢复时是同一个 VC 由 App 页面外会话重新 present：不重复 start，只恢复控件可见性。
             // 左边缘交互返回若曾位移根视图，恢复时先归位，避免页面停在右侧。
             view.transform = .identity
             edgeDismissStartX = nil
@@ -294,7 +294,7 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         // 不在 viewWillDisappear/viewDidDisappear 里 stop：KSPlayer 启动 PiP 时会主动 dismiss 本页，
-        // 恢复时是同一个 VC 被重新 present；真正的关闭/释放由 closeNormally()/deinit 处理。
+        // 恢复时是同一个 VC 由 App 重新 present；真正的关闭/释放由 closeNormally()/deinit 处理。
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -390,14 +390,34 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
                 }
             }
         }
-        player.onPictureInPictureStarted = { [weak self] in
+        player.onPictureInPictureStarted = { [weak self] mode in
             DispatchQueue.main.async {
                 guard let self else { return }
-                // PiP 真正开始：KSPlayer 会自己退出原播放页，清掉兜底避免双重关闭。
-                if self.exitPiPPending {
-                    AppLog.shared.log("退出自动 PiP 已开始，交给 KSPlayer 退页")
-                    self.cancelExitPiPTimeout()
+                // 第二层：KSME 的系统 PiP 已真正开始。后台自动是页面内联接管，不退页；
+                // 手动／退出自动才由 App 把当前 UIKit 页交页面外会话并 dismiss。
+                guard self.player.pipManager?.activeStartMode == mode else { return }
+                guard mode != .backgroundAutomatic else { return }
+                guard self.exitPiPPending else { return }
+                self.cancelExitPiPTimeout()
+                AppLog.shared.log("直播 PiP 已开始，由 App 退出单播页交页面外会话")
+                self.detachPlayerPageToPictureInPicture()
+            }
+        }
+        player.onPictureInPictureStopped = { [weak self] in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                // 只有页面外会话持有本控制器时才会释放；恢复后页面已回到 UIKit，不受影响。
+                LivePictureInPictureSession.shared.releaseIfHolding(self)
+            }
+        }
+        player.onPictureInPictureRestore = { [weak self] mode in
+            let targetPlayer = self?.player
+            DispatchQueue.main.async {
+                guard let self else {
+                    targetPlayer?.completePictureInPictureRestore(false)
+                    return
                 }
+                self.restorePlayerPageFromPictureInPicture(mode: mode)
             }
         }
         player.onFirstFrame = { [weak self] in
@@ -540,6 +560,39 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
             player.stop()
         } else if let onDetachFromAdoptedPlayer {
             onDetachFromAdoptedPlayer()
+        }
+    }
+
+    // MARK: - 第二层：App 管理的 PiP 页面交接
+
+    /// 系统已确认 PiP 开始后调用：保留页面对象与原 presenter，只做 dismiss，不走正常关闭清理。
+    private func detachPlayerPageToPictureInPicture() {
+        guard !didFinish, !normalDismissalInProgress else { return }
+        let presenter = presentingViewController
+        LivePictureInPictureSession.shared.adopt(controller: self, presenter: presenter)
+        dismiss(animated: true)
+    }
+
+    /// KSME 系统恢复：重新 present 同一个控制器，成功呈现后恢复播放并回调系统 completion。
+    private func restorePlayerPageFromPictureInPicture(
+        mode: UnifiedPictureInPictureController.StartMode
+    ) {
+        let targetPlayer = player
+        guard mode != .backgroundAutomatic else {
+            targetPlayer.completePictureInPictureRestore(true)
+            return
+        }
+        let handled = LivePictureInPictureSession.shared.restore(controller: self) { [weak self] resumed in
+            let activePlayer = self?.player ?? targetPlayer
+            if resumed {
+                activePlayer.resumePlaybackAfterPictureInPicture()
+            }
+            AppLog.shared.log("直播 PiP 恢复界面完成 resumed=\(resumed)")
+            activePlayer.completePictureInPictureRestore(resumed)
+        }
+        if !handled {
+            AppLog.shared.log("恢复界面完成 resumed=false：当前控制器不在页面外会话中")
+            targetPlayer.completePictureInPictureRestore(false)
         }
     }
 

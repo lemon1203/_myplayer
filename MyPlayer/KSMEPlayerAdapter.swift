@@ -1,6 +1,5 @@
 import AVFoundation
 import AVKit
-import Combine
 import Foundation
 import UIKit
 
@@ -27,6 +26,16 @@ private final class KSAdapterLayerDelegate: NSObject, KSPlayerLayerDelegate {
     }
 }
 
+/// 第二层：接住 KSMEPlayer 显示层替换事件，只通知 App 的统一 PiP 管理器重绑内容源。
+/// 不改喂帧路径；替换 KSMEPlayer 内部只用于自建 PiP 控制器的委托，内部控制器本身不创建。
+private final class ExternalDisplayLayerObserver: NSObject, DisplayLayerDelegate {
+    var onChange: ((AVSampleBufferDisplayLayer) -> Void)?
+
+    func change(displayLayer: AVSampleBufferDisplayLayer) {
+        onChange?(displayLayer)
+    }
+}
+
 /// LivePlayer 的 KSMEPlayer 播放后端。
 /// 对外入口保持非隔离；所有 KSPlayer 主线程 API 统一走 @MainActor。
 final class KSMEPlayerAdapter: NSObject {
@@ -41,10 +50,6 @@ final class KSMEPlayerAdapter: NSObject {
     var onThumbnail: ((UIImage) -> Void)?
     var onFirstFrame: (() -> Void)?
     var onRecordingFinish: ((URL?, Double, String?) -> Void)?
-    var onPictureInPictureStarted: (() -> Void)?
-    var onPictureInPictureStopped: (() -> Void)?
-    var onPictureInPictureFailed: ((String) -> Void)?
-    var onPictureInPictureRestore: ((URL?) -> Void)?
 
     private(set) var paused = false
     private(set) var isRecordingNow = false
@@ -53,12 +58,6 @@ final class KSMEPlayerAdapter: NSObject {
     /// 供 LivePlayer 在切后台时保护正在落盘的文件；只跟踪当前主录制段。
     var hasFinishingActiveRecording: Bool { activeFinishPending }
     private(set) var bytesReceived: Int = 0
-    /// 当前是否有原生 PiP 窗口（包括尚未把 layer.isPipActive 置 true 的系统接管状态）。
-    var isPictureInPictureActive: Bool {
-        if layer?.isPipActive == true { return true }
-        return (layer?.player as? KSMEPlayer)?.existingPipController?.isPictureInPictureActive == true
-    }
-
     private var layer: KSPlayerLayer?
     private var layerDelegate: KSAdapterLayerDelegate?
     private var hostedView: UIView?
@@ -83,13 +82,11 @@ final class KSMEPlayerAdapter: NSObject {
     private let segmentTimerQueue = DispatchQueue(label: "myplayer.ks.recording.segment")
     private var renderTap: KSRecordingRenderSourceProxy?
     private var lastThumbnailAt = Date.distantPast
-    private var pipCancellable: AnyCancellable?
-    private var pipWasActive = false
-    /// true：播放页由真实 UIKit 导航/模态承载，使用 KSPlayer 原生 isPipPopViewController=true 的 pop/dismiss/present。
-    var usesNavigationPiP = false
+    /// 第二层起由 App 的统一 PiP 管理器接管：显示层可用／替换时通知 LivePlayer。
+    var onPictureInPictureDisplayLayerChanged: (() -> Void)?
+    private var externalDisplayLayerObserver: ExternalDisplayLayerObserver?
     /// 直播播放倍速；新建 KSMEPlayer 或切换播放源后由 startOnMain 重新落值。
     var playbackRate: Float = 1
-    private var backgroundAutoPiPEnabled = false
     private var lastClockDiagLogAt = Date.distantPast
     private var hasSignalledFirstVideoFrame = false
 
@@ -119,10 +116,8 @@ final class KSMEPlayerAdapter: NSObject {
 
         KSOptions.firstPlayerType = KSMEPlayer.self
         KSOptions.secondPlayerType = nil
-        // 纯 UIKit 播放页采用 KSPlayer 官方 iOS/SwiftUI Demo 使用的 isPipPopViewController=true 路径：
-        // 启动 PiP 时由 KSPictureInPictureController 原生 pop/dismiss，恢复时由它 push/present；
-        // 旧 SwiftUI 矩阵领养页保持 false，不把 SwiftUI 页面伪装成 UIKit 导航页。
-        KSOptions.isPipPopViewController = usesNavigationPiP
+        // 第二层：不再启用 KSPlayer 的导航型 PiP；全局选项给 false，防止旧路径误用。
+        KSOptions.isPipPopViewController = false
 
         let options = KSOptions()
         options.display = .plane
@@ -131,12 +126,9 @@ final class KSMEPlayerAdapter: NSObject {
         // 参考 KSPlayer KSOptions.swift L24/L190-195：isSecondOpen 是它内置的直播秒开开关，
         // playable() 首包即可播；用官方开关，不自己改 preferredForwardBufferDuration。
         options.isSecondOpen = true
-        let d = UserDefaults.standard
-        let autoBg = d.object(forKey: "backgroundAutoPiP") == nil
-            ? false : d.bool(forKey: "backgroundAutoPiP")
-        backgroundAutoPiPEnabled = autoBg
-        // 完整使用 KSPlayer 既有 PiP 开关（KSPlayerLayer.readyToPlay 会把它转给 player.pipController）。
-        options.canStartPictureInPictureAutomaticallyFromInline = autoBg
+        // 第二层：KSPlayer 内置 PiP 全部停用；后台自动旗标只设在 App 的统一管理器上。
+        // options 默认由静态值 true 播种，必须显式置 false，避免 readyToPlay/play 路线创建内部控制器。
+        options.canStartPictureInPictureAutomaticallyFromInline = false
         // 与 iPlayer 对齐：系统“自动开启画中画”只是全局能力，App 自己的后台自动画中画关闭时
         // 不自动 PiP，但直播应继续后台音频播放（项目 Info.plist 已有 UIBackgroundModes audio）。
         // KSPlayerLayer.enterBackground 默认 canBackgroundPlay=false 会 pause，这里打开其既有后台播放路径。
@@ -156,44 +148,23 @@ final class KSMEPlayerAdapter: NSObject {
         NotificationCenter.default.addObserver(self, selector: #selector(audioSessionInterrupted(_:)),
                                                name: AVAudioSession.interruptionNotification, object: nil)
         installRecordingTapOnMain(playerLayer)
-        pipWasActive = playerLayer.isPipActive
-        pipCancellable = playerLayer.$isPipActive
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] active in
-                guard let self, active != self.pipWasActive else { return }
-                self.pipWasActive = active
-                if active {
-                    AppLog.shared.log("KSMEPlayer 原生 PiP 启动")
-                    if self.usesNavigationPiP {
-                        // true 路径下 KSPictureInPictureController 自己强持有原播放页 VC；
-                        // 不再用额外的静态引用延长播放器寿命，否则用户从 PiP 点关闭时页面不会释放。
-                        LivePlayer.pipRetainedPlayer = nil
-                    }
-                    self.onPictureInPictureStarted?()
-                } else {
-                    AppLog.shared.log("KSMEPlayer 原生 PiP 结束")
-                    self.onPictureInPictureStopped?()
-                }
-            }
         attachOnMain(playerView: playerLayer.player.view, to: host)
-        // 显式按 App 设置初始化原生 PiP 控制器的“后台自动画中画”开关，避免任何默认值残留；
-        // KSMEPlayer 创建/替换控制器时也会从 options 复制该值，防止显示层重建后失效。
         if let mePlayer = playerLayer.player as? KSMEPlayer {
             mePlayer.playbackRate = playbackRate
-            if autoBg {
-                let pip = mePlayer.pipController
-                pip?.canStartPictureInPictureAutomaticallyFromInline = true
-                pip?.delegate = playerLayer
-                AppLog.shared.log("PiP 自动启动配置 backgroundAutoPiP=true controller=\(pip?.canStartPictureInPictureAutomaticallyFromInline == true ? "true" : "nil")")
-            } else {
-                // 关闭自动 PiP：不调用 pipController getter，不创建 AVKit 控制器（满窗视图会被 AVKit 强制自动入窗）。
-                let existing = mePlayer.existingPipController
-                existing?.canStartPictureInPictureAutomaticallyFromInline = false
-                existing?.delegate = playerLayer
-                AppLog.shared.log("PiP 自动启动配置 backgroundAutoPiP=false controller=\(existing == nil ? "nil" : "false")")
+            // KSMEPlayer 内部不再需要监听显示层替换；由第一方观察器转发给统一管理器。
+            // 内部已有控制器只可能是关闭开关前遗留的空闲对象，清掉引用且不再创建。
+            mePlayer.existingPipController?.delegate = nil
+            mePlayer.existingPipController?.contentSource = nil
+            let observer = ExternalDisplayLayerObserver()
+            observer.onChange = { [weak self] _ in
+                self?.notifyExternalPictureInPictureDisplayLayer()
             }
+            externalDisplayLayerObserver = observer
+            mePlayer.videoOutput?.displayLayerDelegate = observer
+            // 初始层此时已由 KSMEPlayer 初始化；是否创建统一管理器由 LivePlayer 按开关决定。
+            notifyExternalPictureInPictureDisplayLayer()
         } else {
-            AppLog.shared.log("PiP 自动启动配置失败：player 不是 KSMEPlayer")
+            AppLog.shared.log("统一 PiP：KSMEPlayer 尚未就绪，无法取得显示层")
         }
         playerLayer.play()
         onState?(.connecting, nil)
@@ -210,9 +181,6 @@ final class KSMEPlayerAdapter: NSObject {
     private func stopOnMain() {
         NotificationCenter.default.removeObserver(self, name: UIApplication.willResignActiveNotification, object: nil)
         NotificationCenter.default.removeObserver(self, name: AVAudioSession.interruptionNotification, object: nil)
-        pipCancellable?.cancel()
-        pipCancellable = nil
-        pipWasActive = false
         stopSegmentTimer()
         finishActiveRecordingOnMain(reason: "播放器停止")
         isRecordingNow = false
@@ -229,8 +197,47 @@ final class KSMEPlayerAdapter: NSObject {
         hostedView?.removeFromSuperview()
         hostedView = nil
         host = nil
+        externalDisplayLayerObserver?.onChange = nil
+        externalDisplayLayerObserver = nil
         paused = false
     }
+
+    /// 第二层：当前真正接收 KSME 视频帧的显示层（MetalPlayView 内部，而非外层宿主 SBDisplayView.layer）。
+    func currentPictureInPictureDisplayLayer() -> AVSampleBufferDisplayLayer? {
+        (layer?.player as? KSMEPlayer)?.videoOutput?.displayLayer
+    }
+
+    private func notifyExternalPictureInPictureDisplayLayer() {
+        guard layer?.player is KSMEPlayer else { return }
+        onPictureInPictureDisplayLayerChanged?()
+    }
+
+    // MARK: 统一 PiP 的 sampleBuffer 播放代理转发（与 KSMEPlayer 原代理语义一致）
+
+    func pictureInPictureSetPlaying(_ playing: Bool) {
+        guard let player = layer?.player as? KSMEPlayer else { return }
+        if playing {
+            player.play()
+        } else {
+            player.pause()
+        }
+    }
+
+    var isPlayingForPictureInPicture: Bool {
+        (layer?.player as? KSMEPlayer)?.isPlaying ?? false
+    }
+
+    var pictureInPictureTimeRange: CMTimeRange {
+        guard let player = layer?.player as? KSMEPlayer else {
+            return CMTimeRange(start: .zero, duration: .positiveInfinity)
+        }
+        if player.duration == 0 {
+            return CMTimeRange(start: .negativeInfinity, duration: .positiveInfinity)
+        }
+        return CMTimeRange(start: 0, end: player.duration)
+    }
+
+    var shouldProhibitBackgroundAudioPlaybackForPictureInPicture: Bool { false }
 
     @objc private func audioSessionInterrupted(_ notification: Notification) {
         guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
@@ -242,20 +249,7 @@ final class KSMEPlayerAdapter: NSObject {
     }
 
     @objc private func appWillResignActive() {
-        guard let mePlayer = layer?.player as? KSMEPlayer else { return }
-        if let layer {
-            mePlayer.existingPipController?.delegate = layer
-        }
-        if !backgroundAutoPiPEnabled,
-           let existing = mePlayer.existingPipController,
-           !existing.isPictureInPictureActive {
-            // 手动 PiP 已恢复且当前不在 PiP 中：退后台前释放空闲控制器，防止满窗规则再次自动拉起。
-            // 不在此前恢复动画中途释放，保证 completionHandler / 下一次手动 PiP 使用同一有效会话。
-            mePlayer.releasePictureInPictureControllerIfAutomaticDisabled()
-            AppLog.shared.log("PiP 空闲控制器已在退后台前释放")
-        }
-        let effective = mePlayer.synchronizeAutomaticPictureInPicturePreference()
-        AppLog.shared.log("PiP 后台检查 backgroundAutoPiP=\(backgroundAutoPiPEnabled) effective=\(effective.map { $0 ? "true" : "false" } ?? "nil")")
+        // 第二层：KSME 内置 PiP 已停用；自动旗标、后台策略与系统回调归统一管理器／页面处理。
     }
 
     func bindDisplayView(_ view: SBDisplayView) {
@@ -298,7 +292,7 @@ final class KSMEPlayerAdapter: NSObject {
             onPlaying?(true)
             AppLog.shared.log("KSMEPlayer 继续")
         }
-        (layer.player as? KSMEPlayer)?.existingPipController?.invalidatePlaybackState()
+        // 第二层：Playback state 由统一 PiP 管理器在页面操作后 invalidate；这里不再触碰内部控制器。
     }
 
     func setVolume(_ volume: Float) {
@@ -324,29 +318,6 @@ final class KSMEPlayerAdapter: NSObject {
         case .resize: player.contentMode = .scaleToFill
         default: player.contentMode = .scaleAspectFit
         }
-    }
-
-    func setPictureInPicture(_ active: Bool) {
-        Task { @MainActor [weak self] in self?.setPictureInPictureOnMain(active) }
-    }
-
-    @MainActor
-    private func setPictureInPictureOnMain(_ active: Bool) {
-        guard let layer, layer.isPipActive != active else { return }
-        if active, let mePlayer = layer.player as? KSMEPlayer,
-           mePlayer.existingPipController?.isBusy == true {
-            AppLog.shared.log("PiP 正在恢复原播放页，忽略过早的再次启动")
-            return
-        }
-        // 完整使用 KSPlayerLayer 原生 PiP：isPipActive 的 didSet 会调用 KSPictureInPictureController.start(view:) /
-        // stop(restoreUserInterface:)，由 KSPlayer 自己处理 delegate 和页面 pop/dismiss/present。
-        KSOptions.isPipPopViewController = usesNavigationPiP
-        if active, let mePlayer = layer.player as? KSMEPlayer {
-            // 只有用户/退页自动 PiP 入口才按需创建控制器。
-            mePlayer.pipController?.delegate = layer
-        }
-        layer.isPipActive = active
-        AppLog.shared.log("KSMEPlayer 原生 PiP \(active ? "开启" : "关闭")")
     }
 
     // MARK: - 自研录制（tap KSPlayer 的播放输出；不改 KSPlayerCore，不调用 startRecord/stopRecord）
@@ -641,14 +612,9 @@ final class KSMEPlayerAdapter: NSObject {
         let current = layer.player.currentPlaybackTime
         onPlaybackTime?(current)
         if let mePlayer = layer.player as? KSMEPlayer {
-            mePlayer.existingPipController?.delegate = layer
             let raw = mePlayer.rawMediaClockTime
             let origin = mePlayer.playbackTimeOrigin
             onClockDiagnostics?(raw, origin, current)
-            let autoPiPEffective = mePlayer.synchronizeAutomaticPictureInPicturePreference()
-            if autoPiPEffective == true, !backgroundAutoPiPEnabled {
-                AppLog.shared.log("PiP 自动启动设置偏离 App 关闭状态，已强制写回 false")
-            }
             if raw.isFinite, origin.isFinite, now.timeIntervalSince(lastClockDiagLogAt) >= 5 {
                 lastClockDiagLogAt = now
                 AppLog.shared.log(String(format: "直播时钟诊断 raw=%.3f origin=%.3f relative=%.3f", raw, origin, current))

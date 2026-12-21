@@ -17,7 +17,7 @@ enum LiveUIKitPresenter {
     }
 
     /// 矩阵单格进入单播：沿用已在播的 LivePlayer，不重启连接；进入/退出时只切换 KSPlayer 输出视图的宿主，
-    /// 与原矩阵采用的 bindDisplayView 约定一致。PiP 仍由 KSPlayer 原生 true 路径处理。
+    /// 与原矩阵采用的 bindDisplayView 约定一致。第二层起 PiP 由统一管理器＋App 页面会话处理。
     static func presentAdopting(item: StreamItem, player: LivePlayer, store: StreamStore = .shared,
                                 scope: LibraryScope = .normal,
                                 onItemChanged: @escaping (StreamItem) -> Void,
