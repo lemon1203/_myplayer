@@ -49,14 +49,6 @@ enum StreamRouting {
         }
     }
 
-    static func isHTTPFLV(_ raw: String) -> Bool {
-        route(for: raw) == .nativeFLV
-    }
-
-    static func isNativeRTMP(_ raw: String) -> Bool {
-        route(for: raw) == .nativeRTMP
-    }
-
     static func isNativeLive(_ raw: String) -> Bool {
         route(for: raw).isNativeLive
     }

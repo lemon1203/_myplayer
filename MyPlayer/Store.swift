@@ -259,12 +259,6 @@ final class StreamStore: ObservableObject {
         save()
     }
 
-    func toggleHidden(_ item: StreamItem) {
-        guard let idx = items.firstIndex(where: { $0.id == item.id }) else { return }
-        items[idx].isHidden.toggle()
-        save()
-    }
-
     /// 批量移出/恢复首页：只写一次磁盘，返回实际改变的条目供衍生媒体做对应的隐藏级联。
     @discardableResult
     func setHidden(ids: Set<UUID>, hidden: Bool) -> [StreamItem] {
@@ -491,14 +485,4 @@ final class StreamStore: ObservableObject {
         onlineTimer?.invalidate(); onlineTimer = nil
     }
 
-    /// http(s) 用 HEAD；rtmp/rtsp 用 TCP 端口连通性探测
-    
-
-    /// TCP 连接测试：能连上就算在线
-    
-
-    func clearAll() {
-        items.removeAll()
-        save()
-    }
 }

@@ -450,10 +450,6 @@ final class LivePlayer: NSObject {
         AppLog.shared.log(paused ? "暂停" : "继续")
     }
 
-    func seekBy(_ seconds: Double) {
-        AppLog.shared.log("直播不支持进度调节（\(seconds) 秒）")
-    }
-
     func setRate(_ r: Float) {
         let clamped = min(2.0, max(0.5, r))
         requestedPlaybackRate = clamped

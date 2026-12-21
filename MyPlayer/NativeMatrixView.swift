@@ -1,15 +1,11 @@
 import SwiftUI
 import AVFoundation
-import CoreImage
 import UIKit
 
-/// 原生内核的矩阵播放与矩阵录制。
+/// KSME 原生直播的矩阵播放。
 ///
 /// 每格是一个独立的 LivePlayer（各自一条 RTMP 连接）。
 /// 音频只放第一格，其余静音——和 iPlayer 的矩阵一致。
-/// 录制支持两种：
-///   · 单格录制：每格写自己的 mp4
-///   · 整屏录制：定时把各格最新画面拼到一张画布上，再编码成一个 mp4
 final class NativeMatrixBoard: ObservableObject {
     let libraryScope: LibraryScope
     @Published var players: [Int: LivePlayer] = [:]
@@ -21,19 +17,10 @@ final class NativeMatrixBoard: ObservableObject {
     @Published var items: [Int: StreamItem] = [:]
     /// 已收到该格真实视频首帧的槽位；未在集合内时由封面+转圈遮住尚未出帧的渲染层。
     @Published private(set) var cellFirstFrameReady: Set<Int> = []
-    @Published var recordingCells: Set<Int> = []
-    @Published var compositeRecording = false
-    @Published var compositePath: String = ""
     /// 矩阵播放全部因后台关闭策略停播后递增；可见矩阵页据此回媒体库。
     @Published private(set) var backgroundExitToken = 0
 
     @Published var columns: Int
-    private let composite = NativeRecorder()
-    private var compositeTimer: Timer?
-    private let compositeQueue = DispatchQueue(label: "matrix.composite", qos: .userInitiated)
-    private var canvas: CGSize = CGSize(width: 720, height: 1280)
-    private var compositeFinishTask: UIBackgroundTaskIdentifier = .invalid
-    private var compositeFinishFallback: DispatchWorkItem?
     private var backgroundPolicyArmed = false
     private var lifecycleObservers: [NSObjectProtocol] = []
     /// 已从画面/字典移除、但录像 finishWriting 尚未回调的格；保活到真实结果，避免关闭即丢文件。
@@ -63,11 +50,7 @@ final class NativeMatrixBoard: ObservableObject {
     /// Board 在“隐藏矩阵（应用内继续）”时由静态引用保活，生命周期不能挂在 NativeMatrixView.onReceive 上。
     private func handleDidEnterBackground() {
         let keepPlayback = BackgroundPlaybackPolicy.keepPlaybackEnabled()
-        let keepRecording = BackgroundPlaybackPolicy.continueRecordingEnabled()
         backgroundPolicyArmed = !keepPlayback && !players.isEmpty
-        if !keepRecording {
-            stopRecordingForBackground()
-        }
     }
 
     private func handleDidBecomeActive() {
@@ -117,7 +100,6 @@ final class NativeMatrixBoard: ObservableObject {
         if let p = players[index] {
             keepUntilRecordingFinishes(p)
             p.stop()
-            recordingCells.remove(index)
         }
         players[index] = nil
         items[index] = nil
@@ -183,10 +165,6 @@ final class NativeMatrixBoard: ObservableObject {
         }
     }
 
-    static func releaseAll() {
-        retainedBoards.removeAll()
-    }
-
     /// 隐藏/恢复条目后，把保留矩阵里已经不属于该范围的格移除，避免范围串台；正在落盘的录制走保活。
     static func pruneRetainedBoardsAgainstStore() {
         let all = StreamStore.shared.items
@@ -231,10 +209,9 @@ final class NativeMatrixBoard: ObservableObject {
     }
 
     func stopAll() {
-        for (i, p) in players {
+        for p in players.values {
             keepUntilRecordingFinishes(p)
             p.stop()
-            recordingCells.remove(i)
         }
         players.removeAll()
         items.removeAll()
@@ -242,7 +219,6 @@ final class NativeMatrixBoard: ObservableObject {
         cellViews.removeAll()
         mutedCells.removeAll()
         pictureInPictureSlots.removeAll()
-        stopComposite()
     }
 
     /// 关闭格/缩容/销毁矩阵时，先让本路录制走真实封存，并把玩家保活到 finishWriting 回调释放。
@@ -261,35 +237,6 @@ final class NativeMatrixBoard: ObservableObject {
         if p.isRecordingNow { p.stopRecording() }
     }
 
-    /// 后台策略触发切后台：各格 LivePlayer 自己按后台播放/录制开关处理并申请落盘后台任务；
-    /// 这里只额外停止矩阵独有的整屏合成录制，避免提前把格录制置为已停导致丢掉后台落盘任务。
-    func stopRecordingForBackground() {
-        if compositeRecording {
-            beginCompositeFinishTask()
-            stopComposite()
-            let fallback = DispatchWorkItem { [weak self] in self?.finishCompositeFinishTask() }
-            compositeFinishFallback?.cancel()
-            compositeFinishFallback = fallback
-            DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: fallback)
-        }
-    }
-
-    private func beginCompositeFinishTask() {
-        guard compositeFinishTask == .invalid else { return }
-        compositeFinishTask = UIApplication.shared.beginBackgroundTask(withName: "MyPlayer-FinishMatrixRecording") { [weak self] in
-            DispatchQueue.main.async { self?.finishCompositeFinishTask() }
-        }
-    }
-
-    private func finishCompositeFinishTask() {
-        compositeFinishFallback?.cancel()
-        compositeFinishFallback = nil
-        let task = compositeFinishTask
-        guard task != .invalid else { return }
-        compositeFinishTask = .invalid
-        UIApplication.shared.endBackgroundTask(task)
-    }
-
     /// 只让第一格出声
     private func applyMutePolicy() {
         let keys = players.keys.sorted()
@@ -299,148 +246,6 @@ final class NativeMatrixBoard: ObservableObject {
         }
     }
 
-    // MARK: 单格录制
-
-    func toggleCellRecord(_ index: Int) {
-        guard let p = players[index] else { return }
-        if p.isRecordingNow {
-            p.stopRecording()
-            recordingCells.remove(index)
-        } else if p.startRecordingDefault(isHiddenSource: libraryScope == .hidden) != nil {
-            recordingCells.insert(index)
-        }
-    }
-
-    // MARK: 整屏录制
-
-    func toggleComposite(width: CGFloat, height: CGFloat) {
-        if compositeRecording {
-            stopComposite()
-            return
-        }
-        canvas = CGSize(width: max(320, width.rounded()), height: max(320, height.rounded()))
-        let ms = Int(Date().timeIntervalSince1970 * 1000)
-        let path = CaptureStore.shared.recordsDir
-            .appendingPathComponent("matrix_\(ms).mp4")
-        guard composite.start(path: path, size: canvas, audioFormat: nil, bitrate: 6_000_000) else {
-            return
-        }
-        bindCompositeCallbacks()
-        compositePath = path.path
-        compositeRecording = true
-
-        let t = Timer(timeInterval: 1.0 / 12.0, repeats: true) { [weak self] _ in
-            self?.feedComposite()
-        }
-        RunLoop.main.add(t, forMode: .common)
-        compositeTimer = t
-    }
-
-    private func stopComposite() {
-        compositeTimer?.invalidate()
-        compositeTimer = nil
-        if compositeRecording {
-            composite.stop()
-        }
-        compositeRecording = false
-    }
-
-    private func bindCompositeCallbacks() {
-        composite.onFinish = { [weak self] url, seconds, failure in
-            DispatchQueue.main.async {
-                self?.finishCompositeFinishTask()
-                if let u = url, failure == nil {
-                    let visible = "矩阵录像已保存：\(Int(seconds)) 秒"
-                    AppLog.shared.log(String(format: "矩阵合成录制完成：%.1f 秒，已保存 %@", seconds, u.lastPathComponent))
-                    StreamStore.shared.presentFeedback(visible)
-                    HUD.shared.show(visible, seconds: 3)
-                } else {
-                    let visible = "矩阵录像保存失败：\(failure ?? "写入状态异常")"
-                    AppLog.shared.log(visible)
-                    StreamStore.shared.presentFeedback(visible)
-                    HUD.shared.show(visible, seconds: 4)
-                }
-            }
-        }
-        composite.onError = { msg in
-            DispatchQueue.main.async {
-                AppLog.shared.log("矩阵录像错误：\(msg)")
-                StreamStore.shared.presentFeedback("矩阵录像失败：\(msg)")
-                HUD.shared.show("矩阵录像失败：\(msg)", seconds: 4)
-            }
-        }
-    }
-
-    /// 把各格画面拼成一张，喂给编码器（在后台队列画，避免拖慢界面）
-    private func feedComposite() {
-        guard compositeRecording else { return }
-        let cells = players.map { (index: $0.key, snapshot: $0.value.snapshotImage()) }
-        let cols = columns
-        let size = canvas
-        compositeQueue.async { [weak self] in
-            guard let self = self, self.compositeRecording else { return }
-            guard let pb = self.makeCompositeBuffer(cells: cells, columns: cols, canvas: size) else { return }
-            self.composite.append(pixelBuffer: pb)
-        }
-    }
-
-    private func makeCompositeBuffer(
-        cells: [(index: Int, snapshot: UIImage?)],
-        columns cols: Int,
-        canvas: CGSize
-    ) -> CVPixelBuffer? {
-        let w = Int(canvas.width)
-        let h = Int(canvas.height)
-        var buffer: CVPixelBuffer?
-        let attrs: [String: Any] = [
-            kCVPixelBufferCGImageCompatibilityKey as String: true,
-            kCVPixelBufferCGBitmapContextCompatibilityKey as String: true
-        ]
-        guard CVPixelBufferCreate(kCFAllocatorDefault, w, h,
-                                  kCVPixelFormatType_32BGRA,
-                                  attrs as CFDictionary, &buffer) == kCVReturnSuccess,
-              let pb = buffer else { return nil }
-
-        CVPixelBufferLockBaseAddress(pb, [])
-        defer { CVPixelBufferUnlockBaseAddress(pb, []) }
-        guard let base = CVPixelBufferGetBaseAddress(pb) else { return nil }
-
-        let cs = CGColorSpaceCreateDeviceRGB()
-        guard let ctx = CGContext(data: base, width: w, height: h,
-                                  bitsPerComponent: 8,
-                                  bytesPerRow: CVPixelBufferGetBytesPerRow(pb),
-                                  space: cs,
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
-                                              | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
-
-        ctx.setFillColor(UIColor.black.cgColor)
-        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
-
-        let rows = cols
-        let cw = CGFloat(w) / CGFloat(cols)
-        let ch = CGFloat(h) / CGFloat(rows)
-
-        for cell in cells {
-            guard let cg = cell.snapshot?.cgImage else { continue }
-            let i = cell.index
-            let col = i % cols
-            let row = i / cols
-            let rect = CGRect(x: CGFloat(col) * cw,
-                              y: CGFloat(h) - CGFloat(row + 1) * ch,
-                              width: cw, height: ch)
-            ctx.saveGState()
-            ctx.clip(to: rect)
-            // 等比填充
-            let scale = max(rect.width / CGFloat(cg.width), rect.height / CGFloat(cg.height))
-            let dw = CGFloat(cg.width) * scale
-            let dh = CGFloat(cg.height) * scale
-            let dx = rect.minX + (rect.width - dw) / 2
-            let dy = rect.minY + (rect.height - dh) / 2
-            ctx.draw(cg, in: CGRect(x: dx, y: dy, width: dw, height: dh))
-            ctx.restoreGState()
-        }
-        return pb
-    }
 }
 
 /// 矩阵格真实首帧出现前的封面占位：本地缓存封面优先，其次远端封面，无封面用中性深色底，绝不让新渲染层先露黑。

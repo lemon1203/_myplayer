@@ -139,14 +139,6 @@ final class CaptureStore: ObservableObject {
         }
     }
 
-    func newRecordPath(tag: String = "") -> URL {
-        ensureDirs()
-        let ms = Int(Date().timeIntervalSince1970 * 1000)
-        let rnd = Int.random(in: 1000...9999)
-        let prefix = tag.isEmpty ? "rec" : "rec_\(tag)"
-        return recordsDir.appendingPathComponent("\(prefix)_\(ms)_\(rnd).ts")
-    }
-
     func registerRecording(_ url: URL, isHiddenSource: Bool) {
         markHiddenIfNeeded(url, isHiddenSource: isHiddenSource)
     }
@@ -173,12 +165,6 @@ final class CaptureStore: ObservableObject {
             forgetVisibility([u])
         }
         reload()
-    }
-
-    /// 两种一起删（彻底删除时用）
-    func deleteAllMedia(tag: String) {
-        deleteMedia(tag: tag, kind: .records)
-        deleteMedia(tag: tag, kind: .shots)
     }
 
     // MARK: 删除
@@ -338,55 +324,7 @@ final class CaptureStore: ObservableObject {
         }
     }
 
-    /// 同步版本（仍保留给需要立即结果的场合）
-    func thumbnail(for url: URL, maxSize: CGSize = CGSize(width: 480, height: 480)) -> UIImage? {
-        let asset = AVURLAsset(url: url)
-        let gen = AVAssetImageGenerator(asset: asset)
-        gen.appliesPreferredTrackTransform = true
-        gen.maximumSize = maxSize
-        let t = CMTime(seconds: 1, preferredTimescale: 600)
-        if let cg = try? gen.copyCGImage(at: t, actualTime: nil) {
-            return UIImage(cgImage: cg)
-        }
-        if let cg = try? gen.copyCGImage(at: .zero, actualTime: nil) {
-            return UIImage(cgImage: cg)
-        }
-        return nil
-    }
-
     // MARK: 导出 / 相册
-
-    /// 录像本身就是可直接播放的 MP4，这里做转封装存相册用。
-    /// 输入已是目标 .mp4 时不能再导出到同一路径（那会删掉源文件）。
-    func exportRecord(_ url: URL, completion: @escaping (URL?) -> Void) {
-        let asset = AVURLAsset(url: url)
-        guard asset.tracks(withMediaType: .video).count > 0 else {
-            // 文件本身已是有效 mp4，直接用它
-            completion(url.pathExtension.lowercased() == "mp4" ? url : nil)
-            return
-        }
-        // 已是 mp4：无需转封装，直接返回原文件
-        if url.pathExtension.lowercased() == "mp4" {
-            completion(url)
-            return
-        }
-        let out = url.deletingPathExtension().appendingPathExtension("mp4")
-        guard out != url else { completion(url); return }
-        try? fm.removeItem(at: out)
-        guard let session = AVAssetExportSession(asset: asset,
-                                                 presetName: AVAssetExportPresetHighestQuality) else {
-            completion(nil)
-            return
-        }
-        session.outputURL = out
-        session.outputFileType = .mp4
-        session.shouldOptimizeForNetworkUse = true
-        session.exportAsynchronously {
-            DispatchQueue.main.async {
-                completion(session.status == .completed ? out : nil)
-            }
-        }
-    }
 
     func saveImageToAlbum(_ image: UIImage, completion: @escaping (Bool) -> Void) {
         PHPhotoLibrary.requestAuthorization { status in
@@ -442,125 +380,9 @@ final class CaptureStore: ObservableObject {
     }
 }
 
-/// iPlayer 文件夹详情页顶部：初始右上进入选择；选择模式左边全选、右边 ⋯ / 退出。
-struct CaptureFolderHeader: View {
-    let selecting: Bool
-    let selectedCount: Int
-    let total: Int
-    let onBack: () -> Void
-    let onEnterSelection: () -> Void
-    let onToggleSelectAll: () -> Void
-    let onExitSelection: () -> Void
-    let onShare: () -> Void
-    let onExport: () -> Void
-    let onDelete: () -> Void
-    let onExportDelete: () -> Void
-
-    @ObservedObject private var tm = ThemeManager.shared
-
-    var body: some View {
-        HStack(spacing: 8) {
-            PlayerCircleButton(symbol: "chevron.left", label: "返回", tint: Theme.textPrimary, action: onBack)
-
-            if selecting {
-                // 只要已有卡片被选中就显示实心主题色 + 白勾；一个都没选时显示主题色圆环勾。
-                SelectionToggleButton(label: allSelected ? "取消全选" : "全选",
-                                      isOn: selectedCount > 0,
-                                      action: onToggleSelectAll,
-                                      enabled: total > 0)
-            }
-
-            Spacer(minLength: 0)
-
-            Text("详情")
-                .font(.headline)
-                .foregroundStyle(Theme.textPrimary)
-
-            Spacer(minLength: 0)
-
-            if selecting {
-                GlassEffectContainer(spacing: 8) {
-                HStack(spacing: 8) {
-                    Menu {
-                        Button { onShare() } label: {
-                            Label("分享", systemImage: "square.and.arrow.up")
-                        }
-                        Button { onExport() } label: {
-                            Label("导出到相册", systemImage: "square.and.arrow.down")
-                        }
-                        Button(role: .destructive) {
-                            onDelete()
-                        } label: {
-                            Label("永久删除", systemImage: "trash")
-                        }
-                        Button(role: .destructive) {
-                            onExportDelete()
-                        } label: {
-                            Label("导出到相册并删除", systemImage: "photo")
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(selectedCount > 0
-                                             ? Theme.accentAccessible
-                                             : Theme.textTertiary)
-                    }
-                    .buttonStyle(.glass)
-                    .disabled(selectedCount == 0)
-                    .tint(selectedCount > 0 ? Theme.accentAccessible : Theme.textTertiary)
-                    .accessibilityLabel("更多操作")
-
-                    Button(action: onExitSelection) {
-                        Image(systemName: PlayerChrome.returnSymbol)
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(Theme.accentAccessible)
-                    }
-                    .buttonStyle(.glass)
-                    .accessibilityLabel("退出选择")
-                }
-                }
-            } else {
-                PlayerCircleButton(symbol: "arrow.up.folder", label: "选择内容",
-                                   tint: Theme.accentAccessible, action: onEnterSelection)
-            }
-        }
-        .padding(.horizontal, 16).padding(.top, 10)
-        .preferredColorScheme(tm.preferredColorScheme)
-    }
-
-    private var allSelected: Bool { total > 0 && selectedCount == total }
-}
-
 /// 录像缩略图缓存（内存）
 final class VideoThumbCache {
     static let shared = NSCache<NSString, UIImage>()
-}
-
-/// 异步缩略图视图：先占位，生成好再显示
-struct RecordThumb: View {
-    let url: URL
-    @State private var image: UIImage?
-
-    var body: some View {
-        ZStack {
-            if let img = image {
-                Image(uiImage: img).resizable().scaledToFill()
-            } else {
-                Theme.overlay(0.06)
-                ProgressView().tint(.white.opacity(0.5))
-            }
-            Image(systemName: "play.circle.fill")
-                .font(.title3)
-                .foregroundStyle(.white.opacity(0.85))
-                .accessibilityHidden(true)
-        }
-        .frame(width: 96, height: 64)
-        .clipped()
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .task(id: url) {
-            CaptureStore.shared.thumbnailAsync(for: url) { image = $0 }
-        }
-    }
 }
 
 /// 录像文件夹封面：取该组第一段录像的第一帧
@@ -990,44 +812,6 @@ struct ShotsView: View {
     private func refreshedSelectedGroup() -> CaptureStore.Group? {
         guard let tag = selectedGroup?.tag else { return nil }
         return store.groups(.shots, scope: scope).first { $0.tag == tag }
-    }
-
-    /// 房间文件夹格子：封面用该组第一张，角标显示张数
-    private func folderCell(_ g: CaptureStore.Group) -> some View {
-        ZStack(alignment: .bottomLeading) {
-            Group {
-                if let first = g.urls.first, let img = UIImage(contentsOfFile: first.path) {
-                    Image(uiImage: img).resizable().scaledToFill()
-                } else {
-                    Theme.overlay(0.06)
-                }
-            }
-            .frame(height: 120)
-            .clipped()
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-
-            LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .top, endPoint: .bottom)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(g.name).font(.subheadline.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
-                Text("\(g.urls.count) 张").font(.caption2).foregroundStyle(.white.opacity(0.75))
-            }
-            .padding(10)
-        }
-        .onTapGesture {
-            openFolder(g)
-        }
-        .contextMenu {
-            Button(role: .destructive) {
-                pendingFolderDelete = g
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                    confirmFolderDelete = true
-                }
-            } label: {
-                Label("删除整个文件夹", systemImage: "trash")
-            }
-        }
     }
 
     private func cell(_ url: URL) -> some View {
@@ -1893,43 +1677,6 @@ struct RecordsView: View {
     private func refreshedSelectedGroup() -> CaptureStore.Group? {
         guard let tag = selectedGroup?.tag else { return nil }
         return store.groups(.records, scope: scope).first { $0.tag == tag }
-    }
-
-    /// 房间文件夹格子：视频图标 + 名字 + 个数
-    private func recordFolderCell(_ g: CaptureStore.Group) -> some View {
-        VStack(spacing: 6) {
-            ZStack {
-                if let first = g.urls.first {
-                    FolderRecordThumb(url: first)
-                } else {
-                    Theme.overlay(0.06)
-                }
-            }
-            .frame(height: 100)
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            HStack {
-                Text(g.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
-                Spacer()
-                Text("\(g.urls.count)").font(.caption2).foregroundStyle(Theme.textOnAccent)
-                    .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(Theme.accent, in: Capsule())
-            }
-        }
-        .padding(10)
-        .background(Theme.cardFill, in: RoundedRectangle(cornerRadius: 12))
-        .onTapGesture {
-            openFolder(g)
-        }
-        .contextMenu {
-            Button(role: .destructive) {
-                pendingFolderDelete = g
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                    confirmFolderDelete = true
-                }
-            } label: {
-                Label("删除整个文件夹", systemImage: "trash")
-            }
-        }
     }
 
     /// 录像方格：缩略图铺满 + 选择圆环 + 左下时间/大小/时长

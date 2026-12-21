@@ -235,10 +235,6 @@ final class UnifiedPictureInPictureController {
         log(activeMode ?? currentImplicitMode(), "页面外保活：由统一管理器强持有")
     }
 
-    func retainsPageExit(owner: AnyObject) -> Bool {
-        pageExitOwner === owner
-    }
-
     func releasePageExitResources() {
         pageExitOwner = nil
         pageExitResources.removeAll()

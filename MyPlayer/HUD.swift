@@ -114,11 +114,6 @@ final class HUD: ObservableObject {
         progress = nil
     }
 
-    func showProgress(_ text: String, value: Double) {
-        loading = text
-        progress = min(1, max(0, value))
-    }
-
     func hideLoading() {
         loading = nil
         progress = nil

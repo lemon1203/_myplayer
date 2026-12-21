@@ -233,22 +233,3 @@ struct ShareSheet: UIViewControllerRepresentable {
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
-
-/// 顶栏文字胶囊按钮（"选择"/"完成"这类），与圆形按钮同为毛玻璃材质
-struct PlayerCapsuleButton: View {
-    let title: String
-    var isOn = false
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(isOn ? Theme.accent : Theme.textPrimary)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 9)
-                .liquidCapsule()
-        }
-        .accessibilityLabel(title)
-    }
-}

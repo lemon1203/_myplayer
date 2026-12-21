@@ -476,19 +476,6 @@ extension View {
 
 extension View {
     @ViewBuilder
-    func liquidCircle() -> some View {
-        if Theme.useOpaqueSurfaces {
-            self.background(Theme.opaqueSurface, in: .circle)
-                .overlay(Circle().strokeBorder(Theme.cardStroke,
-                                               lineWidth: Theme.highContrastStrokeWidth))
-        } else if #available(iOS 26.0, *) {
-            self.glassEffect(.regular.tint(Theme.controlGlassTint), in: .circle)
-        } else {
-            self.glassCircle()
-        }
-    }
-
-    @ViewBuilder
     func liquidCapsule() -> some View {
         if Theme.useOpaqueSurfaces {
             self.background(Theme.opaqueSurface, in: .capsule)
@@ -550,16 +537,6 @@ extension View {
         playerChromeBackground(RoundedRectangle(cornerRadius: radius, style: .continuous))
     }
 
-    /// 固定高对比 toast / HUD 胶囊：覆盖浅色页面和亮视频画面时都能读。
-    func inverseCapsule() -> some View {
-        self
-            .background(Theme.inverseSurface, in: Capsule())
-            .overlay(
-                Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6)
-            )
-            .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
-    }
-
     /// 固定圆角的毛玻璃（大尺寸面板用：胶囊在高度大时两端圆角会过大）
     @ViewBuilder
     func liquidRoundedRect(_ radius: CGFloat) -> some View {
@@ -590,27 +567,6 @@ extension View {
         }
     }
 
-}
-
-// MARK: - 卡片
-
-struct GlassCard<Content: View>: View {
-    var radius: CGFloat = Theme.cardRadius
-    var padding: CGFloat = 0
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        content
-            .padding(padding)
-            .background(
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(Theme.cardFill)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(Theme.cardStroke, lineWidth: 0.5)
-            )
-    }
 }
 
 // MARK: - 图标
@@ -658,43 +614,6 @@ struct RowDivider: View {
             .frame(height: 0.5)
             .padding(.leading, inset)
             .accessibilityHidden(true)
-    }
-}
-
-/// 设置行
-struct SettingRow<Trailing: View>: View {
-    let symbol: String
-    let title: String
-    var subtitle: String? = nil
-    var highlighted: Bool = false
-    @ViewBuilder var trailing: Trailing
-
-    var body: some View {
-        HStack(spacing: 13) {
-            IconTile(symbol: symbol,
-                     tint: highlighted ? Theme.accent : Theme.iconSymbol,
-                     bg: highlighted ? Theme.accentSoft : Theme.iconBg,
-                     accessibilityText: "\(title)图标",
-                     accessibilityValue: subtitle ?? "",
-                     accessibilityTraits: highlighted ? .isSelected : [])
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(Theme.rowTitle)
-                    .foregroundStyle(Theme.textPrimary)
-                if let s = subtitle {
-                    Text(s)
-                        .font(Theme.rowSub)
-                        .foregroundStyle(Theme.textSecondary)
-                        .lineLimit(2)
-                }
-            }
-            Spacer(minLength: 10)
-            trailing
-        }
-        .frame(minHeight: Theme.rowMinHeight)
-        .padding(.horizontal, 15)
-        .padding(.vertical, 10)
-        .contentShape(Rectangle())
     }
 }
 
