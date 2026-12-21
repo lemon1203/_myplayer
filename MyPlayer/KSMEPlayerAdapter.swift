@@ -210,6 +210,16 @@ final class KSMEPlayerAdapter: NSObject {
         (layer?.player as? KSMEPlayer)?.videoOutput?.displayLayer
     }
 
+    /// 与原生 KSPicture 路径一致：系统 sampleBuffer playbackDelegate 直接用 KSMEPlayer 本体。
+    func currentPictureInPicturePlaybackDelegate() -> AVPictureInPictureSampleBufferPlaybackDelegate? {
+        layer?.player as? KSMEPlayer
+    }
+
+    /// 由 App 统一 controller 接管 play/pause 后的 PlaybackState 刷新（vendored play/pause 只读此 weak 引用）。
+    func bindExternalPictureInPictureController(_ controller: AVPictureInPictureController?) {
+        (layer?.player as? KSMEPlayer)?.externalPictureInPictureController = controller
+    }
+
     private func notifyExternalPictureInPictureDisplayLayer() {
         guard layer?.player is KSMEPlayer else { return }
         onPictureInPictureDisplayLayerChanged?()

@@ -203,11 +203,13 @@ extension LivePlayer {
         if let existing = pipManager { return existing }
 
         let ksBackend = isKSBackend
-        let samplePlayback = makeLivePictureInPicturePlayback()
+        let samplePlayback = ksBackend ? nil : makeLivePictureInPicturePlayback()
+        let externalPlaybackDelegate = ksBackend ? ksAdapter.currentPictureInPicturePlaybackDelegate() : nil
         let manager = UnifiedPictureInPictureController(
             page: ksBackend ? .liveKSME : .liveNonKS,
             log: { AppLog.shared.log($0) },
             sampleBufferPlayback: samplePlayback,
+            externalPlaybackDelegate: externalPlaybackDelegate,
             // KSME 原 KSPicture 在 failed 后仍在 5s 内继续重试；录屏与旧非 KS 保持第一层行为不变。
             retriesAfterFailure: ksBackend,
             // KSME 原 KSPlayerLayer 会取消“后台自动关闭且非用户入口”的系统自动 PiP；仅 KS 保留该保护。
@@ -314,9 +316,12 @@ extension LivePlayer {
         let manager = ensureLivePictureInPictureManager()
         let ok = manager.prepare(
             source: .sampleBufferDisplayLayer(layer),
-            requiresLinearPlayback: true,
+            // 旧非 KS 一直为 true。KSME 原生内部 controller 从未设置此属性；第二层先与原生对齐，
+            // 验证自动 PiP 后再决定是否恢复线性旗标（不再把未经验证的产品选择当系统前提）。
+            requiresLinearPlayback: !isKSBackend,
             canStartAutomatically: backgroundAutoPiPPreference()
         )
+        if isKSBackend, ok { ksAdapter.bindExternalPictureInPictureController(manager.controller) }
         if !ok, !manager.hasController { pipManager = nil }
         return ok
     }

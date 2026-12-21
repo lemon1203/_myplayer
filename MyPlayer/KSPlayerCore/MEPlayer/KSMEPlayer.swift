@@ -38,6 +38,8 @@ public class KSMEPlayer: NSObject {
     }
 
     private var _pipController: Any?
+    /// 第二层：App 外部统一管理器持有的系统 controller；仅用于在 KSME 播放态变化后刷新其 PlaybackState。
+    public weak var externalPictureInPictureController: AVPictureInPictureController?
 
     private func makePictureInPictureController(displayLayer: AVSampleBufferDisplayLayer? = nil) -> KSPictureInPictureController? {
         if #available(iOS 15.0, tvOS 15.0, macOS 12.0, *),
@@ -436,6 +438,7 @@ extension KSMEPlayer: MediaPlayerProtocol {
                 existing.canStartPictureInPictureAutomaticallyFromInline = options.canStartPictureInPictureAutomaticallyFromInline
                 existing.invalidatePlaybackState()
             }
+            externalPictureInPictureController?.invalidatePlaybackState()
         }
     }
 
@@ -447,6 +450,7 @@ extension KSMEPlayer: MediaPlayerProtocol {
                 existing.canStartPictureInPictureAutomaticallyFromInline = options.canStartPictureInPictureAutomaticallyFromInline
                 existing.invalidatePlaybackState()
             }
+            externalPictureInPictureController?.invalidatePlaybackState()
         }
     }
 

@@ -74,6 +74,9 @@ final class UnifiedPictureInPictureController {
     private let page: Page
     private let logger: (String) -> Void
     private let sampleBufferPlayback: SampleBufferPlayback?
+    /// KSME 直接复用原 KSMEPlayer 作为系统 playbackDelegate（与已验证可自动 PiP 的原生路径一致）；
+    /// 旧非 KS 仍用本管理器的 Delegate 转发闭包。
+    private let externalPlaybackDelegate: AVPictureInPictureSampleBufferPlaybackDelegate?
 
     private var pendingStartMode: StartMode?
     private var activeMode: StartMode?
@@ -99,11 +102,13 @@ final class UnifiedPictureInPictureController {
     init(page: Page,
          log: @escaping (String) -> Void,
          sampleBufferPlayback: SampleBufferPlayback? = nil,
+         externalPlaybackDelegate: AVPictureInPictureSampleBufferPlaybackDelegate? = nil,
          retriesAfterFailure: Bool = false,
          cancelsUnexpectedAutomaticStart: Bool = false) {
         self.page = page
         self.logger = log
         self.sampleBufferPlayback = sampleBufferPlayback
+        self.externalPlaybackDelegate = externalPlaybackDelegate
         self.retriesAfterFailure = retriesAfterFailure
         self.cancelsUnexpectedAutomaticStart = cancelsUnexpectedAutomaticStart
     }
@@ -144,7 +149,7 @@ final class UnifiedPictureInPictureController {
             }
             let content = AVPictureInPictureController.ContentSource(
                 sampleBufferDisplayLayer: layer,
-                playbackDelegate: delegate)
+                playbackDelegate: externalPlaybackDelegate ?? delegate)
             controller.contentSource = content
             controller.requiresLinearPlayback = requiresLinearPlayback
             controller.canStartPictureInPictureAutomaticallyFromInline = canStartAutomatically
@@ -164,7 +169,7 @@ final class UnifiedPictureInPictureController {
         case .sampleBufferDisplayLayer(let layer):
             let content = AVPictureInPictureController.ContentSource(
                 sampleBufferDisplayLayer: layer,
-                playbackDelegate: newDelegate)
+                playbackDelegate: externalPlaybackDelegate ?? newDelegate)
             created = AVPictureInPictureController(contentSource: content)
         }
         guard let created else {
