@@ -921,9 +921,6 @@ extension MEPlayerItem: OutputRenderSourceDelegate {
 
     public func getAudioOutputRender() -> AudioFrame? {
         if let frame = audioTrack?.getOutputRender(where: nil) {
-            SubtitleModel.audioRecognizes.first {
-                $0.isEnabled
-            }?.append(frame: frame)
             return frame
         } else {
             return nil
