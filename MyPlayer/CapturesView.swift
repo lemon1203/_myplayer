@@ -2105,10 +2105,8 @@ struct RecordPlayerView: View {
     @State private var controlsVisible = false
     @State private var hideTask: DispatchWorkItem?
     @State private var rate: Float = 1.0
-    @State private var pip: AVPictureInPictureController?
-    @State private var pipDelegate: RecordPlaybackPiPDelegate?
-    @State private var pipStartWorkItem: DispatchWorkItem?
-    @State private var pipStartAccepted = false
+    /// 统一 PiP 管理器：系统控制器、代理、重试与页面外强持有都归它。
+    @State private var pipManager: UnifiedPictureInPictureController?
     @State private var pendingExitToPiP = false
     @State private var detachedToPiP = false
     @State private var seeking = false
@@ -2175,8 +2173,8 @@ struct RecordPlayerView: View {
                     playerLayer = layer
                     if layer == nil {
                         cancelPictureInPictureStart()
-                        pip = nil
-                        pipDelegate = nil
+                        // 只丢掉视图侧引用；退出型 PiP 的强持有已交给统一管理器与会话。
+                        pipManager = nil
                     } else {
                         syncAutomaticPictureInPicture()
                     }
@@ -2327,10 +2325,10 @@ struct RecordPlayerView: View {
         cancelPictureInPictureStart()
         // 只有 PiP 真正在播放、且播放器已交给页面外会话时，才让音频继续；
         // 否则一律停掉播放器并释放音频会话，杜绝「页面关了、小窗没起、只剩音频」的幽灵播放。
-        let pipActuallyPlaying = detachedToPiP && pip?.isPictureInPictureActive == true
+        let pipActuallyPlaying = detachedToPiP && pipManager?.isActive == true
         if !pipActuallyPlaying {
-            if pip?.isPictureInPictureActive == true {
-                pip?.stopPictureInPicture()
+            if pipManager?.isActive == true {
+                pipManager?.stop()
             }
             player.pause()
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -2412,8 +2410,8 @@ struct RecordPlayerView: View {
     private func switchRecording(to target: URL) {
         guard target != currentURL else { return }
         cancelPictureInPictureStart()
-        if pip?.isPictureInPictureActive == true {
-            pip?.stopPictureInPicture()
+        if pipManager?.isActive == true {
+            pipManager?.stop()
         }
         currentURL = target
         loadItem(target, autoplay: true)
@@ -2431,113 +2429,78 @@ struct RecordPlayerView: View {
     }
 
     private func cancelPictureInPictureStart() {
-        pipStartWorkItem?.cancel()
-        pipStartWorkItem = nil
-        pipStartAccepted = false
+        pipManager?.cancelStartRequest()
     }
 
-    private func preparePictureInPictureController() -> AVPictureInPictureController? {
-        if let pip { return pip }
+    /// 录屏回放只负责按需创建并把页面语义（退出待命、提示）接到统一管理器回调。
+    private func preparePictureInPictureController() -> UnifiedPictureInPictureController? {
+        if let pipManager { return pipManager }
         guard AVPictureInPictureController.isPictureInPictureSupported(),
-              let layer = playerLayer,
-              let controller = AVPictureInPictureController(playerLayer: layer) else {
+              let layer = playerLayer else {
             return nil
         }
-        let delegate = RecordPlaybackPiPDelegate()
-        delegate.onWillStart = { [self] in
-            DispatchQueue.main.async { [self] in
-                pipStartAccepted = true
-                pipStartWorkItem?.cancel()
-                pipStartWorkItem = nil
-                RecordAppLog.shared.log("录屏回放 PiP 已受理")
-            }
+        let manager = UnifiedPictureInPictureController(
+            page: .recordingPlayback,
+            log: { RecordAppLog.shared.log($0) }
+        )
+        guard manager.prepare(
+            source: .playerLayer(layer),
+            requiresLinearPlayback: false,
+            canStartAutomatically: backgroundAutoPiP
+        ) else {
+            return nil
         }
-        delegate.onDidStart = { [self] in
+        manager.onDidStart = { [self] _ in
             DispatchQueue.main.async { [self] in
-                pipStartAccepted = true
-                pipStartWorkItem?.cancel()
-                pipStartWorkItem = nil
-                RecordAppLog.shared.log("录屏回放 PiP 已开始")
                 if pendingExitToPiP {
                     detachToPictureInPictureAndDismiss()
                 }
             }
         }
-        delegate.onFailed = { [self] message in
+        manager.onFailed = { [self] message, _ in
             DispatchQueue.main.async { [self] in
                 pendingExitToPiP = false
                 cancelPictureInPictureStart()
-                RecordAppLog.shared.log("录屏回放 PiP 启动失败：\(message)")
                 scheduleLocalToast("画中画启动失败：\(message)", seconds: 3)
             }
         }
-        delegate.onDidStop = { [self] in
+        manager.onStartTimedOut = { [self] _ in
             DispatchQueue.main.async { [self] in
-                pipStartAccepted = false
+                pendingExitToPiP = false
+                scheduleLocalToast("画中画启动超时：请确认系统设置已开启画中画后重试", seconds: 3)
             }
         }
-        controller.delegate = delegate
-        controller.canStartPictureInPictureAutomaticallyFromInline = backgroundAutoPiP
-        pipDelegate = delegate
-        pip = controller
-        return controller
+        pipManager = manager
+        return manager
     }
 
     private func syncAutomaticPictureInPicture() {
         guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
         if backgroundAutoPiP {
-            guard let controller = preparePictureInPictureController() else { return }
-            controller.canStartPictureInPictureAutomaticallyFromInline = true
-            RecordAppLog.shared.log("录屏回放后台自动 PiP=true")
-        } else if let controller = pip {
-            controller.canStartPictureInPictureAutomaticallyFromInline = false
-            RecordAppLog.shared.log("录屏回放后台自动 PiP=false")
+            guard let manager = preparePictureInPictureController() else { return }
+            manager.setCanStartAutomatically(true)
+        } else if let manager = pipManager {
+            manager.setCanStartAutomatically(false)
         }
     }
 
     private func togglePictureInPicture() {
-        if let controller = pip, controller.isPictureInPictureActive {
+        if let manager = pipManager, manager.isActive {
             cancelPictureInPictureStart()
-            controller.stopPictureInPicture()
+            manager.stop()
             return
         }
-        guard let controller = preparePictureInPictureController() else {
+        guard let manager = preparePictureInPictureController() else {
             scheduleLocalToast("设备不支持画中画：请换用支持画中画的系统版本或设备", seconds: 1.8)
             return
         }
-        guard !controller.isPictureInPictureActive else { return }
+        guard !manager.isActive else { return }
         // 手动点 PiP 与直播页语义一致：进入小窗后退出播放页，回到录像所在文件夹，
         // 播放交给页面外保活会话。只有启动失败/超时才留在原页。
         pendingExitToPiP = true
         cancelPictureInPictureStart()
         scheduleLocalToast("正在请求画中画…", seconds: 1.8)
-        RecordAppLog.shared.log("录屏回放 PiP 请求 possible=\(controller.isPictureInPicturePossible)")
-        attemptPictureInPictureStart(controller, deadline: Date().addingTimeInterval(5))
-    }
-
-    private func attemptPictureInPictureStart(
-        _ controller: AVPictureInPictureController,
-        deadline: Date
-    ) {
-        guard let current = pip, controller === current else { return }
-        guard !pipStartAccepted, !controller.isPictureInPictureActive else { return }
-        guard Date() < deadline else {
-            pendingExitToPiP = false
-            pipStartAccepted = false
-            pipStartWorkItem = nil
-            RecordAppLog.shared.log("录屏回放 PiP 启动超时")
-            scheduleLocalToast("画中画启动超时：请确认系统设置已开启画中画后重试", seconds: 3)
-            return
-        }
-        if controller.isPictureInPicturePossible {
-            controller.startPictureInPicture()
-        }
-        guard !pipStartAccepted else { return }
-        let task = DispatchWorkItem { [self] in
-            attemptPictureInPictureStart(controller, deadline: deadline)
-        }
-        pipStartWorkItem = task
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: task)
+        _ = manager.start(mode: .manual)
     }
 
     private func requestExit() {
@@ -2545,7 +2508,7 @@ struct RecordPlayerView: View {
             dismiss()
             return
         }
-        if let controller = pip, controller.isPictureInPictureActive {
+        if let manager = pipManager, manager.isActive {
             pendingExitToPiP = true
             detachToPictureInPictureAndDismiss()
             return
@@ -2557,23 +2520,22 @@ struct RecordPlayerView: View {
         }
         pendingExitToPiP = true
         cancelPictureInPictureStart()
-        guard let controller = preparePictureInPictureController() else {
+        guard let manager = preparePictureInPictureController() else {
             pendingExitToPiP = false
             scheduleLocalToast("画中画启动失败：请确认系统设置已开启画中画后重试", seconds: 3)
             return
         }
-        guard !controller.isPictureInPictureActive else {
+        guard !manager.isActive else {
             detachToPictureInPictureAndDismiss()
             return
         }
         scheduleLocalToast("正在进入画中画…", seconds: 1.8)
-        RecordAppLog.shared.log("录屏回放退出自动 PiP 请求 possible=\(controller.isPictureInPicturePossible)")
-        attemptPictureInPictureStart(controller, deadline: Date().addingTimeInterval(5))
+        _ = manager.start(mode: .exitAutomatic)
     }
 
     private func detachToPictureInPictureAndDismiss() {
         guard pendingExitToPiP,
-              let controller = pip,
+              let manager = pipManager,
               let layer = playerLayer else {
             pendingExitToPiP = false
             return
@@ -2581,9 +2543,9 @@ struct RecordPlayerView: View {
         pendingExitToPiP = false
         detachedToPiP = true
         RecordPlaybackPiPSession.shared.adopt(
+            manager: manager,
             player: player,
             layer: layer,
-            controller: controller,
             files: files,
             url: currentURL
         )

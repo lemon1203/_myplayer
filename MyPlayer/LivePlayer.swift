@@ -186,8 +186,8 @@ final class LivePlayer: NSObject {
         return clean.isEmpty ? "x" : String(clean.prefix(16))
     }
     var recordStartedAt: Date?
-    var pipController: AVPictureInPictureController?
-    var pipDelegate: NSObject?
+    /// 直播非 KS 后端的统一 PiP 管理器；KS 后端仍由 KSMEPlayerAdapter 走内置 PiP。
+    var pipManager: UnifiedPictureInPictureController?
     var currentAudioFormat: AVAudioFormat? { pcmFormat }
     var audioMixerVolume: ((Float) -> Void)?
 
@@ -324,7 +324,7 @@ final class LivePlayer: NSObject {
 
     private func isPictureInPictureActiveForBackground() -> Bool {
         if backend == .ksme { return ksAdapter.isPictureInPictureActive }
-        return pipController?.isPictureInPictureActive == true
+        return pipManager?.isActive == true
     }
 
     private func shouldExpectAutomaticPiP() -> Bool {
@@ -332,7 +332,7 @@ final class LivePlayer: NSObject {
         let auto = d.object(forKey: "backgroundAutoPiP") == nil ? false : d.bool(forKey: "backgroundAutoPiP")
         guard auto, pipSupported else { return false }
         if backend == .ksme { return true }
-        return pipController != nil
+        return pipManager?.hasController == true
     }
 
     /// 录制在后台落盘所需的短后台任务；完成后由录制 finish 回调结束，超时兜底。
@@ -449,7 +449,7 @@ final class LivePlayer: NSObject {
             }
             self.resetDirectPlayout(reason: "切换显示层")
             // PiP 若已存在，重新绑定新的显示层，否则 PiP 继续喂旧 layer
-            if self.pipController != nil { _ = self.preparePictureInPicture() }
+            if self.pipManager != nil { _ = self.preparePictureInPicture() }
         }
     }
 
@@ -862,9 +862,9 @@ final class LivePlayer: NSObject {
         client = nil
         if recorder.isRecording { recorder.stop() }
         recordStartedAt = nil
-        if LivePlayer.pipRetainedPlayer !== self {
-            pipController?.stopPictureInPicture()
-            pipController = nil
+        if pipManager?.retainsPageExit(owner: self) != true {
+            pipManager?.stop()
+            pipManager = nil
         }
         teardownVideo()
         teardownAudio()

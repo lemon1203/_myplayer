@@ -561,13 +561,13 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
         let defaults = UserDefaults.standard
         let exitAuto = defaults.object(forKey: "exitAutoPiP") == nil ? false : defaults.bool(forKey: "exitAutoPiP")
         if exitAuto, player.pipSupported {
-            enterPictureInPicture()
+            enterPictureInPicture(mode: .exitAutomatic)
         } else {
             closeNormally()
         }
     }
 
-    private func enterPictureInPicture() {
+    private func enterPictureInPicture(mode: UnifiedPictureInPictureController.StartMode) {
         guard player.pipSupported else {
             showToast("设备不支持画中画：请换用支持画中画的系统版本或设备", seconds: 3)
             return
@@ -583,7 +583,7 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
         }
         exitPiPTimeout = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
-        player.startPictureInPictureOnExit()
+        player.startPictureInPictureOnExit(mode: mode)
     }
 
     private func cancelExitPiPTimeout() {
@@ -1225,7 +1225,7 @@ extension LiveUIKitPlayerController {
     }
 
     @objc private func tapPictureInPicture() {
-        enterPictureInPicture()
+        enterPictureInPicture(mode: .manual)
     }
 
     @objc private func toggleFullscreen() {

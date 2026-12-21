@@ -130,6 +130,52 @@ extension LivePlayer {
         AVPictureInPictureController.isPictureInPictureSupported()
     }
 
+    /// 直播非 KS 后端的统一管理器入口：回调适配 LivePlayer 既有行为，系统生命周期归管理器。
+    private func ensureNonKSPictureInPictureManager() -> UnifiedPictureInPictureController {
+        if let existing = pipManager { return existing }
+
+        let samplePlayback = UnifiedPictureInPictureController.SampleBufferPlayback(
+            setPlaying: { [weak self] playing in
+                guard let self else { return }
+                if self.paused == playing { self.togglePlay() }
+            },
+            isPaused: { [weak self] in self?.paused ?? false }
+        )
+        let manager = UnifiedPictureInPictureController(
+            page: .liveNonKS,
+            log: { AppLog.shared.log($0) },
+            sampleBufferPlayback: samplePlayback
+        )
+        manager.onDidStart = { [weak self] _ in
+            self?.handlePictureInPictureStartedForBackgroundPolicy()
+        }
+        manager.onFailed = { [weak self] message, _ in
+            let visible = "画中画启动失败：\(message)。请确认系统画中画权限开启后重试"
+            AppLog.shared.log(visible)
+            let target = self
+            DispatchQueue.main.async {
+                target?.finishPictureInPictureIfNeeded()
+                StreamStore.shared.presentFeedback(visible)
+                HUD.shared.show(visible, seconds: 3)
+            }
+        }
+        manager.onStartTimedOut = { [weak self] _ in
+            let visible = "画中画启动超时：请确认系统设置已开启画中画后重试"
+            AppLog.shared.log(visible)
+            let target = self
+            DispatchQueue.main.async {
+                target?.finishPictureInPictureIfNeeded()
+                StreamStore.shared.presentFeedback(visible)
+                HUD.shared.show(visible, seconds: 3)
+            }
+        }
+        manager.onDidStop = { [weak self] in
+            self?.finishPictureInPictureIfNeeded()
+        }
+        pipManager = manager
+        return manager
+    }
+
     /// 建立画中画控制器（复用显示层，和 iPlayer 的
     /// initWithSampleBufferDisplayLayer:playbackDelegate: 是同一套）
     @discardableResult
@@ -146,67 +192,62 @@ extension LivePlayer {
 
         // 切换显示目标（矩阵↔单播）后 displayView 会变，PiP 必须重新绑定当前 layer，
         // 否则继续喂旧 layer、PiP 画面停住/黑屏
-        if let controller = pipController {
-            if controller.contentSource?.sampleBufferDisplayLayer === layer { return true }
-            let delegate = PiPDelegate(player: self)
-            controller.contentSource = AVPictureInPictureController.ContentSource(
-                sampleBufferDisplayLayer: layer, playbackDelegate: delegate)
-            pipDelegate = delegate
-            return true
-        }
-
-        let delegate = PiPDelegate(player: self)
-        let source = AVPictureInPictureController.ContentSource(
-            sampleBufferDisplayLayer: layer,
-            playbackDelegate: delegate)
-        let controller = AVPictureInPictureController(contentSource: source)
-        controller.delegate = delegate
-        // 直播是线性内容：不显示可跳转的 skip 控件
-        controller.requiresLinearPlayback = true
-
-        // 后台自动画中画：允许系统在 App 进入后台时自动接管
         let d = UserDefaults.standard
         let autoBg = d.object(forKey: "backgroundAutoPiP") == nil
             ? false : d.bool(forKey: "backgroundAutoPiP")
-        controller.canStartPictureInPictureAutomaticallyFromInline = autoBg
+        let manager = ensureNonKSPictureInPictureManager()
+        let ok = manager.prepare(
+            source: .sampleBufferDisplayLayer(layer),
+            requiresLinearPlayback: true,
+            canStartAutomatically: autoBg
+        )
+        if !ok, !manager.hasController { pipManager = nil }
+        return ok
+    }
 
-        pipController = controller
-        pipDelegate = delegate
-        return true
+    private func startNonKSPictureInPicture(mode: UnifiedPictureInPictureController.StartMode) {
+        if pipManager == nil { _ = preparePictureInPicture() }
+        guard let manager = pipManager, !manager.isActive else { return }
+        _ = manager.start(mode: mode)
     }
 
     func startPictureInPicture() {
         if isKSBackend { ksStartPiP(); return }
-        if pipController == nil { _ = preparePictureInPicture() }
-        guard let c = pipController else { return }
-        if !c.isPictureInPictureActive {
-            c.startPictureInPicture()
-        }
+        startNonKSPictureInPicture(mode: .manual)
     }
 
     /// 退页自动画中画：强持有播放器，页面释放后由 PiP 结束回调负责停流。
-    func startPictureInPictureOnExit() {
+    func startPictureInPictureOnExit(
+        mode: UnifiedPictureInPictureController.StartMode = .exitAutomatic
+    ) {
         guard pipSupported else { return }
-        if isKSBackend, pipPopsPlayerPage {
-            // 纯 UIKit 页由 KSPlayer 原生 pop/dismiss/present 持有并恢复原 VC，不需要额外强引用；
-            // 否则用户从 PiP 关闭时，静态引用会让已退场的播放器一直存活。
-            LivePlayer.pipRetainedPlayer = nil
-        } else {
-            LivePlayer.pipRetainedPlayer = self
+        if isKSBackend {
+            if pipPopsPlayerPage {
+                // 纯 UIKit 页由 KSPlayer 原生 pop/dismiss/present 持有并恢复原 VC，不需要额外强引用；
+                // 否则用户从 PiP 关闭时，静态引用会让已退场的播放器一直存活。
+                LivePlayer.pipRetainedPlayer = nil
+            } else {
+                LivePlayer.pipRetainedPlayer = self
+            }
+            ksStartPiP()
+            return
         }
-        startPictureInPicture()
+        // 非 KS：强引用改由统一管理器持有，didStop 时释放。
+        if pipManager == nil { _ = preparePictureInPicture() }
+        pipManager?.retainPageExit(owner: self)
+        startNonKSPictureInPicture(mode: mode)
     }
 
     /// PiP 真正结束后释放强引用并停止播放器；普通页内 PiP 不走这里。
     func finishPictureInPictureIfNeeded() {
-        guard LivePlayer.pipRetainedPlayer === self else { return }
-        LivePlayer.pipRetainedPlayer = nil
+        guard let manager = pipManager, manager.retainsPageExit(owner: self) else { return }
+        manager.releasePageExitResources()
         stop()
     }
 
     func stopPictureInPicture() {
         if isKSBackend { ksStopPiP(); return }
-        pipController?.stopPictureInPicture()
+        pipManager?.stop()
     }
 
     // MARK: 锁屏信息与耳机按键
@@ -299,73 +340,5 @@ enum LiveCaptureSupport {
         if image == nil { image = UIImage(named: "AppIcon") }
         guard let image else { return nil }
         return MPMediaItemArtwork(boundsSize: image.size) { _ in image }
-    }
-}
-
-/// 画中画代理：把播放器状态反馈给系统
-final class PiPDelegate: NSObject,
-                         AVPictureInPictureControllerDelegate,
-                         AVPictureInPictureSampleBufferPlaybackDelegate {
-
-    private weak var player: LivePlayer?
-
-    init(player: LivePlayer) {
-        self.player = player
-        super.init()
-    }
-
-    // MARK: AVPictureInPictureSampleBufferPlaybackDelegate
-
-    func pictureInPictureController(_ controller: AVPictureInPictureController,
-                                    setPlaying playing: Bool) {
-        // 用户在 PiP 窗口点了播放/暂停：同步到播放器状态
-        if let p = player, p.paused == playing { p.togglePlay() }
-        controller.invalidatePlaybackState()
-    }
-
-    func pictureInPictureControllerTimeRangeForPlayback(
-        _ controller: AVPictureInPictureController) -> CMTimeRange {
-        // 直播：无限区间
-        CMTimeRange(start: .zero, duration: .positiveInfinity)
-    }
-
-    func pictureInPictureControllerIsPlaybackPaused(
-        _ controller: AVPictureInPictureController) -> Bool {
-        player?.paused ?? false
-    }
-
-    func pictureInPictureController(_ controller: AVPictureInPictureController,
-                                    didTransitionToRenderSize newRenderSize: CMVideoDimensions) {
-    }
-
-    func pictureInPictureController(_ controller: AVPictureInPictureController,
-                                    skipByInterval skipInterval: CMTime,
-                                    completion completionHandler: @escaping () -> Void) {
-        // 直播不可跳过
-        completionHandler()
-    }
-
-    // MARK: AVPictureInPictureControllerDelegate
-
-    func pictureInPictureControllerDidStartPictureInPicture(
-        _ controller: AVPictureInPictureController) {
-        player?.handlePictureInPictureStartedForBackgroundPolicy()
-    }
-
-    func pictureInPictureControllerDidStopPictureInPicture(
-        _ controller: AVPictureInPictureController) {
-        player?.finishPictureInPictureIfNeeded()
-    }
-
-    func pictureInPictureController(_ controller: AVPictureInPictureController,
-                                     failedToStartPictureInPictureWithError error: Error) {
-        let visible = "画中画启动失败：\(error.localizedDescription)。请确认系统画中画权限开启后重试"
-        AppLog.shared.log(visible)
-        let p = player
-        DispatchQueue.main.async {
-            p?.finishPictureInPictureIfNeeded()
-            StreamStore.shared.presentFeedback(visible)
-            HUD.shared.show(visible, seconds: 3)
-        }
     }
 }

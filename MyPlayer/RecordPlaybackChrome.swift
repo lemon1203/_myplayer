@@ -659,48 +659,6 @@ struct RecordGestureGuide: UIViewRepresentable {
     }
 }
 
-/// AVPlayerLayer 的 PiP 回调：只负责把系统受理/失败/结束状态回传给回放页。
-final class RecordPlaybackPiPDelegate: NSObject, AVPictureInPictureControllerDelegate {
-    var onWillStart: (() -> Void)?
-    var onDidStart: (() -> Void)?
-    var onFailed: ((String) -> Void)?
-    var onDidStop: (() -> Void)?
-    var onRestore: (() -> Void)?
-
-    func pictureInPictureControllerWillStartPictureInPicture(
-        _ pictureInPictureController: AVPictureInPictureController
-    ) {
-        onWillStart?()
-    }
-
-    func pictureInPictureControllerDidStartPictureInPicture(
-        _ pictureInPictureController: AVPictureInPictureController
-    ) {
-        onDidStart?()
-    }
-
-    func pictureInPictureController(
-        _ pictureInPictureController: AVPictureInPictureController,
-        failedToStartPictureInPictureWithError error: Error
-    ) {
-        onFailed?(error.localizedDescription)
-    }
-
-    func pictureInPictureControllerDidStopPictureInPicture(
-        _ pictureInPictureController: AVPictureInPictureController
-    ) {
-        onDidStop?()
-    }
-
-    func pictureInPictureController(
-        _ pictureInPictureController: AVPictureInPictureController,
-        restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
-    ) {
-        onRestore?()
-        completionHandler(true)
-    }
-}
-
 struct RecordPlaybackRestoreRequest: Identifiable {
     let id = UUID()
     let url: URL
@@ -710,46 +668,48 @@ struct RecordPlaybackRestoreRequest: Identifiable {
 
 /// 退出型 PiP 的页面外保活：页面 dismiss 后继续持有 AVPlayer、AVPlayerLayer 与
 /// AVPictureInPictureController；系统恢复界面时发回同一录像与播放位置。
+/// 第一层起强持有与系统代理都归统一 PiP 管理器，本会话只保留恢复请求与页面路由。
 final class RecordPlaybackPiPSession: ObservableObject {
     static let shared = RecordPlaybackPiPSession()
 
     @Published var pendingRestore: RecordPlaybackRestoreRequest?
-    private var retainedPlayer: AVPlayer?
-    private var retainedLayer: AVPlayerLayer?
-    private var retainedController: AVPictureInPictureController?
-    private var retainedDelegate: RecordPlaybackPiPDelegate?
+    /// 强持有由 UnifiedPictureInPictureController.retainPageExit 负责；这里仅用于恢复时取进度。
+    private weak var player: AVPlayer?
+    private var manager: UnifiedPictureInPictureController?
     private var files: [URL] = []
     private var url: URL?
     private var restoring = false
 
     private init() {}
 
-    func adopt(player: AVPlayer,
+    func adopt(manager: UnifiedPictureInPictureController,
+               player: AVPlayer,
                layer: AVPlayerLayer,
-               controller: AVPictureInPictureController,
                files: [URL],
                url: URL) {
-        retainedPlayer = player
-        retainedLayer = layer
-        retainedController = controller
+        self.manager = manager
+        self.player = player
         self.files = files
         self.url = url
         restoring = false
 
-        let delegate = RecordPlaybackPiPDelegate()
-        delegate.onRestore = { [weak self] in
+        // 页面回调不再保留：页面已退场，后续由页面外会话接管恢复与结束。
+        manager.onWillStart = nil
+        manager.onDidStart = nil
+        manager.onFailed = nil
+        manager.onStartTimedOut = nil
+        manager.onRestore = { [weak self] in
             self?.prepareRestore()
         }
-        delegate.onDidStop = { [weak self] in
+        manager.onDidStop = { [weak self] in
             self?.releaseAfterStop()
         }
-        retainedDelegate = delegate
-        controller.delegate = delegate
+        manager.retainPageExit(owner: player, additionalResources: [layer])
         RecordAppLog.shared.log("录屏回放 PiP 退出保活：\(url.lastPathComponent)")
     }
 
     private func prepareRestore() {
-        guard let player = retainedPlayer, let url else { return }
+        guard let player, let url else { return }
         restoring = true
         let seconds = player.currentTime().seconds
         let start = seconds.isFinite && seconds > 0 ? seconds : nil
@@ -759,11 +719,11 @@ final class RecordPlaybackPiPSession: ObservableObject {
 
     private func releaseAfterStop() {
         let wasRestoring = restoring
-        retainedPlayer?.pause()
-        retainedLayer = nil
-        retainedController = nil
-        retainedDelegate = nil
-        retainedPlayer = nil
+        let currentPlayer = player
+        currentPlayer?.pause()
+        manager?.releasePageExitResources()
+        manager = nil
+        player = nil
         files = []
         url = nil
         restoring = false
