@@ -15,6 +15,8 @@ final class NativeMatrixBoard: ObservableObject {
     @Published var players: [Int: LivePlayer] = [:]
     /// 每格独立的显示层：不随 player 在矩阵/单播间转移，返回后不空白
     @Published var cellViews: [Int: SBDisplayView] = [:]
+    /// 领养单播正在系统 PiP 中播放的来源格：保留槽位但显示“画中画播放中”占位，不能误显示添加按钮。
+    @Published private(set) var pictureInPictureSlots: Set<Int> = []
     /// 每格对应的条目（点进去要用它的名字/配置）
     @Published var items: [Int: StreamItem] = [:]
     /// 已收到该格真实视频首帧的槽位；未在集合内时由封面+转圈遮住尚未出帧的渲染层。
@@ -103,6 +105,7 @@ final class NativeMatrixBoard: ObservableObject {
         p.start(url: URL(string: item.url) ?? URL(string: "rtmp://invalid")!)
         players[index] = p
         items[index] = item
+        pictureInPictureSlots.remove(index)
         applyMutePolicy()
     }
 
@@ -117,7 +120,30 @@ final class NativeMatrixBoard: ObservableObject {
         cellFirstFrameReady.remove(index)
         cellViews[index] = nil
         mutedCells.remove(index)
+        pictureInPictureSlots.remove(index)
         applyMutePolicy()
+    }
+
+    /// 领养单播的 PiP 已开始并退页：来源格进入保留占位态，不重建/双绑显示层。
+    func beginPictureInPicturePlaceholder(index: Int, player: LivePlayer) {
+        guard players[index] === player else { return }
+        pictureInPictureSlots.insert(index)
+        AppLog.shared.log("矩阵格 \(index + 1) 进入画中画播放中占位")
+    }
+
+    /// 小窗恢复：清占位，同格继续播放；之后普通返回时 onDetach 会把显示层重绑回该格。
+    func endPictureInPicturePlaceholder(index: Int, player: LivePlayer) {
+        guard players[index] === player else { return }
+        pictureInPictureSlots.remove(index)
+        AppLog.shared.log("矩阵格 \(index + 1) 画中画恢复：清除播放中占位")
+    }
+
+    /// 小窗 X 是终止：停流、封存可能仍在落盘的录制，并真正清空槽位回到添加态。
+    func finishPictureInPictureSource(index: Int, player: LivePlayer) {
+        guard players[index] === player else { return }
+        pictureInPictureSlots.remove(index)
+        AppLog.shared.log("矩阵格 \(index + 1) 画中画小窗结束：停止并清空格")
+        detach(index)
     }
 
     /// 单格全屏切源后把矩阵里的条目元数据同步到实际播放 URL。
@@ -211,6 +237,7 @@ final class NativeMatrixBoard: ObservableObject {
         cellFirstFrameReady.removeAll()
         cellViews.removeAll()
         mutedCells.removeAll()
+        pictureInPictureSlots.removeAll()
         stopComposite()
     }
 
@@ -451,6 +478,32 @@ struct MatrixCellPoster: View {
                 .font(.system(size: max(20, min(32, size.width * 0.22)), weight: .regular))
                 .foregroundStyle(.white.opacity(0.14))
         }
+    }
+}
+
+/// 领养单播的 PiP 接管显示层期间，来源格保留槽位但明确显示“画中画播放中”。
+/// 不重播预览、不双绑 layer、不显示封面或房间名；PiP 恢复／X 结束后由来源状态机移除。
+struct MatrixPictureInPicturePlaceholder: View {
+    let size: CGSize
+
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [Color(hex: 0x22242A), Color(hex: 0x0B0B0D)],
+                           startPoint: .top, endPoint: .bottom)
+            VStack(spacing: max(6, min(10, size.width * 0.045))) {
+                Image(systemName: "pip.enter")
+                    .font(.system(size: max(20, min(34, size.width * 0.18)), weight: .regular))
+                Text("画中画播放中")
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            .foregroundStyle(.white.opacity(0.72))
+            .padding(.horizontal, 8)
+        }
+        .frame(width: size.width, height: size.height)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("画中画播放中")
     }
 }
 
@@ -714,6 +767,7 @@ struct NativeMatrixView: View {
             RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.cardStroke, lineWidth: 0.5)
 
             if let p = board.players[index] {
+                let pipPlaceholder = board.pictureInPictureSlots.contains(index)
                 LiveSurface(view: board.cellViews[index] ?? p.displayView,
                             size: CGSize(width: w, height: h))
                     .id("matrix-surface-\(index)")
@@ -721,48 +775,53 @@ struct NativeMatrixView: View {
                     .clipped()
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .contentShape(Rectangle())
+                    .allowsHitTesting(!pipPlaceholder)
                     .onTapGesture { handleCellTap(index) }
 
-                if !board.cellFirstFrameReady.contains(index) {
-                    if let item = board.items[index] {
-                        MatrixCellPoster(item: item, size: CGSize(width: w, height: h))
-                            .allowsHitTesting(false)
-                    } else {
-                        Color.black.frame(width: w, height: h).allowsHitTesting(false)
-                    }
-                    ProgressView()
-                        .progressViewStyle(.circular)
-                        .controlSize(.large)
-                        .tint(.white)
-                        .shadow(color: .black.opacity(0.40), radius: 3, y: 1)
-                        .allowsHitTesting(false)
-                        .accessibilityLabel("正在缓冲")
-                }
-
-                // 控件状态沿用单播：仅点画面切换；点击按钮只执行动作并重置自动隐藏计时。
-                if focusedCell == index {
-                    // 位移量只取控件自身高度；外格裁切，进退都限制在本格顶部/底部，绝不按整屏边缘移动。
-                    VStack(spacing: 0) {
-                        overlayTopControls(index: index, player: p, cardWidth: w)
-                            .frame(maxWidth: .infinity)
-                            .transition(reduceMotion ? AnyTransition.identity : AnyTransition.offset(x: 0, y: -58))
-                        Spacer(minLength: 0)
-                        overlayBottomControls(index: index, player: p, cardWidth: w)
-                            .transition(reduceMotion ? AnyTransition.identity : AnyTransition.offset(x: 0, y: 76))
-                    }
-                    .frame(width: w, height: h)
+                if pipPlaceholder {
+                    MatrixPictureInPicturePlaceholder(size: CGSize(width: w, height: h))
                 } else {
-                    // 未聚焦/未录制时左上角为空；已录制只留闪烁录制图标，无通道标签、无计时。
-                    if p.isRecordingNow {
-                        VStack {
-                            HStack {
-                                MatrixRecordingIndicator(size: MatrixOverlayMetrics(cardWidth: w).indicatorSize)
+                    if !board.cellFirstFrameReady.contains(index) {
+                        if let item = board.items[index] {
+                            MatrixCellPoster(item: item, size: CGSize(width: w, height: h))
+                                .allowsHitTesting(false)
+                        } else {
+                            Color.black.frame(width: w, height: h).allowsHitTesting(false)
+                        }
+                        ProgressView()
+                            .progressViewStyle(.circular)
+                            .controlSize(.large)
+                            .tint(.white)
+                            .shadow(color: .black.opacity(0.40), radius: 3, y: 1)
+                            .allowsHitTesting(false)
+                            .accessibilityLabel("正在缓冲")
+                    }
+
+                    // 控件状态沿用单播：仅点画面切换；点击按钮只执行动作并重置自动隐藏计时。
+                    if focusedCell == index {
+                        // 位移量只取控件自身高度；外格裁切，进退都限制在本格顶部/底部，绝不按整屏边缘移动。
+                        VStack(spacing: 0) {
+                            overlayTopControls(index: index, player: p, cardWidth: w)
+                                .frame(maxWidth: .infinity)
+                                .transition(reduceMotion ? AnyTransition.identity : AnyTransition.offset(x: 0, y: -58))
+                            Spacer(minLength: 0)
+                            overlayBottomControls(index: index, player: p, cardWidth: w)
+                                .transition(reduceMotion ? AnyTransition.identity : AnyTransition.offset(x: 0, y: 76))
+                        }
+                        .frame(width: w, height: h)
+                    } else {
+                        // 未聚焦/未录制时左上角为空；已录制只留闪烁录制图标，无通道标签、无计时。
+                        if p.isRecordingNow {
+                            VStack {
+                                HStack {
+                                    MatrixRecordingIndicator(size: MatrixOverlayMetrics(cardWidth: w).indicatorSize)
+                                    Spacer()
+                                }
                                 Spacer()
                             }
-                            Spacer()
+                            .padding(.horizontal, 6)
+                            .padding(.top, 12)
                         }
-                        .padding(.horizontal, 6)
-                        .padding(.top, 12)
                     }
                 }
             } else {
@@ -905,13 +964,25 @@ struct NativeMatrixView: View {
                     sourceID: matrixNativeLiveSourceID(index: index, item: item),
                     adoptedPlayer: player,
                     adoptedSlot: index,
-                    onItemChanged: { newItem in
-                        board.updateItem(newItem, for: index)
+                    onItemChanged: { [weak board] newItem in
+                        board?.updateItem(newItem, for: index)
                     },
-                    onDetach: { [weak board] in
-                        if let cellView = board?.cellViews[index] {
-                            player.bindDisplayView(cellView)
-                        }
+                    onDetach: { [weak board, weak player] in
+                        guard let board, let player, board.players[index] === player,
+                              let cellView = board.cellViews[index] else { return }
+                        player.bindDisplayView(cellView)
+                    },
+                    onPictureInPictureBegan: { [weak board, weak player] in
+                        guard let board, let player else { return }
+                        board.beginPictureInPicturePlaceholder(index: index, player: player)
+                    },
+                    onPictureInPictureResumed: { [weak board, weak player] in
+                        guard let board, let player else { return }
+                        board.endPictureInPicturePlaceholder(index: index, player: player)
+                    },
+                    onPictureInPictureTerminated: { [weak board, weak player] in
+                        guard let board, let player else { return }
+                        board.finishPictureInPictureSource(index: index, player: player)
                     }
                 )
             }

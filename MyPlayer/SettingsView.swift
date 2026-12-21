@@ -41,7 +41,6 @@ struct SettingsView: View {
     @State private var showMessages = false
     @State private var showStorage = false
     @State private var showAbout = false
-    @State private var showPiPSpike = false
     @State private var toast: String?
 
     var body: some View {
@@ -49,12 +48,6 @@ struct SettingsView: View {
             ZStack(alignment: .top) {
                 List {
                     Section("通用") {
-                        Button { showPiPSpike = true } label: {
-                            settingsLabel("PiP 导航栈验证（测试）", symbol: "pip.enter")
-                        }
-                        .buttonStyle(SettingsNavigationRowStyle())
-                        .listRowInsets(EdgeInsets())
-
                         Button { showAppearance = true } label: {
                             HStack(spacing: 12) {
                                 settingsLabel("主题外观", symbol: "paintbrush.fill")
@@ -231,7 +224,6 @@ struct SettingsView: View {
             .sheet(isPresented: $showMessages) { messagesSheet }
             .sheet(isPresented: $showStorage) { StorageView() }
             .sheet(isPresented: $showAbout) { infoSheet("关于", "MyPlayer\n\(appVersion)") }
-            .sheet(isPresented: $showPiPSpike) { LivePiPNavigationSpike() }
         }
     }
 

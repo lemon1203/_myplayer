@@ -33,6 +33,10 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
     private var swiftUIRequestRestore: (() -> Void)?
     private var swiftUIRequestExternalAV: ((StreamItem) -> Void)?
     private var swiftUIHostDismantled: (() -> Void)?
+    private var swiftUIPictureInPictureBegan: (() -> Void)?
+    private var swiftUIPictureInPictureResumed: (() -> Void)?
+    private var swiftUIPictureInPictureTerminated: (() -> Void)?
+    private var pictureInPictureRestoreWasPresented = false
     private var handedOffToPictureInPicture = false
     private var awaitingSwiftUIRestoreCompletion = false
 
@@ -246,7 +250,9 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
             }
             if awaitingSwiftUIRestoreCompletion {
                 awaitingSwiftUIRestoreCompletion = false
+                pictureInPictureRestoreWasPresented = true
                 player.resumePlaybackAfterPictureInPicture()
+                swiftUIPictureInPictureResumed?()
                 AppLog.shared.log("直播 PiP 恢复界面完成 resumed=true")
                 player.completePictureInPictureRestore(true)
             }
@@ -417,7 +423,13 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
         player.onPictureInPictureStopped = { [weak self] in
             DispatchQueue.main.async {
                 guard let self else { return }
-                // 只有页面外会话持有本控制器时才会释放；恢复后页面已回到 UIKit，不受影响。
+                let restoredThisStop = self.pictureInPictureRestoreWasPresented
+                self.pictureInPictureRestoreWasPresented = false
+                // 退页态由页面外会话持有；恢复成功后的 didStop 不是结束，不触发矩阵清格。
+                // 其余终止（X，或领养页后台自动 PiP 的 X）通知来源矩阵结束该路。
+                if LivePictureInPictureSession.shared.isHolding(self) || !restoredThisStop {
+                    self.swiftUIPictureInPictureTerminated?()
+                }
                 LivePictureInPictureSession.shared.releaseIfHolding(self)
             }
         }
@@ -587,7 +599,10 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
         onRequestDismiss: @escaping () -> Void,
         onRequestRestore: @escaping () -> Void,
         onRequestExternalAV: @escaping (StreamItem) -> Void,
-        onHostDismantled: @escaping () -> Void
+        onHostDismantled: @escaping () -> Void,
+        onPictureInPictureBegan: (() -> Void)?,
+        onPictureInPictureResumed: (() -> Void)?,
+        onPictureInPictureTerminated: (() -> Void)?
     ) {
         swiftUIHostRouteID = routeID
         swiftUIHostToken = hostToken
@@ -595,6 +610,9 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
         swiftUIRequestRestore = onRequestRestore
         swiftUIRequestExternalAV = onRequestExternalAV
         swiftUIHostDismantled = onHostDismantled
+        swiftUIPictureInPictureBegan = onPictureInPictureBegan
+        swiftUIPictureInPictureResumed = onPictureInPictureResumed
+        swiftUIPictureInPictureTerminated = onPictureInPictureTerminated
     }
 
     /// 系统恢复后同一 route 重新入栈并由新 host 取回控制器；尚未真正出现前不发系统 completion。
@@ -648,6 +666,7 @@ final class LiveUIKitPlayerController: UIViewController, UIAdaptivePresentationC
             return
         }
         handedOffToPictureInPicture = true
+        swiftUIPictureInPictureBegan?()
         LivePictureInPictureSession.shared.adopt(controller: self, routeID: routeID)
         AppLog.shared.log("直播 PiP 由 SwiftUI binding 退出当前 route：\(routeID.uuidString.prefix(8))")
         requestDismiss()

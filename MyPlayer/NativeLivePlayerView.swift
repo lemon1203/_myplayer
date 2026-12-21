@@ -15,6 +15,9 @@ struct NativeLiveRoute: Identifiable, Hashable {
     let sourceID: String
     let onItemChanged: ((StreamItem) -> Void)?
     let onDetach: (() -> Void)?
+    let onPictureInPictureBegan: (() -> Void)?
+    let onPictureInPictureResumed: (() -> Void)?
+    let onPictureInPictureTerminated: (() -> Void)?
 
     init(item: StreamItem,
          scope: LibraryScope,
@@ -22,7 +25,10 @@ struct NativeLiveRoute: Identifiable, Hashable {
          adoptedPlayer: LivePlayer? = nil,
          adoptedSlot: Int? = nil,
          onItemChanged: ((StreamItem) -> Void)? = nil,
-         onDetach: (() -> Void)? = nil) {
+         onDetach: (() -> Void)? = nil,
+         onPictureInPictureBegan: (() -> Void)? = nil,
+         onPictureInPictureResumed: (() -> Void)? = nil,
+         onPictureInPictureTerminated: (() -> Void)? = nil) {
         self.id = UUID()
         self.item = item
         self.scope = scope
@@ -31,6 +37,9 @@ struct NativeLiveRoute: Identifiable, Hashable {
         self.adoptedSlot = adoptedSlot
         self.onItemChanged = onItemChanged
         self.onDetach = onDetach
+        self.onPictureInPictureBegan = onPictureInPictureBegan
+        self.onPictureInPictureResumed = onPictureInPictureResumed
+        self.onPictureInPictureTerminated = onPictureInPictureTerminated
     }
 
     static func == (lhs: NativeLiveRoute, rhs: NativeLiveRoute) -> Bool {
@@ -157,7 +166,10 @@ private struct NativeLivePlayerHost: UIViewControllerRepresentable {
             onRequestDismiss: onDismissRequested,
             onRequestRestore: onRestoreRequested,
             onRequestExternalAV: onExternalAVRequested,
-            onHostDismantled: onHostDismantled
+            onHostDismantled: onHostDismantled,
+            onPictureInPictureBegan: route.onPictureInPictureBegan,
+            onPictureInPictureResumed: route.onPictureInPictureResumed,
+            onPictureInPictureTerminated: route.onPictureInPictureTerminated
         )
     }
 
