@@ -119,8 +119,6 @@ final class KSMEPlayerAdapter: NSObject {
 
         KSOptions.firstPlayerType = KSMEPlayer.self
         KSOptions.secondPlayerType = nil
-        // 第二层：不再启用 KSPlayer 的导航型 PiP；全局选项给 false，防止旧路径误用。
-        KSOptions.isPipPopViewController = false
 
         let options = KSOptions()
         options.display = .plane
@@ -129,9 +127,6 @@ final class KSMEPlayerAdapter: NSObject {
         // 参考 KSPlayer KSOptions.swift L24/L190-195：isSecondOpen 是它内置的直播秒开开关，
         // playable() 首包即可播；用官方开关，不自己改 preferredForwardBufferDuration。
         options.isSecondOpen = true
-        // 第二层：KSPlayer 内置 PiP 全部停用；后台自动旗标只设在 App 的统一管理器上。
-        // options 默认由静态值 true 播种，必须显式置 false，避免 readyToPlay/play 路线创建内部控制器。
-        options.canStartPictureInPictureAutomaticallyFromInline = false
         // 与 iPlayer 对齐：系统“自动开启画中画”只是全局能力，App 自己的后台自动画中画关闭时
         // 不自动 PiP，但直播应继续后台音频播放（项目 Info.plist 已有 UIBackgroundModes audio）。
         // KSPlayerLayer.enterBackground 默认 canBackgroundPlay=false 会 pause，这里打开其既有后台播放路径。
@@ -140,8 +135,7 @@ final class KSMEPlayerAdapter: NSObject {
         let delegate = KSAdapterLayerDelegate()
         delegate.adapter = self
         layerDelegate = delegate
-        // 先不自动播放：等录制 tap、自研 PiP 控制器都安装好后再 play()，
-        // 保证 canStartPictureInPictureAutomaticallyFromInline 在播放开始前已设置（Apple PiP 文档）。
+        // 先不自动播放：等录制 tap、第一方显示层观察者与 PiP 接线都安装后再 play()。
         let playerLayer = KSPlayerLayer(url: url, isAutoPlay: false, options: options, delegate: delegate)
         layer = playerLayer
         NotificationCenter.default.removeObserver(self, name: UIApplication.willResignActiveNotification, object: nil)
@@ -154,10 +148,6 @@ final class KSMEPlayerAdapter: NSObject {
         attachOnMain(playerView: playerLayer.player.view, to: host)
         if let mePlayer = playerLayer.player as? KSMEPlayer {
             mePlayer.playbackRate = playbackRate
-            // KSMEPlayer 内部不再需要监听显示层替换；由第一方观察器转发给统一管理器。
-            // 内部已有控制器只可能是关闭开关前遗留的空闲对象，清掉引用且不再创建。
-            mePlayer.existingPipController?.delegate = nil
-            mePlayer.existingPipController?.contentSource = nil
             let observer = ExternalDisplayLayerObserver()
             observer.onChange = { [weak self] _ in
                 self?.notifyExternalPictureInPictureDisplayLayer()

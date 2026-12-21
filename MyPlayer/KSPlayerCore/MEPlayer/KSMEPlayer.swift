@@ -37,51 +37,8 @@ public class KSMEPlayer: NSObject {
         }
     }
 
-    private var _pipController: Any?
     /// 第二层：App 外部统一管理器持有的系统 controller；仅用于在 KSME 播放态变化后刷新其 PlaybackState。
     public weak var externalPictureInPictureController: AVPictureInPictureController?
-
-    private func makePictureInPictureController(displayLayer: AVSampleBufferDisplayLayer? = nil) -> KSPictureInPictureController? {
-        if #available(iOS 15.0, tvOS 15.0, macOS 12.0, *),
-           let layer = displayLayer ?? videoOutput?.displayLayer {
-            let contentSource = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: layer, playbackDelegate: self)
-            let pip = KSPictureInPictureController(contentSource: contentSource)
-            pip.canStartPictureInPictureAutomaticallyFromInline = options.canStartPictureInPictureAutomaticallyFromInline
-            return pip
-        }
-        return nil
-    }
-
-    @available(tvOS 14.0, *)
-    public var pipController: KSPictureInPictureController? {
-        // 参考 better_player_plus #152：App 关闭自动 PiP 时，播放入口不创建控制器；
-        // 只有用户手动点 PiP 才会走到这里按需创建，避免 AVKit 把满窗内容强行自动入窗。
-        // 参考 astral-app/astral #336：同一显示层复用同一个 AVPictureInPictureController；
-        // 显示层确实换了，也要等旧控制器退出恢复流程后再释放并新建，不能在线程/恢复中途偷换。
-        if let existing = _pipController as? KSPictureInPictureController,
-           let currentLayer = videoOutput?.displayLayer,
-           !existing.isBusy,
-           existing.contentSource?.sampleBufferDisplayLayer !== currentLayer {
-            AppLog.shared.log("PiP 显示层已变化且旧会话空闲：释放旧控制器准备重建")
-            existing.delegate = nil
-            _pipController = nil
-        }
-        if _pipController == nil {
-            _pipController = makePictureInPictureController()
-        }
-        return _pipController as? KSPictureInPictureController
-    }
-
-    /// 不触发按需创建，仅供状态同步/日志检查现有控制器。
-    public var existingPipController: KSPictureInPictureController? {
-        _pipController as? KSPictureInPictureController
-    }
-
-    public func releasePictureInPictureControllerIfAutomaticDisabled() {
-        guard !options.canStartPictureInPictureAutomaticallyFromInline else { return }
-        guard (_pipController as? KSPictureInPictureController)?.isBusy != true else { return }
-        _pipController = nil
-    }
 
     private lazy var _playbackCoordinator: Any? = {
         if #available(macOS 12.0, iOS 15.0, tvOS 15.0, *) {
@@ -433,11 +390,6 @@ extension KSMEPlayer: MediaPlayerProtocol {
         KSOptions.activateAudioSession()
         playbackState = .playing
         if #available(iOS 15.0, tvOS 15.0, macOS 12.0, *) {
-            // 不通过 pipController getter 触发创建：关闭自动 PiP 时播放阶段没有控制器可供系统自动入窗。
-            if let existing = existingPipController {
-                existing.canStartPictureInPictureAutomaticallyFromInline = options.canStartPictureInPictureAutomaticallyFromInline
-                existing.invalidatePlaybackState()
-            }
             externalPictureInPictureController?.invalidatePlaybackState()
         }
     }
@@ -446,24 +398,8 @@ extension KSMEPlayer: MediaPlayerProtocol {
         KSLog("pause \(self)")
         playbackState = .paused
         if #available(iOS 15.0, tvOS 15.0, macOS 12.0, *) {
-            if let existing = existingPipController {
-                existing.canStartPictureInPictureAutomaticallyFromInline = options.canStartPictureInPictureAutomaticallyFromInline
-                existing.invalidatePlaybackState()
-            }
             externalPictureInPictureController?.invalidatePlaybackState()
         }
-    }
-
-    /// 将当前播放器的 App 级自动画中画开关同步到最终 AVPictureInPictureController。
-    /// 返回实际控制器当前值；未创建控制器时返回 nil。
-    @discardableResult
-    public func synchronizeAutomaticPictureInPicturePreference() -> Bool? {
-        if #available(iOS 15.0, tvOS 15.0, macOS 12.0, *) {
-            guard let controller = existingPipController else { return nil }
-            controller.canStartPictureInPictureAutomaticallyFromInline = options.canStartPictureInPictureAutomaticallyFromInline
-            return controller.canStartPictureInPictureAutomaticallyFromInline
-        }
-        return nil
     }
 
     public func shutdown() {
@@ -626,28 +562,6 @@ extension KSMEPlayer: AVPlaybackCoordinatorPlaybackControlDelegate {
             self.bufferingCountDownTimer = Timer(timeInterval: countDown, repeats: false) { _ in
                 completionHandler()
             }
-        }
-    }
-}
-
-extension KSMEPlayer: DisplayLayerDelegate {
-    public func change(displayLayer: AVSampleBufferDisplayLayer) {
-        if #available(iOS 15.0, tvOS 15.0, macOS 12.0, *) {
-            // 关闭自动 PiP 且从未手动创建控制器时保持 nil；开启自动或已有手动会话时才重建。
-            let shouldMaintain = _pipController != nil || options.canStartPictureInPictureAutomaticallyFromInline
-            guard shouldMaintain else { return }
-            if let existing = _pipController as? KSPictureInPictureController {
-                // PiP 正在播放或系统正在恢复原播放页：绝不能在此时换控制器/内容源。
-                if existing.isBusy {
-                    AppLog.shared.log("PiP 会话忙碌：忽略显示层变化，保留原控制器")
-                    return
-                }
-                if existing.contentSource?.sampleBufferDisplayLayer === displayLayer { return }
-                AppLog.shared.log("PiP 显示层替换且旧会话空闲：重建控制器")
-                existing.delegate = nil
-                _pipController = nil
-            }
-            _pipController = makePictureInPictureController(displayLayer: displayLayer)
         }
     }
 }

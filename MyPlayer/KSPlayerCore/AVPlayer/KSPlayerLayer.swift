@@ -71,25 +71,6 @@ open class KSPlayerLayer: NSObject {
     @Published
     public var loopCount: Int = 0
     @Published
-    public var isPipActive = false {
-        didSet {
-            if #available(tvOS 14.0, *) {
-                guard let pipController = player.pipController else {
-                    return
-                }
-
-                if isPipActive {
-                    // 一定要async才不会pip之后就暂停播放
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self else { return }
-                        pipController.start(view: self)
-                    }
-                } else {
-                    pipController.stop(restoreUserInterface: true)
-                }
-            }
-        }
-    }
 
     public private(set) var options: KSOptions
 
@@ -238,13 +219,6 @@ open class KSPlayerLayer: NSObject {
     }
 
     deinit {
-        if #available(iOS 15.0, tvOS 15.0, macOS 12.0, *) {
-            if let mePlayer = player as? KSMEPlayer {
-                mePlayer.existingPipController?.contentSource = nil
-            } else {
-                player.pipController?.contentSource = nil
-            }
-        }
         NotificationCenter.default.removeObserver(self)
         // registerRemoteControll=false 时由 App（LivePlayer）统一持有 Now Playing 会话；
         // 清理旧实例不能擦掉新页面/退后台需要的媒体信息。
@@ -307,9 +281,6 @@ open class KSPlayerLayer: NSObject {
         }
         state = player.loadState == .playable ? .bufferFinished : .buffering
         MPNowPlayingInfoCenter.default().playbackState = .playing
-        if #available(tvOS 14.0, *) {
-            KSPictureInPictureController.mute()
-        }
     }
 
     open func pause() {
@@ -382,14 +353,6 @@ extension KSPlayerLayer: MediaPlayerDelegate {
         }
         #endif
         #if !os(macOS) && !os(tvOS)
-        if #available(iOS 14.2, *) {
-            if options.canStartPictureInPictureAutomaticallyFromInline {
-                player.pipController?.canStartPictureInPictureAutomaticallyFromInline = true
-            } else {
-                // 关闭自动 PiP 时不通过 getter 创建控制器；若已有手动会话控制器，则把值写回 false。
-                (player as? KSMEPlayer)?.existingPipController?.canStartPictureInPictureAutomaticallyFromInline = false
-            }
-        }
         #endif
         updateNowPlayingInfo()
         if isAutoPlay {
@@ -479,67 +442,6 @@ extension KSPlayerLayer: MediaPlayerDelegate {
         if error == nil {
             nextPlayer()
         }
-    }
-}
-
-// MARK: - AVPictureInPictureControllerDelegate
-
-@available(tvOS 14.0, *)
-extension KSPlayerLayer: AVPictureInPictureControllerDelegate {
-    public func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
-        (controller as? KSPictureInPictureController)?.notePictureInPictureWillStart()
-        let manualRequest = isPipActive
-        let allowsAutomatic = options.canStartPictureInPictureAutomaticallyFromInline
-        AppLog.shared.log("系统 PiP 即将开始 manual=\(manualRequest) backgroundAutoPiP=\(allowsAutomatic)")
-        if !manualRequest, !allowsAutomatic {
-            // 部分系统版本/系统级“自动开启画中画”会在 controller 标记 false 后仍发起自动 PiP；
-            // App 开关关闭且不是手动入口时，在窗口出现前取消，只保留后台音频播放。
-            AppLog.shared.log("未开启后台自动画中画，取消系统自动 PiP")
-            controller.stopPictureInPicture()
-        }
-    }
-
-    public func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
-        (controller as? KSPictureInPictureController)?.notePictureInPictureDidStart()
-        AppLog.shared.log("系统 PiP 已开始 manual=\(isPipActive)")
-        if !isPipActive, !options.canStartPictureInPictureAutomaticallyFromInline {
-            controller.stopPictureInPicture()
-            return
-        }
-        if isPipActive, let controller = controller as? KSPictureInPictureController {
-            // Apple: startPictureInPicture() 成功回调 didStart 后再切换/退出原播放页。
-            controller.leavePlayerPageAfterPictureInPictureDidStart()
-        }
-    }
-
-    public func pictureInPictureController(_ controller: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
-        AppLog.shared.log("系统 PiP 启动失败：\(error.localizedDescription)")
-        if let controller = controller as? KSPictureInPictureController {
-            controller.noteStartAttemptFailed(error)
-            return
-        }
-        if isPipActive { isPipActive = false }
-        if !options.canStartPictureInPictureAutomaticallyFromInline {
-            (player as? KSMEPlayer)?.releasePictureInPictureControllerIfAutomaticDisabled()
-        }
-    }
-
-    public func pictureInPictureControllerDidStopPictureInPicture(_: AVPictureInPictureController) {
-        player.pipController?.stop(restoreUserInterface: false)
-        // 用户点 PiP 小窗关闭时系统只回调 didStop；若不复位，后续手动 PiP 会被旧 true 状态挡住。
-        if isPipActive { isPipActive = false }
-        if !options.canStartPictureInPictureAutomaticallyFromInline {
-            (player as? KSMEPlayer)?.releasePictureInPictureControllerIfAutomaticDisabled()
-        }
-    }
-
-    public func pictureInPictureController(_: AVPictureInPictureController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
-        guard let controller = player.pipController as? KSPictureInPictureController else {
-            completionHandler(true)
-            return
-        }
-        controller.installRestoreCompletion(completionHandler)
-        isPipActive = false
     }
 }
 
@@ -708,13 +610,6 @@ extension KSPlayerLayer {
     @objc private func enterBackground() {
         guard state.isPlaying, !player.isExternalPlaybackActive else {
             return
-        }
-        if #available(tvOS 14.0, *) {
-            if let mePlayer = player as? KSMEPlayer {
-                if mePlayer.existingPipController?.isPictureInPictureActive == true { return }
-            } else if player.pipController?.isPictureInPictureActive == true {
-                return
-            }
         }
 
         if KSOptions.canBackgroundPlay {

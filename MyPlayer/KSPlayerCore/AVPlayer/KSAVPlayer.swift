@@ -98,20 +98,6 @@ public class KSAVPlayer {
         }
     }
 
-    private lazy var _pipController: Any? = {
-        if #available(tvOS 14.0, *) {
-            let pip = KSPictureInPictureController(playerLayer: playerView.playerLayer)
-            return pip
-        } else {
-            return nil
-        }
-    }()
-
-    @available(tvOS 14.0, *)
-    public var pipController: KSPictureInPictureController? {
-        _pipController as? KSPictureInPictureController
-    }
-
     public var naturalSize: CGSize = .zero
     public let dynamicInfo: DynamicInfo? = nil
     @available(macOS 12.0, iOS 15.0, tvOS 15.0, *)

@@ -394,8 +394,6 @@ struct VideoControllerView: View {
                         .frame(width: 56)
                     subtitleButton
                     playbackRateButton
-                    pipButton
-                        .frame(width: 56)
                     infoButton
                         .frame(width: 56)
                 }
@@ -437,7 +435,6 @@ struct VideoControllerView: View {
                 KSVideoPlayerViewBuilder.titleView(title: title, config: config)
                 Spacer()
                 playbackRateButton
-                pipButton
                 infoButton
             }
             #endif
@@ -501,14 +498,6 @@ struct VideoControllerView: View {
 
     private var playbackRateButton: some View {
         KSVideoPlayerViewBuilder.playbackRateButton(playbackRate: $config.playbackRate)
-    }
-
-    private var pipButton: some View {
-        Button {
-            config.playerLayer?.isPipActive.toggle()
-        } label: {
-            Image(systemName: "rectangle.on.rectangle.circle.fill")
-        }
     }
 
     private var infoButton: some View {

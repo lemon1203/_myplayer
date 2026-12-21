@@ -44,7 +44,6 @@ open class VideoPlayerView: PlayerView {
     public let topMaskView = LayerContainerView()
     // 是否播放过
     private(set) var isPlayed = false
-    private var cancellable: AnyCancellable?
 
     public private(set) var currentDefinition = 0 {
         didSet {
@@ -141,7 +140,6 @@ open class VideoPlayerView: PlayerView {
     override public init(frame: CGRect) {
         super.init(frame: frame)
         setupUIComponents()
-        cancellable = playerLayer?.$isPipActive.assign(to: \.isSelected, on: toolBar.pipButton)
         toolBar.onFocusUpdate = { [weak self] _ in
             self?.autoFadeOutViewWithAnimation()
         }
@@ -152,11 +150,6 @@ open class VideoPlayerView: PlayerView {
     override open func onButtonPressed(type: PlayerButtonType, button: UIButton) {
         autoFadeOutViewWithAnimation()
         super.onButtonPressed(type: type, button: button)
-        if type == .pictureInPicture {
-            if #available(tvOS 14.0, *) {
-                playerLayer?.isPipActive.toggle()
-            }
-        }
         #if os(tvOS)
         if type == .srt {
             changeSrt(button: button)
