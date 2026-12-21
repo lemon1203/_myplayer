@@ -174,6 +174,30 @@ extension LivePlayer {
         _ = preparePictureInPicture()
     }
 
+    /// 对应旧 KSMEPlayer.play()：进入播放态时把当前 App 开关重新写到系统 controller。
+    func synchronizePictureInPictureAutomaticStart() {
+        guard isKSBackend else { return }
+        let auto = backgroundAutoPiPPreference()
+        if pipManager == nil, auto { _ = preparePictureInPicture() }
+        guard let manager = pipManager else { return }
+        _ = manager.setCanStartAutomatically(auto)
+    }
+
+    /// 对应旧适配器 appWillResignActive：退后台前再次同步开关并记录系统可见状态。
+    /// 真机 14:49 日志已证 controller 初始 automatic=true，但按 Home 无系统回调；
+    /// 旧原生在 readyToPlay/play 与 willResignActive 都会重新写旗标，这里恢复相同时机。
+    func pictureInPictureWillResignActive() {
+        guard isKSBackend else { return }
+        let auto = backgroundAutoPiPPreference()
+        if pipManager == nil, auto { _ = preparePictureInPicture() }
+        guard let manager = pipManager else {
+            if auto { AppLog.shared.log("[统一PiP][直播KSME] 后台检查失败：automatic=true 但控制器未创建") }
+            return
+        }
+        let effective = manager.setCanStartAutomatically(auto)
+        AppLog.shared.log("[统一PiP][直播KSME] 后台检查 backgroundAutoPiP=\(auto) effective=\(effective.map { $0 ? "true" : "false" } ?? "nil") possible=\(manager.isPossible) active=\(manager.isActive)")
+    }
+
     /// 直播两种后端的统一管理器入口：回调适配 LivePlayer 既有行为，系统生命周期归管理器。
     private func ensureLivePictureInPictureManager() -> UnifiedPictureInPictureController {
         if let existing = pipManager { return existing }

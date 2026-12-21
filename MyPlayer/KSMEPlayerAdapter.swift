@@ -84,6 +84,9 @@ final class KSMEPlayerAdapter: NSObject {
     private var lastThumbnailAt = Date.distantPast
     /// 第二层起由 App 的统一 PiP 管理器接管：显示层可用／替换时通知 LivePlayer。
     var onPictureInPictureDisplayLayerChanged: (() -> Void)?
+    /// 第二层：复刻原生生命周期时机——进入播放态与即将退后台时重新同步自动 PiP 旗标。
+    var onPictureInPicturePlaybackReady: (() -> Void)?
+    var onApplicationWillResignActive: (() -> Void)?
     private var externalDisplayLayerObserver: ExternalDisplayLayerObserver?
     /// 直播播放倍速；新建 KSMEPlayer 或切换播放源后由 startOnMain 重新落值。
     var playbackRate: Float = 1
@@ -249,7 +252,8 @@ final class KSMEPlayerAdapter: NSObject {
     }
 
     @objc private func appWillResignActive() {
-        // 第二层：KSME 内置 PiP 已停用；自动旗标、后台策略与系统回调归统一管理器／页面处理。
+        // 第二层：内置 PiP 停用，但保留原生“退后台前重新同步”的生命周期时机。
+        onApplicationWillResignActive?()
     }
 
     func bindDisplayView(_ view: SBDisplayView) {
@@ -550,6 +554,8 @@ final class KSMEPlayerAdapter: NSObject {
         case .readyToPlay, .bufferFinished:
             if firstFrameAt == nil { firstFrameAt = Date() }
             if connectedAt == nil { connectedAt = Date() }
+            // 对应旧 KSMEPlayer.play() 每次播放时同步自动 PiP 旗标。
+            onPictureInPicturePlaybackReady?()
             onState?(.playing, nil)
             onPlaying?(true)
         case .buffering:

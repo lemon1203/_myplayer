@@ -183,10 +183,12 @@ final class UnifiedPictureInPictureController {
     }
 
     /// 关闭自动启动时不创建控制器；已有控制器只更新旗标。
-    func setCanStartAutomatically(_ enabled: Bool) {
+    @discardableResult
+    func setCanStartAutomatically(_ enabled: Bool) -> Bool? {
         automaticStartEnabled = enabled
         controller?.canStartPictureInPictureAutomaticallyFromInline = enabled
         log(nil, "后台自动 PiP=\(enabled ? "true" : "false") controller=\(controller == nil ? "nil" : (enabled ? "true" : "false"))")
+        return controller?.canStartPictureInPictureAutomaticallyFromInline
     }
 
     // MARK: 启动 / 停止 / 取消

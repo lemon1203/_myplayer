@@ -613,6 +613,12 @@ final class LivePlayer: NSObject {
         ksAdapter.onPictureInPictureDisplayLayerChanged = { [weak self] in
             self?.pictureInPictureDisplayLayerDidChange()
         }
+        ksAdapter.onPictureInPicturePlaybackReady = { [weak self] in
+            self?.synchronizePictureInPictureAutomaticStart()
+        }
+        ksAdapter.onApplicationWillResignActive = { [weak self] in
+            self?.pictureInPictureWillResignActive()
+        }
     }
 
     // MARK: - KSMEPlayer 后端桥接（供 LivePlayerCapture 调用）
