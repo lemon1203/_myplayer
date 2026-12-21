@@ -105,6 +105,7 @@ private struct NativeLivePlayerHost: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> LiveUIKitPlayerController {
         let controller: LiveUIKitPlayerController
         let restored = LivePictureInPictureSession.shared.claimRestoredController(routeID: route.id)
+        let wasRestored = restored != nil
         if let restored {
             controller = restored
             AppLog.shared.log("直播 PiP 恢复：SwiftUI 重新入栈并取回同一 UIKit 控制器")
@@ -112,17 +113,17 @@ private struct NativeLivePlayerHost: UIViewControllerRepresentable {
             controller = LiveUIKitPlayerController(
                 item: route.item,
                 store: store,
-                libraryScope: route.scope,
                 adopting: route.adoptedPlayer,
+                libraryScope: route.scope,
                 externalDisplay: route.adoptedPlayer == nil ? nil : SBDisplayView(),
                 onItemChanged: route.onItemChanged,
                 onDetach: route.onDetach
             )
         }
-        installHostCallbacks(on: controller)
+        installHostCallbacks(on: controller, hostToken: context.coordinator.hostToken)
         context.coordinator.controller = controller
         hostBox.controller = controller
-        if restored {
+        if wasRestored {
             controller.didReattachSwiftUIHostAfterPictureInPicture(
                 routeID: route.id, hostToken: context.coordinator.hostToken)
         }
@@ -130,7 +131,7 @@ private struct NativeLivePlayerHost: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ controller: LiveUIKitPlayerController, context: Context) {
-        installHostCallbacks(on: controller)
+        installHostCallbacks(on: controller, hostToken: context.coordinator.hostToken)
         // 极快 PiP 恢复时 SwiftUI 可能复用尚未销毁的旧 host，只走 update 而不重新 make；
         // 仅当控制器明确在等待恢复入栈时交回所有权，不能在首次 detach 的普通 update 误清保活。
         if controller.isAwaitingSwiftUIRestoreAttachment(routeID: route.id),
@@ -149,10 +150,10 @@ private struct NativeLivePlayerHost: UIViewControllerRepresentable {
                                         hostToken: coordinator.hostToken)
     }
 
-    private func installHostCallbacks(on controller: LiveUIKitPlayerController) {
+    private func installHostCallbacks(on controller: LiveUIKitPlayerController, hostToken: UUID) {
         controller.installSwiftUIHost(
             routeID: route.id,
-            hostToken: context.coordinator.hostToken,
+            hostToken: hostToken,
             onRequestDismiss: onDismissRequested,
             onRequestRestore: onRestoreRequested,
             onRequestExternalAV: onExternalAVRequested,
