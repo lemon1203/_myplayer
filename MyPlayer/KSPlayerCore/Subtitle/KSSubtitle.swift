@@ -297,9 +297,6 @@ open class SubtitleModel: ObservableObject {
         didSet {
             subtitleInfos.removeAll()
             searchSubtitle(query: nil, languages: [])
-            if url != nil {
-                subtitleInfos.append(contentsOf: SubtitleModel.audioRecognizes)
-            }
             for datasouce in subtitleDataSouces {
                 addSubtitle(dataSouce: datasouce)
             }
