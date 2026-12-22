@@ -113,7 +113,7 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
     private var lastPacketSeconds = Double(-1)
     var bitrate = Double(0)
     fileprivate func doDecode(packet: Packet) {
-        if packet.isKeyFrame, packet.assetTrack.mediaType != .subtitle {
+        if packet.isKeyFrame {
             let seconds = packet.seconds
             let diff = seconds - lastPacketSeconds
             if lastPacketSeconds < 0 || diff < 0 {

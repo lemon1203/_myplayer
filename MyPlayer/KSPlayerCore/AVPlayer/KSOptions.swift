@@ -76,9 +76,6 @@ open class KSOptions {
     // audio
     public var audioFilters = [String]()
     public var syncDecodeAudio = false
-    // sutile
-    public var autoSelectEmbedSubtitle = true
-    public var isSeekImageSubtitle = false
     // video
     public var display = DisplayEnum.plane
     public var videoDelay = 0.0 // s

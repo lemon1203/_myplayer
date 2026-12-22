@@ -216,12 +216,7 @@ public enum KSPlayerErrorCode: Int {
     case codecVideoReceiveFrame
     case codecAudioReceiveFrame
     case auidoSwrInit
-    case codecSubtitleSendPacket
     case videoTracksUnplayable
-    case subtitleUnEncoding
-    case subtitleUnParse
-    case subtitleFormatUnSupport
-    case subtitleParamsEmpty
 }
 
 extension KSPlayerErrorCode: CustomStringConvertible {
@@ -249,16 +244,6 @@ extension KSPlayerErrorCode: CustomStringConvertible {
             return "avcodec can't receive audio frame"
         case .videoTracksUnplayable:
             return "VideoTracks are not even playable."
-        case .codecSubtitleSendPacket:
-            return "avcodec can't decode subtitle"
-        case .subtitleUnEncoding:
-            return "Subtitle encoding format is not supported."
-        case .subtitleUnParse:
-            return "Subtitle parsing error"
-        case .subtitleFormatUnSupport:
-            return "Current subtitle format is not supported"
-        case .subtitleParamsEmpty:
-            return "Subtitle Params is empty"
         case .auidoSwrInit:
             return "swr_init swrContext fail"
         default:
