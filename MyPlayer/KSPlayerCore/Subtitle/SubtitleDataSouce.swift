@@ -150,7 +150,9 @@ public class DirectorySubtitleDataSouce: FileURLSubtitleDataSouce {
             return
         }
         if fileURL.isFileURL {
-            let subtitleURLs: [URL] = (try? FileManager.default.contentsOfDirectory(at: fileURL.deletingLastPathComponent(), includingPropertiesForKeys: nil).filter(\.isSubtitle)) ?? []
+            let subtitleURLs: [URL] = (try? FileManager.default.contentsOfDirectory(at: fileURL.deletingLastPathComponent(), includingPropertiesForKeys: nil).filter {
+                ["ass", "srt", "ssa", "vtt"].contains($0.pathExtension.lowercased())
+            }) ?? []
             infos = subtitleURLs.map { URLSubtitleInfo(url: $0) }.sorted { left, right in
                 left.name < right.name
             }
