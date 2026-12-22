@@ -377,10 +377,6 @@ public extension URL {
         return false
     }
 
-    var isSubtitle: Bool {
-        ["ass", "srt", "ssa", "vtt"].contains(pathExtension.lowercased())
-    }
-
     var isPlaylist: Bool {
         ["cue", "m3u", "pls"].contains(pathExtension.lowercased())
     }

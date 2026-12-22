@@ -123,9 +123,6 @@ extension MacVideoPlayerView {
             if url.isMovie || url.isAudio {
                 set(resource: KSPlayerResource(url: url, options: KSOptions()))
                 return true
-            } else {
-                srtControl.selectedSubtitleInfo = URLSubtitleInfo(url: url)
-                return true
             }
         }
         return false

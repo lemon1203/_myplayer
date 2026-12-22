@@ -303,10 +303,7 @@ public struct KSVideoPlayerView: View {
 
     public func openURL(_ url: URL) {
         runOnMainThread {
-            if url.isSubtitle {
-                let info = URLSubtitleInfo(url: url)
-                playerCoordinator.subtitleModel.selectedSubtitleInfo = info
-            } else if url.isAudio || url.isMovie {
+            if url.isAudio || url.isMovie {
                 self.url = url
                 title = url.lastPathComponent
             }
