@@ -28,16 +28,11 @@ public class FFmpegAssetTrack: MediaPlayerTrack {
     let bitsPerRawSample: Int32
     // audio
     public let audioDescriptor: AudioDescriptor?
-    // subtitle
-    public let isImageSubtitle: Bool
-    public var delay: TimeInterval = 0
-    var subtitle: SyncPlayerItemTrack<SubtitleFrame>?
     // video
     public private(set) var rotation: Int16 = 0
     public var dovi: DOVIDecoderConfigurationRecord?
     public let fieldOrder: FFmpegFieldOrder
     public let formatDescription: CMFormatDescription?
-    var closedCaptionsTrack: FFmpegAssetTrack?
     let isConvertNALSize: Bool
     var seekByBytes = false
     public var description: String {
@@ -117,13 +112,6 @@ public class FFmpegAssetTrack: MediaPlayerTrack {
             name = value
         } else {
             name = languageCode ?? codecName
-        }
-        // AV_DISPOSITION_DEFAULT
-        if mediaType == .subtitle {
-            isEnabled = !isImageSubtitle || stream.pointee.disposition & AV_DISPOSITION_FORCED == AV_DISPOSITION_FORCED
-            if stream.pointee.disposition & AV_DISPOSITION_HEARING_IMPAIRED == AV_DISPOSITION_HEARING_IMPAIRED {
-                name += "(hearing impaired)"
-            }
         }
         //        var buf = [Int8](repeating: 0, count: 256)
         //        avcodec_string(&buf, buf.count, codecpar, 0)
@@ -265,20 +253,12 @@ public class FFmpegAssetTrack: MediaPlayerTrack {
             } else {
                 formatName = nil
             }
-        } else if codecpar.codec_type == AVMEDIA_TYPE_SUBTITLE {
-            mediaType = .subtitle
-            audioDescriptor = nil
-            formatName = nil
-            bitDepth = 0
-            isConvertNALSize = false
-            _ = CMFormatDescriptionCreate(allocator: kCFAllocatorDefault, mediaType: kCMMediaType_Subtitle, mediaSubType: codecType.rawValue, extensions: nil, formatDescriptionOut: &formatDescriptionOut)
         } else {
             bitDepth = 0
             return nil
         }
         formatDescription = formatDescriptionOut
         bitsPerRawSample = codecpar.bits_per_raw_sample
-        isImageSubtitle = [AV_CODEC_ID_DVD_SUBTITLE, AV_CODEC_ID_DVB_SUBTITLE, AV_CODEC_ID_DVB_TELETEXT, AV_CODEC_ID_HDMV_PGS_SUBTITLE].contains(codecpar.codec_id)
         trackID = 0
     }
 
@@ -292,9 +272,6 @@ public class FFmpegAssetTrack: MediaPlayerTrack {
         }
         set {
             var discard = newValue ? AVDISCARD_DEFAULT : AVDISCARD_ALL
-            if mediaType == .subtitle, !isImageSubtitle {
-                discard = AVDISCARD_DEFAULT
-            }
             stream?.pointee.discard = discard
         }
     }

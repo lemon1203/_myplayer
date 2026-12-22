@@ -121,7 +121,6 @@ public protocol MediaPlayerTrack: AnyObject, CustomStringConvertible {
     var bitRate: Int64 { get }
     var bitDepth: Int32 { get }
     var isEnabled: Bool { get set }
-    var isImageSubtitle: Bool { get }
     var rotation: Int16 { get }
     var dovi: DOVIDecoderConfigurationRecord? { get }
     var fieldOrder: FFmpegFieldOrder { get }

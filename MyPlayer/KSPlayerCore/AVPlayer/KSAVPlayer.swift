@@ -512,7 +512,6 @@ class AVMediaPlayerTrack: MediaPlayerTrack {
     let name: String
     let languageCode: String?
     let mediaType: AVFoundation.AVMediaType
-    let isImageSubtitle = false
     var dovi: DOVIDecoderConfigurationRecord?
     let fieldOrder: FFmpegFieldOrder = .unknown
     var isPlayable: Bool

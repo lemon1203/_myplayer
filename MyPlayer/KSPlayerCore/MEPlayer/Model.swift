@@ -228,19 +228,6 @@ final class Packet: ObjectQueueItem {
     }
 }
 
-final class SubtitleFrame: MEFrame {
-    var timestamp: Int64 = 0
-    var timebase: Timebase
-    var duration: Int64 = 0
-    var position: Int64 = 0
-    var size: Int32 = 0
-    let part: SubtitlePart
-    init(part: SubtitlePart, timebase: Timebase) {
-        self.part = part
-        self.timebase = timebase
-    }
-}
-
 public final class AudioFrame: MEFrame {
     public let dataSize: Int
     public let audioFormat: AVAudioFormat
