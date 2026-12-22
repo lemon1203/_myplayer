@@ -39,24 +39,6 @@ class FFmpegDecode: DecodeProtocol {
             return
         }
 
-        // 需要avcodec_send_packet之后，properties的值才会变成FF_CODEC_PROPERTY_CLOSED_CAPTIONS
-        if packet.assetTrack.mediaType == .video {
-            if Int32(codecContext.pointee.properties) & FF_CODEC_PROPERTY_CLOSED_CAPTIONS != 0, packet.assetTrack.closedCaptionsTrack == nil {
-                var codecpar = AVCodecParameters()
-                codecpar.codec_type = AVMEDIA_TYPE_SUBTITLE
-                codecpar.codec_id = AV_CODEC_ID_EIA_608
-                if let subtitleAssetTrack = FFmpegAssetTrack(codecpar: codecpar) {
-                    subtitleAssetTrack.name = "Closed Captions"
-                    subtitleAssetTrack.startTime = packet.assetTrack.startTime
-                    subtitleAssetTrack.timebase = packet.assetTrack.timebase
-                    let subtitle = SyncPlayerItemTrack<SubtitleFrame>(mediaType: .subtitle, frameCapacity: 255, options: options)
-                    subtitleAssetTrack.subtitle = subtitle
-                    packet.assetTrack.closedCaptionsTrack = subtitleAssetTrack
-                    subtitle.decode()
-                }
-            }
-        }
-
         while true {
             let result = avcodec_receive_frame(codecContext, coreFrame)
             if result == 0, let inputFrame = coreFrame {
@@ -68,27 +50,7 @@ class FFmpegDecode: DecodeProtocol {
                 if inputFrame.pointee.nb_side_data > 0 {
                     for i in 0 ..< inputFrame.pointee.nb_side_data {
                         if let sideData = inputFrame.pointee.side_data[Int(i)]?.pointee {
-                            if sideData.type == AV_FRAME_DATA_A53_CC {
-                                if let closedCaptionsTrack = packet.assetTrack.closedCaptionsTrack,
-                                   let subtitle = closedCaptionsTrack.subtitle
-                                {
-                                    let closedCaptionsPacket = Packet()
-                                    if let corePacket = packet.corePacket {
-                                        closedCaptionsPacket.corePacket?.pointee.pts = corePacket.pointee.pts
-                                        closedCaptionsPacket.corePacket?.pointee.dts = corePacket.pointee.dts
-                                        closedCaptionsPacket.corePacket?.pointee.pos = corePacket.pointee.pos
-                                        closedCaptionsPacket.corePacket?.pointee.time_base = corePacket.pointee.time_base
-                                        closedCaptionsPacket.corePacket?.pointee.stream_index = corePacket.pointee.stream_index
-                                    }
-                                    closedCaptionsPacket.corePacket?.pointee.flags |= AV_PKT_FLAG_KEY
-                                    closedCaptionsPacket.corePacket?.pointee.size = Int32(sideData.size)
-                                    let buffer = av_buffer_ref(sideData.buf)
-                                    closedCaptionsPacket.corePacket?.pointee.data = buffer?.pointee.data
-                                    closedCaptionsPacket.corePacket?.pointee.buf = buffer
-                                    closedCaptionsPacket.assetTrack = closedCaptionsTrack
-                                    subtitle.putPacket(packet: closedCaptionsPacket)
-                                }
-                            } else if sideData.type == AV_FRAME_DATA_SEI_UNREGISTERED {
+                            if sideData.type == AV_FRAME_DATA_SEI_UNREGISTERED {
                                 let size = sideData.size
                                 if size > AV_UUID_LEN {
                                     let str = String(cString: sideData.data.advanced(by: Int(AV_UUID_LEN)))
