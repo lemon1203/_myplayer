@@ -186,7 +186,7 @@ public extension KSSubtitle {
             }
         }
         guard let subtitle = string else {
-            throw NSError(errorCode: .subtitleUnEncoding)
+            throw NSError(domain: KSPlayerErrorDomain, code: 0, userInfo: [NSLocalizedDescriptionKey: "Subtitle encoding is not supported"])
         }
         let scanner = Scanner(string: subtitle)
         _ = scanner.scanCharacters(from: .controlCharacters)
@@ -194,10 +194,10 @@ public extension KSSubtitle {
         if let parse {
             parts = parse.parse(scanner: scanner)
             if parts.count == 0 {
-                throw NSError(errorCode: .subtitleUnParse)
+                throw NSError(domain: KSPlayerErrorDomain, code: 0, userInfo: [NSLocalizedDescriptionKey: "Subtitle parsing failed"])
             }
         } else {
-            throw NSError(errorCode: .subtitleFormatUnSupport)
+            throw NSError(domain: KSPlayerErrorDomain, code: 0, userInfo: [NSLocalizedDescriptionKey: "Subtitle format is not supported"])
         }
     }
 
