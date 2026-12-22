@@ -438,9 +438,6 @@ extension KSMEPlayer: MediaPlayerProtocol {
 
     public func enterBackground() {}
 
-    /// 直播不提供字幕数据源；保留协议要求的空实现，待自带 UI 壳一起删除。
-    public var subtitleDataSouce: SubtitleDataSouce? { nil }
-
     public func enterForeground() {}
 
     public var isMuted: Bool {
