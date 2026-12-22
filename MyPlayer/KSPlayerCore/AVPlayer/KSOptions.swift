@@ -472,6 +472,8 @@ public extension KSOptions {
     static var isAccurateSeek = false
     /// Applies to short videos only
     static var isLoopPlay = false
+    /// 直播退后台时由 KSME 接管音频播放，不按旧点播 UI 默认规则暂停。
+    static var canBackgroundPlay = false
     /// 是否自动播放，默认true
     static var isAutoPlay = true
     /// seek完是否自动播放
