@@ -300,16 +300,12 @@ protocol DecodeProtocol {
 extension SyncPlayerItemTrack {
     func makeDecode(assetTrack: FFmpegAssetTrack) -> DecodeProtocol {
         autoreleasepool {
-            if mediaType == .subtitle {
-                return SubtitleDecode(assetTrack: assetTrack, options: options)
+            if mediaType == .video, options.asynchronousDecompression, options.hardwareDecode,
+               let session = DecompressionSession(assetTrack: assetTrack, options: options)
+            {
+                return VideoToolboxDecode(options: options, session: session)
             } else {
-                if mediaType == .video, options.asynchronousDecompression, options.hardwareDecode,
-                   let session = DecompressionSession(assetTrack: assetTrack, options: options)
-                {
-                    return VideoToolboxDecode(options: options, session: session)
-                } else {
-                    return FFmpegDecode(assetTrack: assetTrack, options: options)
-                }
+                return FFmpegDecode(assetTrack: assetTrack, options: options)
             }
         }
     }

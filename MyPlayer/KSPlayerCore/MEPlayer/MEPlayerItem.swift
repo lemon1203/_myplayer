@@ -159,14 +159,6 @@ public final class MEPlayerItem: Sendable {
         }
         if assetTrack.mediaType == .video {
             findBestAudio(videoTrack: assetTrack)
-        } else if assetTrack.mediaType == .subtitle {
-            if assetTrack.isImageSubtitle {
-                if !options.isSeekImageSubtitle {
-                    return false
-                }
-            } else {
-                return false
-            }
         }
         seek(time: currentPlaybackTime) { _ in
         }
@@ -355,11 +347,6 @@ extension MEPlayerItem {
             if let coreStream = formatCtx.pointee.streams[i] {
                 coreStream.pointee.discard = AVDISCARD_ALL
                 if let assetTrack = FFmpegAssetTrack(stream: coreStream) {
-                    if assetTrack.mediaType == .subtitle {
-                        let subtitle = SyncPlayerItemTrack<SubtitleFrame>(mediaType: .subtitle, frameCapacity: 255, options: options)
-                        assetTrack.subtitle = subtitle
-                        allPlayerItemTracks.append(subtitle)
-                    }
                     assetTrack.seekByBytes = seekByBytes
                     return assetTrack
                 }
@@ -605,8 +592,6 @@ extension MEPlayerItem {
                         options.readAudioTime = CACurrentMediaTime()
                     }
                     audioTrack?.putPacket(packet: packet)
-                } else {
-                    first.subtitle?.putPacket(packet: packet)
                 }
             }
         } else {

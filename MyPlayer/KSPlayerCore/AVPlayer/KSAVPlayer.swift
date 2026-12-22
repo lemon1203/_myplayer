@@ -99,6 +99,7 @@ public class KSAVPlayer {
     }
 
     public var naturalSize: CGSize = .zero
+    public var subtitleDataSouce: SubtitleDataSouce? { nil }
     public let dynamicInfo: DynamicInfo? = nil
     @available(macOS 12.0, iOS 15.0, tvOS 15.0, *)
     public var playbackCoordinator: AVPlaybackCoordinator {
@@ -346,7 +347,6 @@ extension KSAVPlayer {
 }
 
 extension KSAVPlayer: MediaPlayerProtocol {
-    public var subtitleDataSouce: SubtitleDataSouce? { nil }
     public var isPlaying: Bool { player.rate > 0 ? true : playbackState == .playing }
     public var view: UIView? { playerView }
     public var currentPlaybackTime: TimeInterval {
