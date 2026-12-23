@@ -67,15 +67,6 @@ public class KSMEPlayer: NSObject {
         didSet {
             if playbackRate != audioOutput.playbackRate {
                 audioOutput.playbackRate = playbackRate
-                if audioOutput is AudioUnitPlayer {
-                    var audioFilters = options.audioFilters.filter {
-                        !$0.hasPrefix("atempo=")
-                    }
-                    if playbackRate != 1 {
-                        audioFilters.append("atempo=\(playbackRate)")
-                    }
-                    options.audioFilters = audioFilters
-                }
             }
         }
     }
@@ -104,7 +95,7 @@ public class KSMEPlayer: NSObject {
 
     public required init(url: URL, options: KSOptions) {
         KSOptions.setAudioSession()
-        audioOutput = KSOptions.audioPlayerType.init()
+        audioOutput = AudioEnginePlayer()
         playerItem = MEPlayerItem(url: url, options: options)
         if options.videoDisable {
             videoOutput = nil
