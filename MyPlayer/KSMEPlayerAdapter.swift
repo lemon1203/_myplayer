@@ -117,9 +117,6 @@ final class KSMEPlayerAdapter: NSObject {
         bytesReceived = 0
         paused = false
 
-        KSOptions.firstPlayerType = KSMEPlayer.self
-        KSOptions.secondPlayerType = nil
-
         let options = KSOptions()
         options.display = .plane
         options.hardwareDecode = true

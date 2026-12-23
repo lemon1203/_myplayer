@@ -108,33 +108,16 @@ open class KSPlayerLayer: NSObject {
 
     public private(set) var url: URL {
         didSet {
-            let firstPlayerType: MediaPlayerProtocol.Type
-            if isWirelessRouteActive {
-                // airplay的话，默认使用KSAVPlayer
-                firstPlayerType = KSAVPlayer.self
-            } else if options.display != .plane {
-                // AR模式只能用KSMEPlayer
-                // swiftlint:disable force_cast
-                firstPlayerType = NSClassFromString("KSPlayer.KSMEPlayer") as! MediaPlayerProtocol.Type
-                // swiftlint:enable force_cast
-            } else {
-                firstPlayerType = KSOptions.firstPlayerType
-            }
-            if type(of: player) == firstPlayerType {
-                if url == oldValue {
-                    if isAutoPlay {
-                        play()
-                    }
-                } else {
-                    stop()
-                    player.replace(url: url, options: options)
-                    if isAutoPlay {
-                        prepareToPlay()
-                    }
+            if url == oldValue {
+                if isAutoPlay {
+                    play()
                 }
             } else {
                 stop()
-                player = firstPlayerType.init(url: url, options: options)
+                player.replace(url: url, options: options)
+                if isAutoPlay {
+                    prepareToPlay()
+                }
             }
         }
     }
@@ -169,7 +152,6 @@ open class KSPlayerLayer: NSObject {
 
     private var urls = [URL]()
     private var isAutoPlay: Bool
-    private var isWirelessRouteActive = false
     private var bufferedCount = 0
     private var shouldSeekTo: TimeInterval = 0
     private var startTime: TimeInterval = 0
@@ -177,16 +159,7 @@ open class KSPlayerLayer: NSObject {
         self.url = url
         self.options = options
         self.delegate = delegate
-        let firstPlayerType: MediaPlayerProtocol.Type
-        if options.display != .plane {
-            // AR模式只能用KSMEPlayer
-            // swiftlint:disable force_cast
-            firstPlayerType = NSClassFromString("KSPlayer.KSMEPlayer") as! MediaPlayerProtocol.Type
-            // swiftlint:enable force_cast
-        } else {
-            firstPlayerType = KSOptions.firstPlayerType
-        }
-        player = firstPlayerType.init(url: url, options: options)
+        player = KSMEPlayer(url: url, options: options)
         self.isAutoPlay = isAutoPlay
         super.init()
         player.playbackRate = options.startPlayRate
@@ -204,9 +177,6 @@ open class KSPlayerLayer: NSObject {
             NotificationCenter.default.addObserver(self, selector: #selector(enterBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
             NotificationCenter.default.addObserver(self, selector: #selector(enterForeground), name: UIApplication.willEnterForegroundNotification, object: nil)
         }
-        #if !os(xrOS)
-        NotificationCenter.default.addObserver(self, selector: #selector(wirelessRouteActiveDidChange(notification:)), name: .MPVolumeViewWirelessRouteActiveDidChange, object: nil)
-        #endif
         #endif
         #if !os(macOS)
         NotificationCenter.default.addObserver(self, selector: #selector(audioInterrupted), name: AVAudioSession.interruptionNotification, object: nil)
@@ -419,10 +389,6 @@ extension KSPlayerLayer: MediaPlayerDelegate {
 
     public func finish(player: some MediaPlayerProtocol, error: Error?) {
         if let error {
-            if type(of: player) != KSOptions.secondPlayerType, let secondPlayerType = KSOptions.secondPlayerType {
-                self.player = secondPlayerType.init(url: url, options: options)
-                return
-            }
             state = .error
             KSLog(error as CustomStringConvertible)
         } else {
@@ -625,19 +591,6 @@ extension KSPlayerLayer {
         }
     }
 
-    #if canImport(UIKit) && !os(xrOS)
-    @MainActor
-    @objc private func wirelessRouteActiveDidChange(notification: Notification) {
-        guard let volumeView = notification.object as? MPVolumeView, isWirelessRouteActive != volumeView.isWirelessRouteActive else { return }
-        if volumeView.isWirelessRouteActive {
-            if !player.allowsExternalPlayback {
-                isWirelessRouteActive = true
-            }
-            player.usesExternalPlaybackWhileExternalScreenIsActive = true
-        }
-        isWirelessRouteActive = volumeView.isWirelessRouteActive
-    }
-    #endif
     #if !os(macOS)
     @objc private func audioInterrupted(notification: Notification) {
         guard let userInfo = notification.userInfo,
